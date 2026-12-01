@@ -16,7 +16,15 @@ const PROVISIONING_PATH = "/_provisioning";
 // v17 trains trade specialists to fly their race's hauler line up to the Jump
 // Freighter. The v3 random profile roll stays stable and migrations only
 // raise skills.
-const SKILL_PROFILE_VERSION = 17;
+// 21: back to what each pilot's ships and jobs need (20 granted every skill
+// at V in one pass and stalled the server).
+// 22: pilots still holding that full set are trimmed back to their profile
+// plus what their current ship and fit need; the bloated skills table made
+// every startup too slow to keep the save lease.
+const SKILL_PROFILE_VERSION = 22;
+const TRIM_ABOVE_SKILLS = 300;
+const PROVISION_SLICE_MS = 15;
+const MAX_SKILL_GRANTS_PER_PASS = 200;
 const SKILL_PROFILE_ROLL_VERSION = 3;
 const DEFAULT_STARTING_CAPITAL = 1_000_000_000;
 const DEFAULT_OPENING_WALLET_BALANCE = 100_000;
@@ -121,6 +129,145 @@ function seeded(characterID, salt) {
   };
 }
 
+// Range, ammo, targeting and drone support every combat pilot trains.
+const SUPPORT_SKILLS = [
+  "Gunnery", "Sharpshooter", "Motion Prediction", "Rapid Firing", "Surgical Strike", "Trajectory Analysis",
+  "Missile Launcher Operation", "Missile Projection", "Missile Bombardment", "Warhead Upgrades", "Rapid Launch",
+  "Drones", "Drone Avionics", "Drone Interfacing", "Drone Sharpshooting", "Drone Navigation",
+  "Long Range Targeting", "Signature Analysis", "Target Management", "Navigation", "Evasive Maneuvering",
+  "Acceleration Control", "Capacitor Management", "Capacitor Systems Operation", "Shield Management",
+  "Mechanics", "Hull Upgrades", "Repair Systems", "Electronic Warfare", "Propulsion Jamming",
+];
+const skillIDCache = new Map();
+function skillTypeIDByName(name) {
+  if (skillIDCache.has(name)) return skillIDCache.get(name);
+  let typeID = 0;
+  try {
+    const found = require("../inventory/itemTypeRegistry").resolveItemByName(name, { exactOnly: true });
+    typeID = found && found.success ? Number(found.match.typeID) || 0 : 0;
+  } catch (_) { typeID = 0; }
+  skillIDCache.set(name, typeID);
+  return typeID;
+}
+
+// Combat skills by experience, not by the fit catalog: what a pilot knows
+// on day one depends on its weapon family (fixed per pilot, the same hash the
+// catalog uses) and how far its experience reaches (tier 2 fresh, 3-4
+// mid-career, 5 veteran). Adding or retiring a catalog fit never changes it;
+// the catalog then picks from the fits the pilot can already fly.
+const HULL_CLASSES = ["Frigate", "Destroyer", "Cruiser", "Battlecruiser", "Battleship"];
+const FAMILY_SKILLS = Object.freeze({
+  blaster: { races: ["Gallente", "Caldari"], sizes: [["Small Hybrid Turret"], ["Medium Hybrid Turret"], ["Large Hybrid Turret"]],
+    specs: ["Small Blaster Specialization", "Medium Blaster Specialization", "Large Blaster Specialization"] },
+  rail: { races: ["Caldari", "Gallente"], sizes: [["Small Hybrid Turret"], ["Medium Hybrid Turret"], ["Large Hybrid Turret"]],
+    specs: ["Small Railgun Specialization", "Medium Railgun Specialization", "Large Railgun Specialization"] },
+  autocannon: { races: ["Minmatar"], sizes: [["Small Projectile Turret"], ["Medium Projectile Turret"], ["Large Projectile Turret"]],
+    specs: ["Small Autocannon Specialization", "Medium Autocannon Specialization", "Large Autocannon Specialization"] },
+  artillery: { races: ["Minmatar"], sizes: [["Small Projectile Turret"], ["Medium Projectile Turret"], ["Large Projectile Turret"]],
+    specs: ["Small Artillery Specialization", "Medium Artillery Specialization", "Large Artillery Specialization"] },
+  pulse: { races: ["Amarr"], sizes: [["Small Energy Turret"], ["Medium Energy Turret"], ["Large Energy Turret"]],
+    specs: ["Small Pulse Laser Specialization", "Medium Pulse Laser Specialization", "Large Pulse Laser Specialization"] },
+  beam: { races: ["Amarr"], sizes: [["Small Energy Turret"], ["Medium Energy Turret"], ["Large Energy Turret"]],
+    specs: ["Small Beam Laser Specialization", "Medium Beam Laser Specialization", "Large Beam Laser Specialization"] },
+  missile: { races: ["Caldari", "Minmatar"], sizes: [["Light Missiles", "Rockets"], ["Heavy Missiles", "Heavy Assault Missiles"], ["Cruise Missiles", "Torpedoes"]],
+    specs: ["Light Missile Specialization", "Heavy Missile Specialization", "Cruise Missile Specialization"] },
+  drone: { races: ["Gallente", "Amarr"], sizes: [["Light Drone Operation"], ["Medium Drone Operation"], ["Heavy Drone Operation"]],
+    specs: ["Drone Interfacing", "Drone Interfacing", "Drone Interfacing"] },
+});
+// Fitting, tank, propulsion and logistics skills every combat pilot trains.
+const FIT_SUPPORT_SKILLS = [
+  "Weapon Upgrades", "Shield Upgrades", "Tactical Shield Manipulation", "Afterburner", "High Speed Maneuvering",
+  "Energy Grid Upgrades", "Electronics Upgrades", "Remote Armor Repair Systems", "Shield Emission Systems",
+  "Capacitor Emission Systems",
+];
+function experienceCombatSkills(bot, experienceTier, low, random) {
+  const operations = require("./playerBotOperationRuntime");
+  const catalog = require("./playerBotFitCatalogRuntime");
+  const family = FAMILY_SKILLS[catalog.familyFor(bot, "security")] || FAMILY_SKILLS.drone;
+  const wanted = new Map();
+  const want = (name, level) => {
+    const typeID = skillTypeIDByName(name);
+    if (typeID && level > 0) wanted.set(typeID, Math.max(Math.min(5, level), wanted.get(typeID) || 0));
+  };
+  const top = Math.max(1, Math.min(5, experienceTier));
+  for (const race of family.races) {
+    for (let tier = 1; tier <= top; tier += 1) {
+      // Each hull class below the top is trained to III or more (the next
+      // class needs it); the top class is new.
+      want(`${race} ${HULL_CLASSES[tier - 1]}`, tier < top ? 3 + Math.floor(random() * 2) : 1 + Math.floor(random() * 2));
+    }
+  }
+  const topSize = top >= 5 ? 2 : top >= 3 ? 1 : 0;
+  for (let size = 0; size <= topSize; size += 1) {
+    const level = size < topSize ? Math.max(3, low + 1) : low;
+    for (const name of family.sizes[size]) want(name, level);
+    // Veterans have their weapons at V and the specialisation started.
+    if (low >= 4 && size < topSize) {
+      for (const name of family.sizes[size]) want(name, 5);
+      want(family.specs[size], 1 + Math.floor(random() * 2));
+    }
+  }
+  for (const name of FIT_SUPPORT_SKILLS) want(name, Math.max(1, low - 1 + Math.floor(random() * 2)));
+  // Every prerequisite at the level it asks for.
+  const required = new Map(wanted);
+  const visit = (typeID, depth) => {
+    if (depth > 6) return;
+    for (const [skillTypeID, level] of operations.requiredSkillsForType(typeID)) {
+      if ((required.get(skillTypeID) || 0) >= level) continue;
+      required.set(skillTypeID, level);
+      visit(skillTypeID, depth + 1);
+    }
+  };
+  for (const typeID of wanted.keys()) visit(typeID, 0);
+  return required;
+}
+
+// The skills (with prerequisites) every doctrine fit of the pilot's family
+// needs, up to a tier. No longer used for new pilots' skills (see
+// experienceCombatSkills); kept for the capital and cyno rungs below.
+function doctrineSkillRequirements(bot, maxTier, options = {}) {
+  const catalog = require("./playerBotFitCatalogRuntime");
+  const operations = require("./playerBotOperationRuntime");
+  const roles = bot.specialty === "security" ? ["security", "logistics"] : [bot.specialty];
+  const required = new Map();
+  const visit = (typeID, depth) => {
+    if (depth > 6) return;
+    for (const [skillTypeID, level] of operations.requiredSkillsForType(typeID)) {
+      if ((required.get(skillTypeID) || 0) >= level) continue;
+      required.set(skillTypeID, level);
+      visit(skillTypeID, depth + 1);
+    }
+  };
+  if (options.includeDoctrine === true) {
+    for (const role of roles) {
+      for (let tier = 1; tier <= maxTier; tier += 1) {
+        const rung = catalog.doctrineRung(bot, role, tier);
+        if (!rung) continue;
+        for (const typeID of [rung.hullTypeID, ...rung.moduleTypeIDs, ...rung.droneTypeIDs, ...rung.fitCargoPlan.map((entry) => entry.typeID)]) visit(Number(typeID), 0);
+      }
+    }
+  }
+  // v19: some veterans fly capitals (one in 15: carrier, force auxiliary or
+  // dreadnought; one in 200: a titan), and one combat pilot in 8 can light a
+  // cynosural field.
+  const id = Math.trunc(Number(bot.characterID) || 0);
+  try {
+    const capitals = require("./playerBotCapitalRuntime");
+    const kinds = [];
+    if (maxTier >= 5 && id % 15 === 0) kinds.push(["carrier", "fax", "dread"][Math.floor(id / 15) % 3]);
+    if (maxTier >= 5 && id % 200 === 0) kinds.push("titan");
+    for (const kind of kinds) {
+      const rung = capitals.capitalRung(kind);
+      if (rung) for (const typeID of [rung.hullTypeID, ...rung.moduleTypeIDs, ...(rung.fighterTypeIDs || [])]) visit(Number(typeID), 0);
+    }
+    if (id % 8 === 0) {
+      const cyno = capitals.cynoRung();
+      if (cyno) for (const typeID of [cyno.hullTypeID, ...cyno.moduleTypeIDs]) visit(Number(typeID), 0);
+    }
+  } catch (_) { /* no capital data */ }
+  return required;
+}
+
 function buildSkillProfile(bot) {
   const random = seeded(bot.characterID, SKILL_PROFILE_ROLL_VERSION);
   // Some pilots are veterans, most are mid-career, a few are fresh.
@@ -161,13 +308,26 @@ function buildSkillProfile(bot) {
     levels.set(SKILL.drones, Math.max(5, levels.get(SKILL.drones) || 0));
     levels.set(SKILL.lightDroneOperation, Math.max(3, levels.get(SKILL.lightDroneOperation) || 0));
     levels.set(SKILL.mediumDroneOperation, Math.max(3, levels.get(SKILL.mediumDroneOperation) || 0));
+    // By experience, not by the ship ladder or the fit catalog: the pilot's
+    // weapon family up to the tier its experience allows (fresh 2,
+    // mid-career 3-4, veteran 5), fitting, tank and logistics support, the
+    // capital and cyno skills a few veterans have, and the range, ammo and
+    // drone support skills at levels by experience.
     try {
-      for (const [typeID, requiredLevel] of require("./playerBotOperationRuntime")
-        .getCombatShipSkillRequirements(bot.specialty)) {
-        levels.set(Number(typeID), Math.max(Number(requiredLevel) || 1, levels.get(Number(typeID)) || 0));
+      const maxTier = experience > 0.85 ? 5 : experience < 0.2 ? 2 : 3 + Math.floor(random() * 2);
+      const low = experience > 0.85 ? 4 : experience < 0.2 ? 2 : 3;
+      for (const [typeID, level] of experienceCombatSkills(bot, maxTier, low, random)) {
+        levels.set(typeID, Math.max(level, levels.get(typeID) || 0));
+      }
+      for (const [typeID, level] of doctrineSkillRequirements(bot, maxTier)) {
+        levels.set(typeID, Math.max(level, levels.get(typeID) || 0));
+      }
+      for (const name of SUPPORT_SKILLS) {
+        const typeID = skillTypeIDByName(name);
+        if (typeID) levels.set(typeID, Math.max(Math.min(5, low + Math.floor(random() * 2)), levels.get(typeID) || 0));
       }
     } catch (_) {
-      // The runtime fit audit still blocks a rung when static Dogma is unavailable.
+      // Without static data the doctrine audit still blocks unflyable fits.
     }
   }
   if (bot.specialty === "trade") {
@@ -191,8 +351,40 @@ function buildSkillProfile(bot) {
   return levels;
 }
 
+// Drops skills the pilot does not need when it holds the full set from
+// profile 20. Returns how many were removed.
+function trimSkills(bot, skills, profile) {
+  const current = skills.getCharacterSkillMap(bot.characterID);
+  const size = current ? (typeof current.size === "number" ? current.size : Object.keys(current).length) : 0;
+  if (size <= TRIM_ABOVE_SKILLS || typeof skills.removeCharacterSkillTypes !== "function") return 0;
+  const keep = new Set([...profile.keys()].map(Number));
+  const record = require("../character/characterState").getCharacterRecord(bot.characterID) || {};
+  const types = [Number(record.shipTypeID) || 0];
+  try {
+    for (const item of require("../fitting/liveFittingState").getFittedModuleItems(bot.characterID, Number(record.shipID) || 0) || []) types.push(Number(item.typeID) || 0);
+  } catch (_) { /* docked without a fit */ }
+  const operations = require("./playerBotOperationRuntime");
+  const visit = (typeID, depth) => {
+    if (!typeID || depth > 6) return;
+    let required = [];
+    try { required = operations.requiredSkillsForType(typeID) || []; } catch (_) { required = []; }
+    for (const [skillTypeID] of required) {
+      if (keep.has(Number(skillTypeID))) continue;
+      keep.add(Number(skillTypeID));
+      visit(Number(skillTypeID), depth + 1);
+    }
+  };
+  for (const typeID of types) visit(typeID, 0);
+  for (const typeID of [...keep]) visit(typeID, 0); // prerequisites of the profile
+  const ids = current.keys ? [...current.keys()] : Object.keys(current);
+  const drop = ids.map(Number).filter((typeID) => typeID && !keep.has(typeID));
+  if (drop.length) skills.removeCharacterSkillTypes(bot.characterID, drop);
+  return drop.length;
+}
+
 function applySkillProfile(bot) {
   const skills = require("../skills/skillState");
+  try { trimSkills(bot, skills, buildSkillProfile(bot)); } catch (_) { /* trimmed next pass */ }
   const current = skills.getCharacterSkillMap(bot.characterID);
   const grants = [];
   for (const [typeID, level] of buildSkillProfile(bot)) {
@@ -295,12 +487,22 @@ function getConfiguredCapital() {
 }
 
 async function provisionRoster(bots = []) {
+  const { yieldToEventLoop } = require("./playerBotWorkBudget");
   const state = readState();
   const capital = getConfiguredCapital();
   const summary = { capitalGrants: 0, traderCapitalGrants: 0, skillProfiles: 0, skillsRaised: 0, corporationLimitsRaised: 0 };
   const traderCapital = getConfiguredTraderCapital();
   let dirty = false;
+  // Yield between pilots and raise skills for at most a few hundred per pass:
+  // one pass over 5,000 pilots held the server past its save lease and it
+  // crashed (database locked). The rest are done on later passes.
+  let sliceAt = Date.now();
+  let skillGrantsThisPass = 0;
   for (const bot of bots) {
+    if (Date.now() - sliceAt > PROVISION_SLICE_MS) {
+      await new Promise((resolve) => setImmediate(resolve));
+      sliceAt = Date.now();
+    }
     const key = String(bot.characterID);
     const entry = state.bots[key] || {};
     if (capital > 0 && !entry.startingCapitalAt) {
@@ -339,9 +541,11 @@ async function provisionRoster(bots = []) {
         log.warn(`[PlayerBots] Trader capital failed char=${bot.characterID}: ${error.message}`);
       }
     }
-    if (Number(entry.skillProfileVersion) !== SKILL_PROFILE_VERSION) {
+    if (Number(entry.skillProfileVersion) !== SKILL_PROFILE_VERSION && skillGrantsThisPass < MAX_SKILL_GRANTS_PER_PASS) {
       try {
-        summary.skillsRaised += applySkillProfile(bot);
+        const raised = applySkillProfile(bot);
+        skillGrantsThisPass += 1;
+        summary.skillsRaised += raised;
         entry.skillProfileVersion = SKILL_PROFILE_VERSION;
         summary.skillProfiles += 1;
         dirty = true;
@@ -350,7 +554,9 @@ async function provisionRoster(bots = []) {
       }
     }
     state.bots[key] = entry;
+    if (++provisionedCount % 16 === 0) await yieldToEventLoop();
   }
+  await yieldToEventLoop();
   try {
     summary.corporationLimitsRaised = reconcileManagedCorporationMemberLimits(bots);
   } catch (error) {

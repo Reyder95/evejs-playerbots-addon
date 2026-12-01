@@ -2,6 +2,15 @@
 
 const pirateFactionPolicy = require("../../space/npc/pirateFactionPolicy");
 
+let fitDoctrinesMod;
+function fitDoctrines() {
+  if (fitDoctrinesMod === undefined) {
+    try { fitDoctrinesMod = require("./playerBotFitDoctrines") || null; }
+    catch (_) { fitDoctrinesMod = null; }
+  }
+  return fitDoctrinesMod;
+}
+
 const EMPIRE_PIRATE_FACTION_IDS = new Set([500001, 500002, 500004, 500007, 500008]);
 
 function positiveID(value) {
@@ -181,6 +190,10 @@ function selectCombatTarget(entities = [], mode = "security", context = {}) {
     ? playerTargets.length ? playerTargets : pirateNpcs
     : mode === "war" || mode === "nullsec-conflict" || mode === "gate-camp" ? playerTargets : pirateNpcs;
   const origin = context.position;
+  {
+    const smartPick = fitDoctrines()?.chooseCombatTarget(preferred, mode, context);
+    if (smartPick) return smartPick;
+  }
   return preferred.sort((left, right) => {
     const cargoLeft = Number(context.cargoScore && context.cargoScore(left)) || 0;
     const cargoRight = Number(context.cargoScore && context.cargoScore(right)) || 0;

@@ -65,8 +65,22 @@ const JOURNAL_ENTRY_TYPE = {
   // appConst.refContrabandFine: a fine for contraband smuggling, as the client's journal names and words it.
   CONTRABAND_FINE: 51,
   TRANSACTION_TAX: 54,
+  // appConst's contract reference types (refContract*), as the client's journal names each contract wallet line.
+  CONTRACT_AUCTION_BID: 63,
+  CONTRACT_AUCTION_BID_REFUND: 64,
+  CONTRACT_COLLATERAL: 65,
+  CONTRACT_REWARD_REFUND: 66,
+  CONTRACT_REWARD: 68,
+  CONTRACT_COLLATERAL_REFUND: 69,
+  CONTRACT_COLLATERAL_PAYOUT: 70,
+  CONTRACT_AUCTION_SOLD: 67,
+  CONTRACT_PRICE: 71,
   CONTRACT_BROKERS_FEE: 72,
+  CONTRACT_SALES_TAX: 73,
+  CONTRACT_DEPOSIT: 74,
+  CONTRACT_DEPOSIT_REFUND: 82,
   CONTRACT_BROKERS_FEE_CORP: 80,
+  CONTRACT_REWARD_DEPOSITED: 83,
   NPC_BOUNTY_PRIZES: 85,
   ESS_MAIN_BANK_AUTOPAYMENT: 155, // appConst.refESSMainBankAutopayment, build 3396210.
   // refCorporationTaxNpcBounties: the corporation's cut of an NPC bounty prize
@@ -382,7 +396,6 @@ function normalizeMarketTransactionEntry(entry = {}) {
   const transactionID = Number(entry.transactionID);
   return {
     transactionID: Number.isFinite(transactionID) ? Math.trunc(transactionID) : getTransactionID(),
-    orderID: Math.max(0, Math.trunc(Number(entry.orderID) || 0)),
     transactionDate: normalizeFileTimeString(entry.transactionDate),
     typeID: Math.max(0, Math.trunc(Number(entry.typeID) || 0)),
     quantity: Math.max(0, Math.trunc(Number(entry.quantity) || 0)),
@@ -803,16 +816,7 @@ function applyAdjustCharacterBalance({ charId, amount, options = {} }) {
   if (idempotencyKey) {
     const receipt = findWalletOperationReceipt(currentRecord, idempotencyKey);
     if (receipt) {
-      // Older accepted ACP claims used reference 3. Keep their permanent
-      // economic receipt payable without rewriting the historical journal or
-      // authorizing a different amount, owner, account or description.
-      const compatibleCareerReceipt = options.allowLegacyCareerJournalReceipt === true &&
-        idempotencyKey.startsWith("campaign:") && delta > 0 &&
-        normalizedOptions.entryTypeID === JOURNAL_ENTRY_TYPE.CAREER_PROGRAM_PAYOUT &&
-        normalizedOptions.description === "AIR Career Program reward" &&
-        receipt.fingerprint === buildWalletAdjustmentFingerprint(charId, delta,
-          { ...normalizedOptions, entryTypeID: JOURNAL_ENTRY_TYPE.GM_CASH_TRANSFER });
-      if (receipt.fingerprint !== fingerprint && !compatibleCareerReceipt) {
+      if (receipt.fingerprint !== fingerprint) {
         return {
           success: false,
           errorMsg: "IDEMPOTENCY_KEY_REUSED",
@@ -885,14 +889,6 @@ async function adjustCharacterBalanceAsync(charId, amount, options = {}, metadat
     { charId, amount, options },
     metadata,
   );
-  // Contract journals may acknowledge this leg immediately. In local execution
-  // the owner record and its permanent receipt must reach SQLite first; process
-  // execution already provides this barrier inside the wallet owner.
-  if (result?.success && ["contract-settlement", "campaign-redemption", "career-reward", "achievement-reward", "incursion-settlement"].includes(metadata.source) && !isWalletAuthorityProcessEnabled()) {
-    const database = require("../../gameStore");
-    const committed = database.flushTableSync("characters");
-    if (!committed?.success) return committed || { success: false, errorMsg: "CONTRACT_WALLET_FLUSH_FAILED" };
-  }
   announceCharacterIskResult(
     charId,
     result,

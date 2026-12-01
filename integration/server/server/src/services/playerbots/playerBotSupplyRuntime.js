@@ -25,8 +25,11 @@ function resolveBotByID(characterID) {
 
 // Materials each waiting cycle at the station still lacks.
 function listMaterialDemand(stationID) {
-  const cycles = require("./playerBotIndustryCycleRuntime").listActiveCycles()
-    .filter((cycle) => Number(cycle.stationID) === Number(stationID) && cycle.stage === "acquire-materials");
+  const cycleRuntime = require("./playerBotIndustryCycleRuntime");
+  const rawCycles = typeof cycleRuntime.listActiveCycleRecords === "function" ? cycleRuntime.listActiveCycleRecords() : cycleRuntime.listActiveCycles();
+  const cycles = rawCycles
+    .filter((cycle) => Number(cycle.stationID) === Number(stationID) && cycle.stage === "acquire-materials")
+    .map((cycle) => JSON.parse(JSON.stringify(cycle)));
   const demand = [];
   for (const cycle of cycles) {
     const buyer = resolveBotByID(cycle.characterID);

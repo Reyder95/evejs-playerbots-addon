@@ -1,19 +1,20 @@
-# Playerbots 0.2.152.17 for native EveJS (EVEJS Launcher)
+# Playerbots 0.2.152.19 for native EveJS (EVEJS Launcher)
 
 This package runs Playerbots inside a native Windows EveJS server managed by
 EVEJS Launcher, with no Docker. It carries the Luna update by
-[@xrizonx](https://github.com/xrizonx) (corporation recruitment, corporation
+[@ubermidas](https://github.com/ubermidas) (corporation recruitment, corporation
 income, portrait repair, level 1 agent missions, Windows multicore support,
 fewer disk writes and other performance work) together with the overhauled
-operator dashboard from this repository.
+operator dashboard from this repository. The Windows package itself was built
+by [@xrizonx](https://github.com/xrizonx).
 
-You need EveJS **261125.3**, EVEJS Launcher **1.0.91** or later and
-**Node.js 26.13** or later. This is @xrizonx's *Playerbots 0.2.152.16 (Windows,
-Luna)*, carried forward to EveJS 261125.3: the server files it installs are
-merged onto the 261125.3 versions of the same files.
+You need EveJS **261130.2**, EVEJS Launcher **1.0.91** or later and
+**Node.js 26.13** or later. This is *Playerbots 0.2.152.16 (Windows,
+Luna)* (Luna by @ubermidas, Windows package by @xrizonx), carried forward to EveJS 261130.2: the server files it installs are
+merged onto the 261130.2 versions of the same files.
 
 The multicore TCP variant is recorded against the multicore build for EveJS
-261115.2. Until that mod is published for 261125.3, the package installs the
+261115.2. Until that mod is published for 261130.2, the package installs the
 stock TCP file variant; a multicore TCP file it does not recognise stops the
 install and is named.
 
@@ -45,7 +46,7 @@ the dashboard's Settings page still works there.
 
 ## Upgrade an existing installation
 
-Update EveJS to 261125.3 first (its updater replaces the server files an
+Update EveJS to 261130.2 first (its updater replaces the server files an
 earlier package installed). Then stop Game and Market. Keep a copy of
 `config/playerbots-native.json`. In
 **Mods**, disable and remove the previous Playerbots entry, import this ZIP
@@ -54,8 +55,8 @@ re-enter the settings in **Configure**, then **Start Stack**. Leave your
 multicore files in place.
 
 The installer recognises the files earlier packages installed, including
-both builds named 0.2.152.11 (Luna and the ubermidas fork) and @xrizonx's
-0.2.152.13 to 0.2.152.16, and replaces them; it stops on anything else.
+both builds named 0.2.152.11 (Luna and the ubermidas fork) and the Windows
+packages 0.2.152.13 to 0.2.152.16, and replaces them; it stops on anything else.
 
 Bot tasks move to a new storage layout on the first task change after this
 upgrade. Take your usual GameStore backup with Game stopped first: an older

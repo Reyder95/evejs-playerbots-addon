@@ -39,7 +39,7 @@ function staticItems(ctx, query) {
     ...ctx.nav.map((item) => ({ kind: "page", icon: item.icon, title: item.label, sub: `Go to ${item.label}`, href: `#${item.view}`, hint: `G ${item.key.toUpperCase()}` })),
     { kind: "page", icon: "map-pin", title: "World · Systems", sub: "Where pilots are", href: "#world" },
     { kind: "page", icon: "flag", title: "World · Territory", sub: "Fleets, wars, structures and sovereignty", href: "#world/territory" },
-    { kind: "page", icon: "target", title: "World · Killboard", sub: "Recent kills and losses", href: "#world/killboard" },
+    { kind: "page", icon: "target", title: "Killmails", sub: "Recent kills and losses", href: "#killmails" },
   ];
   const commands = [
     { kind: "command", icon: "refresh", title: "Refresh now", sub: "Reload this page's data", hint: "R", run: () => ctx.refreshNow() },

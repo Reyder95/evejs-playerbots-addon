@@ -21,8 +21,17 @@ const {
 const RETRY_WARN_ATTEMPT = 5;
 const DEFAULT_RESTART_DELAY_MS = 250;
 const DEFAULT_MAX_STARTUP_RESTART_ATTEMPTS = 3;
-const DEFAULT_MAX_CONCURRENT_DISPATCH = 16;
+// Playerbots: a step spends most of its slot waiting (saves, round trips), so
+// 64 slots run ~4x the steps of 16 at little CPU cost.
+const DEFAULT_MAX_CONCURRENT_DISPATCH = 64;
 const DEFAULT_LEASE_RENEW_INTERVAL_MS = 10_000;
+// Three flush attempts can each spend two SQLite busy-timeout windows
+// journaling and applying the write. Reserve this much time for execution
+// even if the request also has to wait behind another commit.
+const DEFAULT_REQUEST_PHASE_TIMEOUT_MS = 40_000;
+const MUTATING_COMMANDS = new Set(["schedule", "cancel", "ack", "retry",
+  // Playerbots add-on commands that change jobs.
+  "scheduleMany", "cancelMany", "wakeEarlier", "renewLease"]);
 // A handler starts in the microtask drain after its validateLease reply, and
 // the worker publishes every due job of a pass back to back, so a burst of due
 // jobs used to run all of their handlers' synchronous parts as one block,
@@ -36,6 +45,15 @@ const HANDLER_ENTRY_BUDGET_MS = 25;
 function positiveInteger(value, fallback) {
   const numeric = Number(value);
   return Number.isSafeInteger(numeric) && numeric > 0 ? numeric : fallback;
+}
+
+// Playerbots: while no player is online the game thread has nobody to keep
+// responsive, so bot steps may take more of each turn (set from the bots'
+// arrival check; null = the normal budget).
+let idleEntryBudgetMs = null;
+function setIdleHandlerEntryBudgetMs(ms) {
+  const value = Number(ms);
+  idleEntryBudgetMs = Number.isFinite(value) && value >= 5 ? Math.min(200, value) : null;
 }
 
 function createDurableScheduler(options = {}) {
@@ -85,6 +103,11 @@ function createDurableScheduler(options = {}) {
     options.maxStartupRestartAttempts,
     DEFAULT_MAX_STARTUP_RESTART_ATTEMPTS,
   );
+  // Playerbots add-on: EVEJS_SCHEDULER_REQUEST_TIMEOUT_MS still overrides it.
+  const configuredRequestTimeoutMs = positiveInteger(options.requestTimeoutMs, null) ??
+    positiveInteger(process.env.EVEJS_SCHEDULER_REQUEST_TIMEOUT_MS, null);
+  const requestTimeoutMs = configuredRequestTimeoutMs ?? 2 * DEFAULT_REQUEST_PHASE_TIMEOUT_MS;
+  const requestStartTimeoutMs = configuredRequestTimeoutMs ?? DEFAULT_REQUEST_PHASE_TIMEOUT_MS;
   let closing = false;
   let desiredRunning = false;
   let state = "idle";
@@ -99,9 +122,14 @@ function createDurableScheduler(options = {}) {
   const dispatchQueue = new Map();
   const activeDispatches = new Map();
 
+  // Urgent jobs (playerbots near a player, payload.urgent) go first and may
+  // use the worker's extra urgent slots beyond the cap.
+  const urgentExtraSlots = Math.max(0, Math.min(64, Math.trunc(Number(process.env.EVEJS_SCHEDULER_URGENT_EXTRA_SLOTS)) || 8));
   function drainDispatchQueue() {
-    while (activeDispatches.size < maxConcurrentDispatch && dispatchQueue.size > 0) {
+    while (activeDispatches.size < maxConcurrentDispatch + urgentExtraSlots && dispatchQueue.size > 0) {
+      const room = activeDispatches.size < maxConcurrentDispatch;
       let next = null;
+      let fallback = null;
       for (const [jobID, job] of dispatchQueue) {
         const activeLeaseToken = activeDispatches.get(jobID);
         if (activeLeaseToken && activeLeaseToken === job.leaseToken) {
@@ -109,9 +137,10 @@ function createDurableScheduler(options = {}) {
           continue;
         }
         if (activeLeaseToken) continue;
-        next = [jobID, job];
-        break;
+        if (job && job.payload && job.payload.urgent === true) { next = [jobID, job]; break; }
+        if (!fallback && room) fallback = [jobID, job];
       }
+      if (!next) next = fallback;
       if (!next) break;
       const [jobID, job] = next;
       dispatchQueue.delete(jobID);
@@ -124,10 +153,16 @@ function createDurableScheduler(options = {}) {
         });
     }
   }
-  // Tests may pass a smaller budget; the server always uses the default.
-  const entryBudgetMs = Number.isFinite(options.handlerEntryBudgetMs) && options.handlerEntryBudgetMs >= 0
+  // Tests may pass a smaller budget. Playerbots: how many queued handlers
+  // start per event-loop turn bounds bot steps per minute on a busy game
+  // thread (25 ms ~ 1-2 starts a second there); EVEJS_SCHEDULER_HANDLER_ENTRY_BUDGET_MS
+  // (5-200) trades a little player latency for more bot steps.
+  const envBudget = Number(process.env.EVEJS_SCHEDULER_HANDLER_ENTRY_BUDGET_MS);
+  const fixedBudget = Number.isFinite(options.handlerEntryBudgetMs) && options.handlerEntryBudgetMs >= 0;
+  const baseBudgetMs = fixedBudget
     ? options.handlerEntryBudgetMs
-    : HANDLER_ENTRY_BUDGET_MS;
+    : Number.isFinite(envBudget) && envBudget >= 5 ? Math.min(200, envBudget) : HANDLER_ENTRY_BUDGET_MS;
+  const entryBudget = () => (!fixedBudget && idleEntryBudgetMs !== null ? Math.max(baseBudgetMs, idleEntryBudgetMs) : baseBudgetMs);
   const entryQueue = []; // validated handler entries waiting for a turn, in order
   let entryPump = null; // the setImmediate that opens the next turn
   let entryTurnSpentMs = 0; // handler time spent in the current turn
@@ -157,7 +192,8 @@ function createDurableScheduler(options = {}) {
     entryPump = null;
     entryTurnSpentMs = 0;
     let ran = 0;
-    while (entryQueue.length > 0 && (ran === 0 || entryTurnSpentMs < entryBudgetMs)) {
+    const budgetMs = entryBudget();
+    while (entryQueue.length > 0 && (ran === 0 || entryTurnSpentMs < budgetMs)) {
       runQueuedEntry();
       ran += 1;
     }
@@ -173,7 +209,7 @@ function createDurableScheduler(options = {}) {
   // Inline while nothing waits and the turn's budget lasts; otherwise in order
   // in a following turn.
   function enterHandler(invoke) {
-    if (entryQueue.length === 0 && entryTurnSpentMs < entryBudgetMs) {
+    if (entryQueue.length === 0 && entryTurnSpentMs < entryBudget()) {
       try {
         return runEntry(invoke);
       } finally {
@@ -243,7 +279,7 @@ function createDurableScheduler(options = {}) {
     workerPath: path.join(__dirname, "durableSchedulerProcess.worker.js"),
     env: childEnvironment,
     maxPending: options.maxPending || 256,
-    requestTimeoutMs: options.requestTimeoutMs || 10_000,
+    requestTimeoutMs,
     startupTimeoutMs: positiveInteger(
       options.startupTimeoutMs,
       defaultStartupTimeoutMs,
@@ -315,7 +351,25 @@ function createDurableScheduler(options = {}) {
   }
 
   function call(command, payload) {
-    return start().then(() => client.call(command, payload));
+    return start().then(async () => {
+      const startByMs = performance.timeOrigin + performance.now() + requestStartTimeoutMs;
+      try {
+        return await client.call(command, payload, { startByMs });
+      } catch (error) {
+        if (
+          MUTATING_COMMANDS.has(command) &&
+          error?.code === "AUTHORITY_REQUEST_TIMEOUT" &&
+          error.phase === "execution"
+        ) {
+          const ambiguous = new Error("Scheduler request timed out during execution. Commit outcome is unknown.", {
+            cause: error,
+          });
+          ambiguous.code = "SCHEDULED_JOB_COMMIT_AMBIGUOUS";
+          throw ambiguous;
+        }
+        throw error;
+      }
+    });
   }
 
   async function inspectStaleLeaseReplacement(job) {
@@ -462,7 +516,7 @@ function createDurableScheduler(options = {}) {
         Promise.resolve({ scheduled: 0, jobs: [] });
     },
     cancel: (jobID) => call("cancel", { jobID }),
-    wakeEarlier: (jobID, dueAtMs) => call("wakeEarlier", { jobID, dueAtMs }),
+    wakeEarlier: (jobID, dueAtMs, options = {}) => call("wakeEarlier", { jobID, dueAtMs, urgent: options && options.urgent === true }),
     list: (query = {}) => call("list", query && typeof query === "object" ? query : {}),
     register(type, handler) {
       const normalizedType = String(type || "").trim();
@@ -520,4 +574,4 @@ function createDurableScheduler(options = {}) {
   });
 }
 
-module.exports = { createDurableScheduler };
+module.exports = { createDurableScheduler, setIdleHandlerEntryBudgetMs };

@@ -4,7 +4,6 @@ const crypto = require("crypto");
 const path = require("path");
 
 const BaseService = require(path.join(__dirname, "../baseService"));
-const database = require(path.join(__dirname, "../../gameStore"));
 const log = require(path.join(__dirname, "../../utils/logger"));
 const { getAverageMarketPrices } = require("../_shared/averageMarketPrices");
 const { computeExordiumMarketSecurityTax } = require("../security/securityTax");
@@ -46,7 +45,6 @@ const {
   getCharacterMarketTransactions,
   getCharacterWallet,
 } = require(path.join(__dirname, "../account/walletState"));
-const { isWalletAuthorityProcessEnabled } = require("../account/walletCommandAuthority");
 const {
   adjustCorporationWalletDivisionBalanceAsync,
   appendCorporationMarketTransactionAsync,
@@ -536,7 +534,10 @@ function mapOwnerOrderRow(ownerOrder) {
   const stateCode = mapOwnerOrderStateCode(state);
   const isCorp = Boolean(ownerOrder && ownerOrder.is_corp);
   const ownerID = Number(ownerOrder && ownerOrder.owner_id) || 0;
-  const charID = isCorp ? 0 : ownerID;
+  const escrowRecord = isCorp ? getEscrowRecord(nestedRow.order_id || ownerOrder.order_id) : null;
+  // For corporate orders the daemon owner is the corporation. The escrow
+  // identifies the issuing pilot and the corporation wallet division.
+  const charID = isCorp ? normalizePositiveInteger(escrowRecord?.ownerId, 0) : ownerID;
   const escrow = nestedRow.bid
     ? roundIsk((Number(nestedRow.price) || 0) * (Number(nestedRow.vol_remaining) || 0))
     : 0;
@@ -560,7 +561,7 @@ function mapOwnerOrderRow(ownerOrder) {
     Number(nestedRow.solar_system_id) || 0,
     escrow,
     Number(nestedRow.constellation_id) || 0,
-    1000,
+    isCorp && escrowRecord ? normalizeCorporationWalletKey(escrowRecord.accountKey) : 1000,
     stateCode,
     stateCode === 0 ? null : buildFiletimeLong(lastStateChangeDate || issueDate),
   ];
@@ -1216,16 +1217,35 @@ async function recordCharacterMarketTransaction(characterID, entry = {}) {
   });
 }
 
-// Records a completed trade's transaction-history entry against whichever
-// wallet actually paid/was paid for it - a character's own market
-// transaction list, or (when walletOwner.isCorp) the owning corporation's,
-// so Handle_CorpGetTransactions shows corp-wallet trades too.
-async function recordMarketTransactionForWalletOwner(walletOwner, entry = {}) {
+function marketWalletAccountID(walletOwner) {
+  // Each owner has a personal account or seven corporation divisions. The
+  // native client compares these IDs to find the side and uses keyID for the division.
+  const division = walletOwner.isCorp
+    ? normalizeCorporationWalletKey(walletOwner.accountKey) - CORPORATION_WALLET_KEY_START + 1
+    : 0;
+  return walletOwner.id * 16 + division;
+}
+
+// Record the fill against the wallet that paid or was paid for it.
+async function recordMarketTransactionForWalletOwner(walletOwner, entry, parties, bought) {
   if (walletOwner && walletOwner.isCorp) {
+    const buyerAccountID = marketWalletAccountID(parties.buyerOwner);
+    const sellerWalletAccountID = marketWalletAccountID(parties.sellerOwner);
+    // Preserve both sides when two orders cross through the same wallet division.
+    const sellerAccountID = sellerWalletAccountID === buyerAccountID ? sellerWalletAccountID + 8 : sellerWalletAccountID;
     return appendCorporationMarketTransactionAsync(
       walletOwner.id,
       walletOwner.accountKey,
-      entry,
+      {
+        ...entry,
+        buyerID: parties.buyerCharacterID,
+        sellerID: parties.sellerCharacterID,
+        clientID: bought ? parties.sellerCharacterID : parties.buyerCharacterID,
+        accountID: bought ? buyerAccountID : sellerAccountID,
+        buyerAccountID,
+        sellerAccountID,
+        keyID: walletOwner.accountKey,
+      },
     );
   }
   return recordCharacterMarketTransaction(walletOwner ? walletOwner.id : 0, entry);
@@ -1237,8 +1257,6 @@ async function recordMarketTransactionForWalletOwner(walletOwner, entry = {}) {
 // fill saga before clearing it, so a restart replays this safely instead of
 // losing an otherwise committed fill.
 function recordCompletedMarketFillAchievements(saga = {}) {
-  const careerPurchase = require("../career/careerIndustrySources").recordBlueprintPurchase(saga);
-  if (!careerPurchase?.success) return careerPurchase || { success: false, errorMsg: "CAREER_BLUEPRINT_PURCHASE_FAILED" };
   if (saga.achievementContributionsRecorded === true) {
     return { success: true, data: { changed: false } };
   }
@@ -2249,11 +2267,6 @@ async function applyTerminalOrderEvent(event) {
         idempotencyKey: `market:terminal:${eventType}:${orderID}:buy-refund`,
       },
     );
-    if (!isCorp) {
-      flushCharacterWalletSagaBoundary(
-        `Persisting ${terminalLabel} market escrow refund`,
-      );
-    }
   } else {
     returnedChanges = moveEscrowItemsBackToSeller(
       orderID,
@@ -2277,8 +2290,7 @@ async function applyTerminalOrderEvent(event) {
       `Completing ${terminalLabel} market escrow recovery for order ${orderID}`,
     );
   } catch (error) {
-    // Removal changes the live cache before flushing. Preserve the record so
-    // the event poll can persist a retry if the flush failed.
+    // Preserve the record so the event poll can retry if the removal failed.
     putEscrowRecord(escrowRecord);
     throw error;
   }
@@ -3349,21 +3361,6 @@ function requireDurableMarketSagaWrite(result, context) {
   });
 }
 
-function flushCharacterWalletSagaBoundary(context) {
-  requireDurableMarketSagaWrite(
-    database.flushTableSync("characters"),
-    context,
-  );
-}
-
-function flushMarketWalletSagaBoundary(isCorp, context) {
-  if (isWalletAuthorityProcessEnabled()) return;
-  requireDurableMarketSagaWrite(
-    database.flushTableSync(isCorp ? "corporationRuntime" : "characters"),
-    context,
-  );
-}
-
 function buildInitialOrderFees(amount, securityTaxAmount, payer, characterID, stationID, side) {
   if (!(amount > 0)) return null;
 
@@ -3419,7 +3416,6 @@ async function applyInitialOrderFees(saga, typeLabel, persist) {
       idempotencyKey: `${saga.operationKey}:wallet:initial-market-security-tax`,
     });
     saga.initialOrderSecurityTaxDebited = true;
-    flushMarketWalletSagaBoundary(fee.payer.isCorp, "Persisting market security tax");
     persist();
   }
   if (saga.initialOrderBrokerFeeDebited) return;
@@ -3440,7 +3436,6 @@ async function applyInitialOrderFees(saga, typeLabel, persist) {
     },
   );
   saga.initialOrderBrokerFeeDebited = true;
-  flushMarketWalletSagaBoundary(fee.payer.isCorp, "Persisting initial broker fee");
   persist();
 }
 
@@ -3451,7 +3446,6 @@ async function refundInitialOrderFees(saga, typeLabel) {
       refund: true,
       idempotencyKey: `${saga.operationKey}:wallet:initial-market-security-tax-refund`,
     });
-    flushMarketWalletSagaBoundary(fee.payer.isCorp, "Persisting market security tax refund");
   }
   if (!saga.initialOrderBrokerFeeDebited) return;
 
@@ -3470,7 +3464,6 @@ async function refundInitialOrderFees(saga, typeLabel) {
       idempotencyKey: `${saga.operationKey}:wallet:initial-broker-fee-refund`,
     },
   );
-  flushMarketWalletSagaBoundary(fee.payer.isCorp, "Persisting initial broker fee refund");
 }
 
 async function creditInitialOrderBrokerFeeOwner(saga, typeLabel) {
@@ -3489,7 +3482,6 @@ async function creditInitialOrderBrokerFeeOwner(saga, typeLabel) {
   );
   if (result) {
     requireDurableMarketSagaWrite(result, "Crediting initial broker fee to market owner");
-    flushMarketWalletSagaBoundary(true, "Persisting initial broker fee for market owner");
   }
 }
 
@@ -3614,7 +3606,6 @@ async function compensateSeedSellFillSaga(anchorRecord, saga, typeLabel) {
         idempotencyKey: `${saga.operationKey}:wallet:price-improvement-compensate`,
       },
     );
-    flushCharacterWalletSagaBoundary("Persisting seeded price improvement compensation");
     saga.priceImprovementRefunded = false;
     persistSeedMarketFillSaga(anchorRecord, saga);
   }
@@ -3634,7 +3625,6 @@ async function compensateSeedSellFillSaga(anchorRecord, saga, typeLabel) {
         idempotencyKey: `${saga.operationKey}:wallet:buyer-compensate`,
       },
     );
-    flushCharacterWalletSagaBoundary("Persisting seeded buyer compensation");
     saga.buyerDebited = false;
     persistSeedMarketFillSaga(anchorRecord, saga);
   }
@@ -3682,7 +3672,6 @@ async function executeSeedSellFillSagaUnlocked(
           idempotencyKey: `${saga.operationKey}:wallet:buyer-debit`,
         },
       );
-      flushCharacterWalletSagaBoundary("Persisting seeded market buyer debit");
       saga.buyerDebited = true;
       persistSeedMarketFillSaga(anchorRecord, saga);
     }
@@ -3702,7 +3691,6 @@ async function executeSeedSellFillSagaUnlocked(
           idempotencyKey: `${saga.operationKey}:wallet:price-improvement-refund`,
         },
       );
-      flushCharacterWalletSagaBoundary("Persisting seeded price improvement refund");
       saga.priceImprovementRefunded = true;
       persistSeedMarketFillSaga(anchorRecord, saga);
     }
@@ -4115,7 +4103,6 @@ async function executeSeedBuyFillSagaUnlocked(
           idempotencyKey: `${saga.operationKey}:wallet:seller-credit`,
         },
       );
-      flushCharacterWalletSagaBoundary("Persisting seeded market seller proceeds");
       saga.sellerCredited = true;
       persistSeedMarketFillSaga(anchorRecord, saga);
     }
@@ -4134,7 +4121,6 @@ async function executeSeedBuyFillSagaUnlocked(
           idempotencyKey: `${saga.operationKey}:wallet:tax-debit`,
         },
       );
-      flushCharacterWalletSagaBoundary("Persisting seeded market tax debit");
       saga.taxDebited = true;
       persistSeedMarketFillSaga(anchorRecord, saga);
     }
@@ -4429,7 +4415,6 @@ async function compensatePlayerSellFillSaga(escrowRecord, saga, typeLabel) {
         idempotencyKey: `${saga.operationKey}:wallet:tax-compensate`,
       },
     );
-    flushCharacterWalletSagaBoundary("Persisting market tax compensation");
     saga.taxDebited = false;
     persistPlayerSellFillSaga(escrowRecord, saga);
   }
@@ -4446,7 +4431,6 @@ async function compensatePlayerSellFillSaga(escrowRecord, saga, typeLabel) {
         idempotencyKey: `${saga.operationKey}:wallet:seller-compensate`,
       },
     );
-    flushCharacterWalletSagaBoundary("Persisting seller proceeds compensation");
     saga.sellerCredited = false;
     persistPlayerSellFillSaga(escrowRecord, saga);
   }
@@ -4466,7 +4450,6 @@ async function compensatePlayerSellFillSaga(escrowRecord, saga, typeLabel) {
         idempotencyKey: `${saga.operationKey}:wallet:price-improvement-compensate`,
       },
     );
-    flushCharacterWalletSagaBoundary("Persisting price improvement compensation");
     saga.priceImprovementRefunded = false;
     persistPlayerSellFillSaga(escrowRecord, saga);
   }
@@ -4511,7 +4494,6 @@ async function compensatePlayerSellFillSaga(escrowRecord, saga, typeLabel) {
         idempotencyKey: `${saga.operationKey}:wallet:buyer-compensate`,
       },
     );
-    flushCharacterWalletSagaBoundary("Persisting buyer refund compensation");
     saga.buyerDebited = false;
     persistPlayerSellFillSaga(escrowRecord, saga);
   }
@@ -4568,7 +4550,6 @@ async function executePlayerSellFillSagaUnlocked(
           idempotencyKey: `${saga.operationKey}:wallet:buyer-debit`,
         },
       );
-      flushCharacterWalletSagaBoundary("Persisting market buyer debit");
       saga.buyerDebited = true;
       persistPlayerSellFillSaga(escrowRecord, saga);
     }
@@ -4612,7 +4593,6 @@ async function executePlayerSellFillSagaUnlocked(
           idempotencyKey: `${saga.operationKey}:wallet:seller-credit`,
         },
       );
-      flushCharacterWalletSagaBoundary("Persisting market seller credit");
       saga.sellerCredited = true;
       persistPlayerSellFillSaga(escrowRecord, saga);
     }
@@ -4632,7 +4612,6 @@ async function executePlayerSellFillSagaUnlocked(
           idempotencyKey: `${saga.operationKey}:wallet:tax-debit`,
         },
       );
-      flushCharacterWalletSagaBoundary("Persisting market tax debit");
       saga.taxDebited = true;
       persistPlayerSellFillSaga(escrowRecord, saga);
     }
@@ -4652,7 +4631,6 @@ async function executePlayerSellFillSagaUnlocked(
           idempotencyKey: `${saga.operationKey}:wallet:price-improvement-refund`,
         },
       );
-      flushCharacterWalletSagaBoundary("Persisting market price improvement refund");
       saga.priceImprovementRefunded = true;
       persistPlayerSellFillSaga(escrowRecord, saga);
     }
@@ -5022,6 +5000,7 @@ async function matchSellOrdersForBuyer({
             `[MarketProxy] Failed to record committed fill ${saga.operationKey}: ${error.message}`,
           );
         }
+        const parties = { buyerCharacterID, buyerOwner: resolvedBuyerOwner, sellerCharacterID, sellerOwner };
         await recordMarketTransactionForWalletOwner(resolvedBuyerOwner, {
           transactionDate: buyerWalletResult && buyerWalletResult.journalEntry
             ? buyerWalletResult.journalEntry.transactionDate
@@ -5038,7 +5017,7 @@ async function matchSellOrdersForBuyer({
             buyerWalletResult && buyerWalletResult.journalEntry
               ? buyerWalletResult.journalEntry.transactionID
               : -1,
-        });
+        }, parties, true);
         await recordMarketTransactionForWalletOwner(sellerOwner, {
           transactionDate: sellerWalletResult && sellerWalletResult.journalEntry
             ? sellerWalletResult.journalEntry.transactionDate
@@ -5055,7 +5034,7 @@ async function matchSellOrdersForBuyer({
             sellerWalletResult && sellerWalletResult.journalEntry
               ? sellerWalletResult.journalEntry.transactionID
               : -1,
-        });
+        }, parties, false);
 
         notifyOwnOrdersChanged(
           sellerCharacterID,
@@ -5088,7 +5067,12 @@ async function matchSellOrdersForBuyer({
             buyerWalletResult && buyerWalletResult.journalEntry
               ? buyerWalletResult.journalEntry.transactionID
               : -1,
-        });
+        }, {
+          buyerCharacterID,
+          buyerOwner: resolvedBuyerOwner,
+          sellerCharacterID: marketCounterpartyOwnerID,
+          sellerOwner: { id: marketCounterpartyOwnerID, isCorp: false },
+        }, true);
       }
     } catch (error) {
       throw error;
@@ -5289,7 +5273,6 @@ async function compensatePlayerBuyFillSaga(escrowRecord, saga, typeLabel) {
         idempotencyKey: `${saga.operationKey}:wallet:tax-compensate`,
       },
     );
-    flushCharacterWalletSagaBoundary("Persisting market tax compensation");
     saga.taxDebited = false;
     persistPlayerBuyFillSaga(escrowRecord, saga);
   }
@@ -5309,7 +5292,6 @@ async function compensatePlayerBuyFillSaga(escrowRecord, saga, typeLabel) {
         idempotencyKey: `${saga.operationKey}:wallet:seller-compensate`,
       },
     );
-    flushCharacterWalletSagaBoundary("Persisting seller proceeds compensation");
     saga.sellerCredited = false;
     persistPlayerBuyFillSaga(escrowRecord, saga);
   }
@@ -5414,7 +5396,6 @@ async function executePlayerBuyFillSagaUnlocked(
           idempotencyKey: `${saga.operationKey}:wallet:seller-credit`,
         },
       );
-      flushCharacterWalletSagaBoundary("Persisting market seller credit");
       saga.sellerCredited = true;
       persistPlayerBuyFillSaga(escrowRecord, saga);
     }
@@ -5434,7 +5415,6 @@ async function executePlayerBuyFillSagaUnlocked(
           idempotencyKey: `${saga.operationKey}:wallet:tax-debit`,
         },
       );
-      flushCharacterWalletSagaBoundary("Persisting market tax debit");
       saga.taxDebited = true;
       persistPlayerBuyFillSaga(escrowRecord, saga);
     }
@@ -5498,7 +5478,6 @@ async function executePlayerBuyFillSagaUnlocked(
           idempotencyKey: `${saga.operationKey}:wallet:price-improvement-refund`,
         },
       );
-      flushMarketWalletSagaBoundary(escrowRecord.isCorp, "Persisting market price improvement refund");
     }
 
     if (saga.initialOrderBrokerFee) await creditInitialOrderBrokerFeeOwner(saga, typeLabel);
@@ -5833,6 +5812,7 @@ async function matchBuyOrdersForSeller({
             `[MarketProxy] Failed to record committed fill ${saga.operationKey}: ${error.message}`,
           );
         }
+        const parties = { buyerCharacterID, buyerOwner, sellerCharacterID, sellerOwner: resolvedSellerOwner };
         await recordMarketTransactionForWalletOwner(resolvedSellerOwner, {
           transactionDate: sellerWalletResult && sellerWalletResult.journalEntry
             ? sellerWalletResult.journalEntry.transactionDate
@@ -5848,7 +5828,7 @@ async function matchBuyOrdersForSeller({
             sellerWalletResult && sellerWalletResult.journalEntry
               ? sellerWalletResult.journalEntry.transactionID
               : -1,
-        });
+        }, parties, false);
         await recordMarketTransactionForWalletOwner(buyerOwner, {
           typeID,
           quantity: fillableQuantity,
@@ -5858,7 +5838,7 @@ async function matchBuyOrdersForSeller({
           sellerID: sellerWalletID,
           clientID: sellerWalletID,
           journalRefID: -1,
-        });
+        }, parties, true);
       } finally {
         if (sagaResult.sellerInventoryChanges.length > 0) {
           notifyInventoryChangesToCharacter(
@@ -5960,7 +5940,12 @@ async function matchBuyOrdersForSeller({
           sellerWalletResult && sellerWalletResult.journalEntry
             ? sellerWalletResult.journalEntry.transactionID
             : -1,
-      });
+      }, {
+        buyerCharacterID: stationMarketOwnerID,
+        buyerOwner: { id: stationMarketOwnerID, isCorp: false },
+        sellerCharacterID,
+        sellerOwner: resolvedSellerOwner,
+      }, false);
     } finally {
       if (sagaResult.sellerInventoryChanges.length > 0) {
         notifyInventoryChangesToCharacter(
@@ -6130,7 +6115,6 @@ async function executeBuyRequest({
       if (matchResult.boughtQuantity === 0 && securityTaxAmount > 0) {
         await adjustMarketSecurityTax(initialOrderFees, typeLabel);
         securityTaxDebited = true;
-        flushMarketWalletSagaBoundary(payer.isCorp, "Persisting market security tax for buy order");
       }
       const placedOrder = await marketDaemonClient.call("PlaceOrder", {
         owner_id: payerWalletID,
@@ -6239,7 +6223,6 @@ async function executeBuyRequest({
       );
       if (securityTaxDebited) {
         await adjustMarketSecurityTax(initialOrderFees, typeLabel, { refund: true });
-        flushMarketWalletSagaBoundary(payer.isCorp, "Persisting market security tax refund for buy order");
       }
       throw error;
     }
@@ -6463,7 +6446,6 @@ async function executeSellEntryUnlocked({
       if (sellResult.soldQuantity === 0 && securityTaxAmount > 0) {
         await adjustMarketSecurityTax(initialOrderFees, typeLabel);
         securityTaxDebited = true;
-        flushMarketWalletSagaBoundary(payer.isCorp, "Persisting market security tax for sell order");
       }
       placementAttempted = true;
       placedOrder = await marketDaemonClient.call("PlaceOrder", {
@@ -6519,7 +6501,6 @@ async function executeSellEntryUnlocked({
         );
         if (securityTaxDebited) {
           await adjustMarketSecurityTax(initialOrderFees, typeLabel, { refund: true });
-          flushMarketWalletSagaBoundary(payer.isCorp, "Persisting market security tax refund for sell order");
         }
       }
       throw error;
@@ -6554,7 +6535,7 @@ async function executeSellEntryUnlocked({
     };
 
     try {
-      // Durability order matters here. The escrow custody move flushes the items
+      // Durability order matters here. The escrow custody move stages the items
       // table before it returns, so writing the escrow record after it left a
       // crash window where the items sat at the virtual escrow location with no
       // record naming them - invisible to startup reconciliation, to expiry and
@@ -6696,7 +6677,6 @@ async function executeSellEntryUnlocked({
       );
       if (securityTaxDebited) {
         await adjustMarketSecurityTax(initialOrderFees, typeLabel, { refund: true });
-        flushMarketWalletSagaBoundary(payer.isCorp, "Persisting market security tax refund for sell order");
       }
       throw error;
     }
@@ -7995,7 +7975,7 @@ class MarketProxyService extends BaseService {
       }
 
       notifyOwnOrdersChanged(
-        ownerID,
+        orderIsCorp ? getNumericSessionValue(session, ["charid", "characterID"]) : ownerID,
         [{
           ...order,
           row: {

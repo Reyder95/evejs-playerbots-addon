@@ -11,6 +11,82 @@ const priority = (intent) =>
     ? priorities.retreat
     : priorities[intent?.kind] || 0;
 
+function resolveInterruptDurableFlush(repo) {
+  if (process.env.EVEJS_MOD_EVEJS_PLAYERBOTS_DURABLE_ASYNC_FLUSH === "0") return null;
+  if (repo && typeof repo.flushTableDurable === "function") {
+    return (table) => repo.flushTableDurable(table);
+  }
+  if (repo && repo.domain === "service:playerbots") {
+    try {
+      const persistenceWorker = require("../../gameStore/persistenceWorker");
+      const gameStore = require("../../gameStore");
+      if (
+        persistenceWorker &&
+        typeof persistenceWorker.isEnabled === "function" &&
+        persistenceWorker.isEnabled() === true &&
+        gameStore &&
+        typeof gameStore.flushTableDurable === "function"
+      ) {
+        return (table) => gameStore.flushTableDurable(table);
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+  return null;
+}
+
+function warnInterruptFlushFailure(errorMsg) {
+  try {
+    require("../../utils/logger").warn(
+      `[PlayerBots] Async interrupt flush failed: ${errorMsg || "PLAYERBOT_INTERRUPT_FLUSH_FAILED"}`,
+    );
+  } catch (_) {
+    // Logging must never throw on async persistence callback.
+  }
+}
+
+function flushInterruptTable(repo) {
+  const durableFlush = resolveInterruptDurableFlush(repo);
+  if (durableFlush) {
+    try {
+      Promise.resolve(durableFlush("playerBots")).then(
+        (flushed) => {
+          if (!flushed || flushed.success !== true) {
+            warnInterruptFlushFailure(flushed && flushed.errorMsg);
+          }
+        },
+        (error) => {
+          warnInterruptFlushFailure((error && error.message) || error);
+        },
+      );
+      return;
+    } catch (error) {
+      warnInterruptFlushFailure((error && error.message) || error);
+      return;
+    }
+  }
+  const flushed = repo.flushTableSync("playerBots");
+  if (!flushed?.success) {
+    throw new Error(flushed?.errorMsg || "PLAYERBOT_INTERRUPT_FLUSH_FAILED");
+  }
+}
+
+async function flushInterruptTableDurable(repo) {
+  const durableFlush = resolveInterruptDurableFlush(repo);
+  if (durableFlush) {
+    const flushed = await durableFlush("playerBots");
+    if (!flushed || flushed.success !== true) {
+      throw new Error((flushed && flushed.errorMsg) || "PLAYERBOT_INTERRUPT_FLUSH_FAILED");
+    }
+    return;
+  }
+  const flushed = repo.flushTableSync("playerBots");
+  if (!flushed?.success) {
+    throw new Error(flushed?.errorMsg || "PLAYERBOT_INTERRUPT_FLUSH_FAILED");
+  }
+}
+
 function createRuntime(repo) {
   const owners = new Map();
   const applying = new Set();
@@ -27,10 +103,34 @@ function createRuntime(repo) {
     );
     if (!result.success)
       throw new Error(result.errorMsg || "PLAYERBOT_INTERRUPT_WRITE_FAILED");
-    const flushed = repo.flushTableSync("playerBots");
-    if (!flushed?.success)
-      throw new Error(flushed?.errorMsg || "PLAYERBOT_INTERRUPT_FLUSH_FAILED");
+    flushInterruptTable(repo);
   }
+  const requestDurable = async (id, intent) => {
+    id = Number(id);
+    if (!Number.isSafeInteger(id) || id <= 0 || !priorities[intent?.kind])
+      throw new Error("INVALID_PLAYERBOT_INTERRUPT");
+    const previous = read(id);
+    const generation = Number(previous.generation || 0) + 1;
+    const next =
+      previous.pending && priority(previous.pending) > priority(intent)
+        ? previous.pending
+        : clone(intent);
+    const state = {
+      generation,
+      pending: { ...next, generation, receivedAtMs: Date.now() },
+    };
+    repo.ensureTable("playerBots");
+    const result = repo.write("playerBots", `/${PREFIX}${Number(id)}`, clone(state));
+    if (!result.success)
+      throw new Error(result.errorMsg || "PLAYERBOT_INTERRUPT_WRITE_FAILED");
+    const owner = owners.get(id);
+    if (owner) {
+      owner.cancelled = true;
+      owner.cancel({ interrupted: true, generation });
+    }
+    await flushInterruptTableDurable(repo);
+    return clone(state.pending);
+  };
   function request(id, intent) {
     id = Number(id);
     if (!Number.isSafeInteger(id) || id <= 0 || !priorities[intent?.kind])
@@ -118,6 +218,7 @@ function createRuntime(repo) {
   }
   return {
     request,
+    requestDurable,
     acquire,
     release,
     current,
@@ -145,6 +246,7 @@ function runtime() {
 module.exports = { createRuntime };
 for (const name of [
   "request",
+  "requestDurable",
   "acquire",
   "release",
   "current",

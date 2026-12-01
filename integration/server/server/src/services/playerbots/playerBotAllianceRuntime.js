@@ -8,10 +8,20 @@ function positiveID(value) {
   return Number.isSafeInteger(number) && number > 0 ? number : 0;
 }
 
+let allianceCharacterStateRef = null;
+let allianceCorpStateRef = null;
+
+function peekAllianceCharacterRecord(characterID) {
+  const state = allianceCharacterStateRef || (allianceCharacterStateRef = require("../character/characterState"));
+  const reader = state.peekCharacterRecord || state.readSharedCharacterRecord || state.getCharacterRecord;
+  return typeof reader === "function" ? reader(characterID) : null;
+}
+
 function getBotCorporation(bot) {
-  const character = require("../character/characterState").getCharacterRecord(bot.characterID) || {};
+  const character = peekAllianceCharacterRecord(bot.characterID) || {};
   const corporationID = positiveID(character.corporationID || bot.corporationID);
-  return require("../corporation/corporationState").getCorporationRecord(corporationID) || null;
+  const corpState = allianceCorpStateRef || (allianceCorpStateRef = require("../corporation/corporationState"));
+  return corpState.getCorporationRecord(corporationID) || null;
 }
 
 function getAllianceFoundingPlan(bot) {
@@ -46,8 +56,8 @@ function getAllianceFoundingPlan(bot) {
     return eligible?.success ? { ...retained, allowDirectorFounder, balance,
       fee: ALLIANCE_FOUNDING_COST, retainedSeedReserve: PLAYERBOT_SEED_RESERVE } : null;
   }
-  const creator = require("../character/characterState").getCharacterRecord(corporation.creatorID) ||
-    require("../character/characterState").getCharacterRecord(bot.characterID) || {};
+  const creator = peekAllianceCharacterRecord(corporation.creatorID) ||
+    peekAllianceCharacterRecord(bot.characterID) || {};
   const names = require("./playerBotNameLibraryRuntime").getRuntime();
   let selected;
   // Famous science-fiction alliance names first, then the name library.
@@ -206,5 +216,6 @@ module.exports = {
   PLAYERBOT_SEED_RESERVE,
   advance,
   getAllianceFoundingPlan,
+  _testing: { getBotCorporation },
   start,
 };

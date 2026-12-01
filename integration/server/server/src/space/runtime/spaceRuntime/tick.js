@@ -53,7 +53,12 @@ tick(wallclockNowMs) {
     this._lastTickStartedAtMonotonicMs = startedAtMonotonicMs;
 
     const now = toFiniteNumber(wallclockNowMs, getWallclockNowMs());
-    structureState.tickStructures(now);
+    // Playerbots add-on: a throttled pass when the add-on provides one.
+    if (typeof structureState.tickStructuresForSpaceTick === "function") {
+      structureState.tickStructuresForSpaceTick(now);
+    } else {
+      structureState.tickStructures(now);
+    }
     let tickedSceneCount = 0;
     let hazardRecoveryBlocked = false;
     for (const scene of this.scenes.values()) {

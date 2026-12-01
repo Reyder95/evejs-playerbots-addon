@@ -199,17 +199,32 @@ function forceFor(corporationID, action) {
 
 // ------------------------------------------------------ operation wiring
 
+function industryDemand(corporationID, kind) {
+  try {
+    return require("./playerBotIndustryChainRuntime").wantsDelivery(corporationID, kind);
+  } catch (error) {
+    return false;
+  }
+}
+
 function decorateOperation(operation, bot) {
   if (!operation || !DEPOSIT_KINDS.has(operation.kind)) return;
   const corporationID = positive(operation.corporationID || (bot && bot.corporationID));
   if (!corporationID) return;
-  if (!state.forced.has(corporationID) && !isEnabled(corporationID)) return;
+  // Corporations building their production tree want raw goods delivered
+  // while their plan needs them (playerBotIndustryChainRuntime), unless
+  // deposits were turned off by hand.
+  const industryWants = !state.forced.has(corporationID) && getSettings(corporationID).enabled !== false &&
+    industryDemand(corporationID, operation.kind);
+  if (!state.forced.has(corporationID) && !isEnabled(corporationID) && !industryWants) return;
   const depot = resolveDepot(corporationID);
   if (!depot) return;
   operation.depositToCorporation = true;
   operation.depositStationID = depot.stationID;
   if (operation.kind === "mine") {
     operation.sell = false;
+    // Builders need minerals: refine before handing over.
+    if (industryWants) operation.refine = true;
   } else {
     operation.marketStationID = depot.stationID;
     operation.homeStationID = depot.stationID;
@@ -252,7 +267,7 @@ function describeTarget(corporationID, depotStationID, prepared = null) {
   return { locationID: positive(depotStationID), flagID: FLAG_CORP_DELIVERIES, label: "Corporation Deliveries", fallback: null };
 }
 
-function begin(operation, kit) {
+function prepareBeginDeposit(operation, kit) {
   operation.depositStarted = true;
   operation.depositedUnits = 0;
   operation.depositFailedPasses = 0;
@@ -262,7 +277,33 @@ function begin(operation, kit) {
   delete operation.completedAt;
   const target = describeTarget(positive(operation.corporationID), operation.depositStationID);
   kit.record(operation, `Job finished; depositing the output in ${target.label} at headquarters ${operation.depositStationID}.`);
+}
+
+function saveDepositKit(kit, operation) {
+  return typeof kit.saveDurable === "function" ? kit.saveDurable(operation) : kit.save(operation);
+}
+
+function blockDepositKit(kit, operation, status, reason) {
+  return typeof kit.blockDurable === "function"
+    ? kit.blockDurable(operation, status, reason)
+    : kit.block(operation, status, reason);
+}
+
+function finishDepositKit(kit, operation, message) {
+  return typeof kit.finishDurable === "function"
+    ? kit.finishDurable(operation, message)
+    : kit.finish(operation, message);
+}
+
+function begin(operation, kit) {
+  prepareBeginDeposit(operation, kit);
   kit.save(operation);
+  return { delayMs: kit.STEP_DELAY_MS };
+}
+
+async function beginDurable(operation, kit) {
+  prepareBeginDeposit(operation, kit);
+  await saveDepositKit(kit, operation);
   return { delayMs: kit.STEP_DELAY_MS };
 }
 
@@ -312,7 +353,7 @@ async function advance(operation, bot, kit) {
   const inventory = kit.inventory;
   const depotID = positive(operation.depositStationID);
   const corporationID = positive(operation.corporationID);
-  if (!depotID || !corporationID) return kit.finish(operation, "Deposit ended: no headquarters is recorded for this job.");
+  if (!depotID || !corporationID) return await finishDepositKit(kit, operation, "Deposit ended: no headquarters is recorded for this job.");
   const character = kit.getCharacterRecord(bot.characterID) || {};
   const dockedAt = positive(character.stationID || character.structureID);
   const goodsAt = (stationID) => inventory.listHangar(bot, stationID).filter(isDepositable);
@@ -337,7 +378,7 @@ async function advance(operation, bot, kit) {
       if (moved.failure) {
         operation.depositFailedPasses = (Number(operation.depositFailedPasses) || 0) + 1;
         if (operation.depositFailedPasses >= MAX_FAILED_PASSES) {
-          return kit.block(operation, "holding", `Could not hand all goods to the corporation (${moved.failure}); they remain in the pilot's hangar at ${depotID}.`);
+          return await blockDepositKit(kit, operation, "holding", `Could not hand all goods to the corporation (${moved.failure}); they remain in the pilot's hangar at ${depotID}.`);
         }
         return { delayMs: kit.STEP_DELAY_MS };
       }
@@ -345,10 +386,10 @@ async function advance(operation, bot, kit) {
     const waiting = sourceStations(operation).filter((stationID) => stationID !== depotID && goodsAt(stationID).length);
     if (waiting.length) {
       operation.depositFailedPasses = 0;
-      kit.save(operation);
+      await saveDepositKit(kit, operation);
       return { delayMs: kit.STEP_DELAY_MS };
     }
-    return kit.finish(operation, `Deposit complete: ${Number(operation.depositedUnits) || 0} unit(s) are in ${target.label} at headquarters ${depotID}.`);
+    return await finishDepositKit(kit, operation, `Deposit complete: ${Number(operation.depositedUnits) || 0} unit(s) are in ${target.label} at headquarters ${depotID}.`);
   }
 
   if (carried.length) {
@@ -358,7 +399,7 @@ async function advance(operation, bot, kit) {
   const source = [dockedAt, ...sourceStations(operation)].filter(Boolean)
     .find((stationID) => stationID !== depotID && goodsAt(stationID).length);
   if (!source) {
-    return kit.finish(operation, `Deposit complete: ${Number(operation.depositedUnits) || 0} unit(s) deposited; nothing else to take to headquarters ${depotID}.`);
+    return await finishDepositKit(kit, operation, `Deposit complete: ${Number(operation.depositedUnits) || 0} unit(s) deposited; nothing else to take to headquarters ${depotID}.`);
   }
   const step = await kit.travelToStation(operation, bot, source);
   if (step) return step;
@@ -371,11 +412,11 @@ async function advance(operation, bot, kit) {
   if (!loaded) {
     operation.depositFailedPasses = (Number(operation.depositFailedPasses) || 0) + 1;
     if (operation.depositFailedPasses >= MAX_FAILED_PASSES) {
-      return kit.block(operation, "holding", `Could not load the output at ${source} for the trip to headquarters ${depotID}; check cargo capacity.`);
+      return await blockDepositKit(kit, operation, "holding", `Could not load the output at ${source} for the trip to headquarters ${depotID}; check cargo capacity.`);
     }
   } else {
     kit.record(operation, `Loaded ${loaded} unit(s) at ${source} for headquarters ${depotID}.`);
-    kit.save(operation);
+    await saveDepositKit(kit, operation);
   }
   return { delayMs: kit.STEP_DELAY_MS };
 }
@@ -407,7 +448,9 @@ module.exports = {
   forceFor,
   decorateOperation,
   shouldDeposit,
+  resolveDepot,
   begin,
+  beginDurable,
   advance,
   STAGE,
   _testing: { describeTarget, sourceStations, isDepositable, state },

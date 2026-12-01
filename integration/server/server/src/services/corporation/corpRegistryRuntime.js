@@ -683,7 +683,6 @@ function moveCharacterToCorporation(
     characterID,
     targetCorporation.corporationID,
     targetCorporation.allianceID || null,
-    { durable: options.durable === true },
   );
   if (!affiliationResult.success) {
     return affiliationResult;
@@ -2663,13 +2662,6 @@ class CorpRegistryRuntimeService extends BaseService {
       );
       if (moveResult.success) {
         archiveAllActiveApplicationsForCharacter(joinedCharacterID, applicationID);
-        // Join a Corporation: a capsuleer-run corporation newly joined, receipted by the application.
-        try {
-          if (Number(currentCorporationID) !== Number(corporationID) && !isNpcCorporationID(corporationID)) {
-            require("../achievement/achievementRuntime")
-              .recordCorporationJoined(joinedCharacterID, corporationID, applicationID);
-          }
-        } catch (_) { /* achievement bookkeeping is best effort */ }
       }
     }
     if (applicationFound && status === APP_STATUS_ACCEPTED_BY_CHARACTER) {
@@ -4314,9 +4306,9 @@ function expelCorporationMember(corporationID, characterID, actingCharacterID, {
   return completeCorporationExpulsion(corporationID, characterID);
 }
 
-function completeCorporationExpulsion(corporationID, characterID, durable = false) {
+function completeCorporationExpulsion(corporationID, characterID) {
   const result = moveCharacterToCorporation(
-    characterID, corporationID, resolveFallbackCorporationID(characterID), { durable },
+    characterID, corporationID, resolveFallbackCorporationID(characterID),
   );
   if (result.success) notifyCorporationMemberKicked(corporationID, characterID);
   return result;
@@ -4333,7 +4325,7 @@ function applyPendingAutoRemoval(corporationID, entry) {
       (!entry.sanctioned && getAboveAverageShareholderIDs(corporationID).has(characterID))) {
     return { success: true, stale: true };
   }
-  return completeCorporationExpulsion(corporationID, characterID, true);
+  return completeCorporationExpulsion(corporationID, characterID);
 }
 
 function canRemoveCorporationMember(corporationID, characterID) {
@@ -4375,6 +4367,6 @@ CorpRegistryRuntimeService.expelCorporationMember = expelCorporationMember;
 CorpRegistryRuntimeService.applyPendingAutoRemoval = applyPendingAutoRemoval;
 CorpRegistryRuntimeService.moveCharacterToCorporation = moveCharacterToCorporation;
 CorpRegistryRuntimeService.removeMilitiaMember = function(characterID, corporationID) {
-  return moveCharacterToCorporation(characterID, corporationID, resolveFallbackCorporationID(characterID), { durable: true });
+  return moveCharacterToCorporation(characterID, corporationID, resolveFallbackCorporationID(characterID));
 };
 module.exports = CorpRegistryRuntimeService;

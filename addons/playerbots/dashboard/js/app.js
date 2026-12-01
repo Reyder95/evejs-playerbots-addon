@@ -1,8 +1,8 @@
 // Dashboard shell: navigation, hash router, live updates, the summary every
 // page shares, search, keyboard shortcuts, notifications and the theme.
 
-import { getJSON } from "./api.js";
-import { $, esc, rel, setCorporationLogos, notifications, toast } from "./ui.js";
+import { getJSON, recentResponses } from "./api.js";
+import { $, esc, rel, setCorporationLogos, notifications, toast, devBlock, devToggle } from "./ui.js";
 import { icon, brandMark } from "./icons.js";
 import { closeDrawer } from "./drawer.js";
 import { prefs, setPref, onPrefs, applyTheme, effectiveTheme, REFRESH_CHOICES } from "./prefs.js";
@@ -15,17 +15,27 @@ import * as reputation from "./view-reputation.js";
 import * as alliances from "./view-alliances.js";
 import * as history from "./view-history.js";
 import * as world from "./view-world.js";
+import * as killmails from "./view-killmails.js";
+import * as brain from "./view-brain.js";
+import * as economy from "./view-economy.js";
+import * as director from "./view-director.js";
 import * as performance from "./view-performance.js";
+import * as processes from "./view-processes.js";
 import * as settings from "./view-settings.js";
 import * as guide from "./view-guide.js";
 import { PAGE_TOPICS } from "./guide-content.js";
 
-const VIEWS = { activity, corporations, alliances, fleets, reputation, history, world, performance, settings, guide };
+const VIEWS = { activity, corporations, alliances, fleets, reputation, history, world, killmails, brain, economy, director, performance, processes, settings, guide };
 export const NAV = [
   { view: "activity", label: "Activity", icon: "activity", key: "a", group: "Monitor" },
   { view: "world", label: "World", icon: "world", key: "w", group: "Monitor" },
+  { view: "killmails", label: "Killmails", icon: "target", key: "k", group: "Monitor" },
   { view: "history", label: "History", icon: "history", key: "h", group: "Monitor" },
+  { view: "brain", label: "Brain", icon: "brain", key: "b", group: "Monitor" },
+  { view: "economy", label: "War economy", icon: "target", key: "e", group: "Monitor" },
+  { view: "director", label: "Director", icon: "briefcase", key: "d", group: "Monitor" },
   { view: "performance", label: "Performance", icon: "performance", key: "p", group: "Monitor" },
+  { view: "processes", label: "Processes", icon: "cpu", key: "o", group: "Monitor" },
   { view: "corporations", label: "Corporations", icon: "corporations", key: "c", group: "Manage" },
   { view: "alliances", label: "Alliances", icon: "flag", key: "n", group: "Manage" },
   { view: "fleets", label: "Fleets", icon: "fleet", key: "f", group: "Manage" },
@@ -35,7 +45,7 @@ export const NAV = [
 ];
 const TITLES = Object.fromEntries(NAV.map((item) => [item.view, item.label]));
 // Old hashes from earlier dashboards keep working.
-const ALIASES = { help: "guide", docs: "guide", overview: "activity", pilots: "activity", operations: "history", priorities: "corporations", systems: "world", fleet: "fleets", karma: "reputation", alliance: "alliances", grievances: "reputation", wars: "reputation", territory: "world/territory", killboard: "world/killboard" };
+const ALIASES = { help: "guide", docs: "guide", overview: "activity", pilots: "activity", operations: "history", priorities: "corporations", systems: "world", fleet: "fleets", karma: "reputation", alliance: "alliances", grievances: "reputation", wars: "reputation", territory: "world/territory", killboard: "killmails", kills: "killmails", ai: "brain", llm: "brain", chat: "brain", live: "processes", tree: "processes" };
 const TREND_POINTS = 40;
 
 export const store = {
@@ -198,8 +208,10 @@ async function show(force = false) {
   const view = VIEWS[route.view];
   const fresh = changed || force;
   try {
+    renderStartedAt = new Date().toISOString();
     await view.render({ param: route.param, fresh, store, loadSummary, setCrumbs });
     if (!fresh) $("view").querySelector(".refresh-failed")?.remove();
+    addDeveloperDetails();
   } catch (error) {
     // A missing pilot, corporation or operation will not appear by retrying.
     if (error.status === 404) {
@@ -429,8 +441,57 @@ function onKey(event) {
 
 // ------------------------------------------------------------------- start
 
+// Every page gets the Developer details switch in its header and, while it is
+// on, the raw answers of the API calls the page made (pages with their own
+// developer views add theirs; this adds the switch only where it is missing).
+let renderStartedAt = "";
+function addDeveloperDetails() {
+  const view = $("view");
+  const head = view.querySelector(".page-head");
+  if (head && !head.querySelector("[data-dev-toggle]")) {
+    let actions = head.querySelector(":scope > .head-actions");
+    if (!actions) { actions = document.createElement("div"); actions.className = "head-actions"; head.appendChild(actions); }
+    actions.insertAdjacentHTML("beforeend", devToggle(prefs().developer));
+  }
+  view.querySelector(":scope > .dev-auto")?.remove();
+  if (!prefs().developer || view.querySelector(".dev-block")) return;
+  const rows = [...recentResponses.entries()].filter(([, entry]) => entry.at >= renderStartedAt).slice(-6);
+  if (!rows.length) return;
+  const wrap = document.createElement("div");
+  wrap.className = "dev-auto";
+  wrap.innerHTML = rows.map(([path, entry]) => devBlock(`${path} · ${entry.at.slice(11, 19)}`, entry.data)).join("");
+  view.appendChild(wrap);
+}
+
+function applyDeveloper() {
+  document.documentElement.classList.toggle("dev", prefs().developer === true);
+  for (const box of document.querySelectorAll("[data-dev-toggle]")) box.checked = prefs().developer === true;
+}
+
 function start() {
   applyTheme();
+  applyDeveloper();
+  // Pages that draw after a delayed load replace their header: put the
+  // Developer switch back whenever a header shows up without one.
+  let devPending = false;
+  new MutationObserver(() => {
+    if (devPending) return;
+    devPending = true;
+    queueMicrotask(() => {
+      devPending = false;
+      const head = $("view").querySelector(".page-head");
+      if (head && !head.querySelector("[data-dev-toggle]")) addDeveloperDetails();
+    });
+  }).observe($("view"), { childList: true });
+  // The Developer switch on any page: raw data and line-by-line views.
+  document.addEventListener("change", (event) => {
+    const box = event.target.closest && event.target.closest("[data-dev-toggle]");
+    if (!box) return;
+    setPref("developer", box.checked);
+    applyDeveloper();
+    document.dispatchEvent(new CustomEvent("playerbots:developer", { detail: box.checked }));
+    addDeveloperDetails();
+  });
   restoreTrend();
   drawNav();
   drawLiveControl();

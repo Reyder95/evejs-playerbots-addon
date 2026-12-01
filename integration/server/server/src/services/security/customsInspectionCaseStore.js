@@ -79,8 +79,6 @@ function saveCase(record) {
     removeCaseIndexEntry(caseID);
     addCaseIndexEntry(caseID, snapshot);
   }
-  const flushed = database.flushTableSync(TABLE_NAME);
-  if (!flushed || !flushed.success) throw new Error("CUSTOMS_CASE_FLUSH_FAILED");
   return cloneValue(record);
 }
 

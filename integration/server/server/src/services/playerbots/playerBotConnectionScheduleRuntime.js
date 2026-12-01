@@ -1,9 +1,9 @@
 "use strict";
 
-// The roster may contain ten thousand persistent pilots, while at most four
-// thousand may announce online presence at once. Connection groups advance on
+// The roster may hold 25,000 persistent pilots; Max online bounds how many
+// hold a registered session at once. Connection groups advance on
 // fixed eight-hour UTC windows so a restart does not reset the rotation.
-const HARD_MAX_CONNECTED = 5_000;
+const HARD_MAX_CONNECTED = 25_000;
 const DEFAULT_MAX_CONNECTED = 5_000;
 const DEFAULT_WINDOW_MS = 8 * 60 * 60 * 1000;
 const MIN_WINDOW_MS = 5 * 60 * 1000;
@@ -79,7 +79,12 @@ function buildConnectionPlan(bots, options = {}) {
     selected.push(bot);
   };
   let prioritized = priority;
-  if (priority.length > maxConnected) {
+  if (priority.length > maxConnected && options.priorityOnly === true) {
+    // Groups come most important first (humans, new work, fleets, work, then
+    // pilots near players): keep the first ones, never rotate working pilots
+    // offline.
+    prioritized = priority.slice(0, maxConnected);
+  } else if (priority.length > maxConnected) {
     const priorityGroupCount = Math.ceil(priority.length / maxConnected);
     const priorityGroupIndex = windowNumber % priorityGroupCount;
     prioritized = priority.slice(
@@ -88,7 +93,9 @@ function buildConnectionPlan(bots, options = {}) {
     );
   }
   prioritized.forEach(add);
-  scheduled.forEach(add);
+  // "Online means working": only the priority groups (pilots with work, near
+  // players, or tied to a human) are online; no idle rotation fills the rest.
+  if (options.priorityOnly !== true) scheduled.forEach(add);
 
   const selectedPriorityIDs = new Set(prioritized.map((bot) => Number(bot.characterID)));
   const nextRotationAtMs = (windowNumber + 1) * windowMs;

@@ -36,12 +36,12 @@ const customsInspectionRuntime = require("../security/customsInspectionRuntime")
 const securityTags = require("../security/securityTagExchange");
 const skyhookRaidRuntime = require("../sovereignty/skyhookRaidRuntime");
 const sovHubFuelRuntime = require("../sovereignty/sovHubFuelRuntime");
+const sovIndexActivity = require("../sovereignty/sovIndexActivity");
 const selfDestructRuntime = require("../ship/selfDestructRuntime");
 const shipSkinComponentRuntime = require("../ship/shipSkinComponentRuntime");
 const characterResculpt = require("../character/characterResculpt");
 const mctCertificateActivation = require("../user/mctCertificateActivation");
 const loginCampaignRedemption = require("../campaign/loginCampaignRedemption");
-const careerRewardSettlement = require("../career/careerRewardSettlement");
 const airCareerCrates = require("../career/airCareerCrates");
 const licenseLifecycleRuntime = require("../newEdenStore/licenseLifecycleRuntime");
 const shipSkinSequencingRuntime = require("../ship/shipSkinSequencingRuntime");
@@ -233,12 +233,12 @@ function createProductionSchedulerRuntime(options = {}) {
   const customsInspectionOwner = options.customsInspectionRuntime || customsInspectionRuntime;
   const skyhookRaidOwner = options.skyhookRaidRuntime || skyhookRaidRuntime;
   const sovHubFuelOwner = options.sovHubFuelRuntime || sovHubFuelRuntime;
+  const sovIndexOwner = options.sovIndexActivity || sovIndexActivity;
   const selfDestructOwner = options.selfDestructRuntime || selfDestructRuntime;
   const skinComponentOwner = options.shipSkinComponentRuntime || shipSkinComponentRuntime;
   const resculptOwner = options.characterResculpt || characterResculpt;
   const mctActivationOwner = options.mctCertificateActivation || mctCertificateActivation;
   const campaignRedemptionOwner = options.loginCampaignRedemption || loginCampaignRedemption;
-  const careerRewardOwner = options.careerRewardSettlement || careerRewardSettlement;
   const airCrateOwner = options.airCareerCrates || airCareerCrates;
   const licenseLifecycleOwner = options.licenseLifecycleRuntime || licenseLifecycleRuntime;
   const skinSequencingOwner = options.shipSkinSequencingRuntime || shipSkinSequencingRuntime;
@@ -340,12 +340,12 @@ function createProductionSchedulerRuntime(options = {}) {
     customsInspectionOwner.unbindDurableScheduler(scheduler);
     skyhookRaidOwner.unbindDurableScheduler(scheduler);
     sovHubFuelOwner.unbindDurableScheduler(scheduler);
+    sovIndexOwner.unbindDurableScheduler(scheduler);
     selfDestructOwner.unbindDurableScheduler(scheduler);
     skinComponentOwner.unbindDurableScheduler(scheduler);
     resculptOwner.unbindDurableScheduler(scheduler);
     mctActivationOwner.unbindDurableScheduler(scheduler);
     campaignRedemptionOwner.unbindDurableScheduler(scheduler);
-    careerRewardOwner.unbindDurableScheduler(scheduler);
     airCrateOwner.unbindDurableScheduler(scheduler);
     licenseLifecycleOwner.unbindDurableScheduler(scheduler);
     skinSequencingOwner.unbindDurableScheduler(scheduler);
@@ -413,7 +413,6 @@ function createProductionSchedulerRuntime(options = {}) {
         unregisterHandlers.push(scheduler.register(resculptOwner.JOB_TYPE, job => resculptOwner.handleJob(job)));
         unregisterHandlers.push(scheduler.register(mctActivationOwner.JOB_TYPE, job => mctActivationOwner.handleJob(job)));
         unregisterHandlers.push(scheduler.register(campaignRedemptionOwner.JOB_TYPE, job => campaignRedemptionOwner.handleJob(job)));
-        unregisterHandlers.push(scheduler.register(careerRewardOwner.JOB_TYPE, job => careerRewardOwner.handleJob(job)));
         unregisterHandlers.push(scheduler.register(airCrateOwner.JOB_TYPE, job => airCrateOwner.handleJob(job)));
         unregisterHandlers.push(scheduler.register(licenseLifecycleOwner.JOB_TYPE, job => licenseLifecycleOwner.handleJob(job)));
         unregisterHandlers.push(scheduler.register(skinSequencingOwner.JOB_TYPE, job => skinSequencingOwner.handleJob(job)));
@@ -487,6 +486,10 @@ function createProductionSchedulerRuntime(options = {}) {
         unregisterHandlers.push(scheduler.register(
           sovHubFuelOwner.DURABLE_FUEL_JOB_TYPE,
           (job) => sovHubFuelOwner.handleDurableFuel(job),
+        ));
+        unregisterHandlers.push(scheduler.register(
+          sovIndexOwner.DURABLE_DECAY_JOB_TYPE,
+          (job) => sovIndexOwner.handleDurableDecay(job),
         ));
         unregisterHandlers.push(scheduler.register(
           selfDestructOwner.DURABLE_SELF_DESTRUCT_JOB_TYPE,
@@ -679,12 +682,12 @@ function createProductionSchedulerRuntime(options = {}) {
         customsInspectionOwner.bindDurableScheduler(scheduler);
         skyhookRaidOwner.bindDurableScheduler(scheduler);
         sovHubFuelOwner.bindDurableScheduler(scheduler);
+        sovIndexOwner.bindDurableScheduler(scheduler);
         selfDestructOwner.bindDurableScheduler(scheduler);
         skinComponentOwner.bindDurableScheduler(scheduler);
         resculptOwner.bindDurableScheduler(scheduler);
         mctActivationOwner.bindDurableScheduler(scheduler);
         campaignRedemptionOwner.bindDurableScheduler(scheduler);
-        careerRewardOwner.bindDurableScheduler(scheduler);
         airCrateOwner.bindDurableScheduler(scheduler);
         licenseLifecycleOwner.bindDurableScheduler(scheduler);
         skinSequencingOwner.bindDurableScheduler(scheduler);
@@ -745,7 +748,6 @@ function createProductionSchedulerRuntime(options = {}) {
         await resculptOwner.reconcile();
         await mctActivationOwner.reconcile();
         await campaignRedemptionOwner.reconcile();
-        await careerRewardOwner.reconcile();
         await airCrateOwner.reconcile();
         await licenseLifecycleOwner.reconcile();
         await skinSequencingOwner.reconcile();
@@ -760,6 +762,7 @@ function createProductionSchedulerRuntime(options = {}) {
         const customsInspectionReconciliation = await customsInspectionOwner.reconcileDurableCases();
         const skyhookRaidReconciliation = await skyhookRaidOwner.reconcileDurableRaids();
         const sovHubFuelReconciliation = await runReconciler(() => sovHubFuelOwner.reconcileDurableFuel());
+        await runReconciler(() => sovIndexOwner.reconcileDurableDecay());
         const selfDestructReconciliation = await selfDestructOwner.reconcileDurableSelfDestructs();
         const breacherDeathReconciliation = await breacherDeathOwner.reconcile();
         const structureSelfDestructReconciliation = await structureSelfDestructOwner.reconcileDurableSelfDestructs();
@@ -1118,6 +1121,9 @@ function createProductionSchedulerRuntime(options = {}) {
       await skyhookRaidOwner.idle();
       await runReconciler(() => sovHubFuelOwner.shutdown()).catch((error) => {
         log.warn(`[ProductionScheduler] hub fuel shutdown failed: ${error.message}`);
+      });
+      await runReconciler(() => sovIndexOwner.shutdown()).catch((error) => {
+        log.warn(`[ProductionScheduler] sov index shutdown failed: ${error.message}`);
       });
       await selfDestructOwner.idle();
       await breacherDeathOwner.idle();

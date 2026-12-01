@@ -54,6 +54,7 @@ const PERSISTENCE_OWNER_ROLE_PATTERN = /^[A-Za-z0-9_.:-]+$/;
 let standalonePersistenceOwnerFence = null;
 
 const ensuredTables = new Set();
+const ITEM_UPSERT_BATCH_SIZE = 16;
 const upsertStatements = new Map();
 const deleteStatements = new Map();
 
@@ -74,7 +75,7 @@ function assertSafeTableName(table) {
 // one small row. Everything not listed is unchanged (flat).
 const ROW_GROUPS = {
   items: [
-    "__evejsInventoryGrantReceipts", "__evejsCareerCombatOutcomes", "__evejsIncursionCombatOutcomes",
+    "__evejsInventoryGrantReceipts", "__evejsIncursionCombatOutcomes",
     "__evejsIncursionLogisticsHealth", "__evejsIncursionFactoryWithdrawals",
   ],
   achievements: ["characters"],
@@ -122,7 +123,7 @@ const ROW_GROUPS = {
   lpWallets: ["characterWallets", "corporationWallets", "operationReceipts"],
   evermarkPurchases: ["byCharacter"],
   lpStorePurchases: ["byCharacter"],
-  miningLedger: ["characters", "observers", "careerOreQuantities", "events", "observerHeaders"],
+  miningLedger: ["characters", "observers", "events", "observerHeaders"],
   killRights: ["rights", "activations", "purchases"],
   contrabandPenalties: ["byOperationID"],
   customsInspectionCases: ["byCaseID"],
@@ -186,86 +187,9 @@ const ROW_GROUPS = {
   ],
 };
 const ROW_KEY_SEP = "\u001f";
-const DUNGEON_INSTANCE_PREFIX = `instancesByID${ROW_KEY_SEP}`;
-const ABYSSAL_INSTANCE_PREDICATE =
-  `key >= '${DUNGEON_INSTANCE_PREFIX}' AND key < 'instancesByID ' ` +
-  "AND json_extract(json, '$.siteFamily') = 'abyssal' " +
-  "AND json_extract(json, '$.siteKind') = 'abyssal-pocket'";
 
 function rowGroupsFor(table) {
   return ROW_GROUPS[table] || null;
-}
-
-// Owner-scoped career recovery reads committed evidence without hydrating
-// unrelated players' rows. SQLite maintains these indexes with each checkpoint.
-const CAREER_READS = {
-  killmails: { group: "records", field: "finalCharacterID" },
-  industryJobs: { group: "jobs", field: "installerID" },
-  items: { group: "__evejsCareerCombatOutcomes", field: "characterID", pending: true },
-};
-function careerReadPredicate(definition) {
-  const prefix = `${definition.group}${ROW_KEY_SEP}`;
-  return `key >= '${prefix}' AND key < '${definition.group} '` +
-    (definition.pending ? " AND json_type(json, '$.acknowledged') IS NOT 'true'" : "");
-}
-function careerOwnerExpression(definition) {
-  return `CAST(json_extract(json, '$.${definition.field}') AS REAL)`;
-}
-function careerExceptionalOwnerPredicate(definition) {
-  // Number() also accepts hex/binary/octal strings and JS whitespace that
-  // SQLite's numeric cast treats as zero. Keep those uncommon identities in a
-  // separate small index; the final JS equality remains authoritative.
-  return `${careerReadPredicate(definition)} AND ${careerOwnerExpression(definition)} = 0` +
-    ` AND json_type(json, '$.${definition.field}') IN ('text', 'array', 'object')`;
-}
-function createCareerReadIndex(table) {
-  const definition = CAREER_READS[table];
-  if (!definition || (sharedSchema && TYPED_TABLES.has(table))) return;
-  requireWritableDb().exec(`CREATE INDEX IF NOT EXISTS career_${table}_owner_v1
-    ON "${table}"(${careerOwnerExpression(definition)}) WHERE ${careerReadPredicate(definition)}`);
-  requireWritableDb().exec(`CREATE INDEX IF NOT EXISTS career_${table}_exceptional_owner_v1
-    ON "${table}"(key) WHERE ${careerExceptionalOwnerPredicate(definition)}`);
-}
-function ensureCareerReadIndex(table, ownerFence) {
-  if (!CAREER_READS[table]) return;
-  const requestedFence = resolveDirectMutationFence(ownerFence);
-  requireWritableDb().transaction(() => {
-    assertDirectMutationOwner(requestedFence);
-    existingTableConnection(table);
-    createCareerReadIndex(table);
-  }).immediate();
-}
-
-// Reshape legacy career groups once during writable preload. Leaving a nonempty
-// blob until the next gameplay write would keep recovery on its full-group
-// compatibility path indefinitely for otherwise idle evidence owners.
-function ensureCareerRowStorage(table, ownerFence) {
-  const groups = {
-    items: ["__evejsCareerCombatOutcomes"],
-    achievements: ["characters"],
-    pendingNpcBounties: ["__events"],
-    killmails: ["records"],
-    industryJobs: ["jobs"],
-  }[table];
-  if (!groups) return;
-  const requestedFence = resolveDirectMutationFence(ownerFence);
-  requireWritableDb().transaction(() => {
-    assertDirectMutationOwner(requestedFence);
-    const connection = existingTableConnection(table);
-    for (const group of groups) {
-      const row = connection.prepare(`SELECT json FROM "${table}" WHERE key = ?`).get(group);
-      const legacy = row ? JSON.parse(row.json) : null;
-      if (!legacy || typeof legacy !== "object" || Array.isArray(legacy) || !Object.keys(legacy).length) continue;
-      const selected = loadExistingTablePath(table, [group]).value;
-      const rows = explodeToRows(table, { [group]: selected });
-      // Keep logical string-key order when old split overrides precede newly
-      // split legacy siblings. Career duplicate-ID timestamps use the first
-      // qualifying record, so retaining old rowids would change precedence.
-      const prefix = `${group}${ROW_KEY_SEP}`;
-      connection.prepare(`DELETE FROM "${table}" WHERE key >= ? AND key < ?`).run(prefix, `${group} `);
-      applyChangeStatements(table, Object.entries(rows).map(([key, value]) => [key, JSON.stringify(value)]), []);
-    }
-  }).immediate();
 }
 
 /**
@@ -799,9 +723,16 @@ function renewPersistenceOwner(ownerFence, options = {}) {
     }
     return { ...fence, leaseExpiresAt };
   });
+  const originalBusyTimeout = Number.isSafeInteger(options.busyTimeoutMs) && options.busyTimeoutMs >= 0
+    ? connection.pragma("busy_timeout", { simple: true })
+    : null;
+  if (originalBusyTimeout !== null) connection.pragma(`busy_timeout = ${options.busyTimeoutMs}`);
   try {
     return copyPersistenceOwnerFence(renew.immediate());
   } finally {
+    if (originalBusyTimeout !== null) {
+      connection.pragma(`busy_timeout = ${originalBusyTimeout}`);
+    }
     if (checkpointOnCommit) {
       disableWalAutoCheckpoint();
     }
@@ -919,12 +850,13 @@ function adoptLegacyPersistenceOperations(ownerFence, tableNames) {
 
 /**
  * Open the backing SQLite database. Writable owners create/migrate the file
- * and use WAL. Passive readers use an existing file in SQLite's readonly plus
- * query_only modes and never execute schema or journal DDL.
+ * and use WAL. A lease worker attaches after the owner has initialized it.
+ * Passive readers use an existing file in SQLite's readonly plus query_only modes.
  */
 function init(targetPath, options = {}) {
   const normalizedPath = storeRoot.assertOutsideSourceStore(targetPath);
   const readOnly = options.readOnly === true;
+  const initialized = options.initialized === true;
   if (db && dbPath === normalizedPath && dbReadOnly === readOnly) {
     return db;
   }
@@ -934,13 +866,13 @@ function init(targetPath, options = {}) {
   if (!Database) {
     Database = require("better-sqlite3");
   }
-  if (!readOnly) {
+  if (!readOnly && !initialized) {
     fs.mkdirSync(path.dirname(normalizedPath), { recursive: true });
   }
   try {
     db = new Database(
       normalizedPath,
-      readOnly ? { readonly: true, fileMustExist: true } : undefined,
+      { readonly: readOnly, fileMustExist: readOnly || initialized },
     );
     dbPath = normalizedPath;
     dbReadOnly = readOnly;
@@ -948,16 +880,35 @@ function init(targetPath, options = {}) {
     if (sharedSchema && db.pragma("user_version", { simple: true }) !== SCHEMA_VERSION) {
       throw new Error("Unsupported shared game database schema version");
     }
-    db.pragma("busy_timeout = 5000");
+    // Playerbots add-on: a large world flushes several big tables at startup
+    // from more than one process; 5 s was not always enough and the server
+    // stopped with FLUSH_ERROR "database is locked". Wait up to 30 s by default.
+    db.pragma(`busy_timeout = ${Math.max(5000, Math.trunc(Number(process.env.EVEJS_GAMESTORE_BUSY_TIMEOUT_MS) || 30000))}`);
     if (readOnly) {
       db.pragma("query_only = ON");
       return db;
     }
     // Install the lock wait before the WAL-setting PRAGMA itself can contend
     // with another process opening this shared database during cluster startup.
-    db.pragma("journal_mode = WAL");
+    // Playerbots add-on: a save that comes out of an upgrade in rollback-journal
+    // mode needs a moment of exclusive access to switch to WAL, and several
+    // processes open a large save at once on the first start; keep retrying for
+    // up to five minutes instead of stopping with "database is locked".
+    if (!initialized) {
+      const deadline = Date.now() + 5 * 60_000;
+      for (;;) {
+        try {
+          db.pragma("journal_mode = WAL");
+          break;
+        } catch (error) {
+          if (!/SQLITE_BUSY/.test(String(error && error.code)) || Date.now() > deadline) throw error;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+        }
+      }
+    }
     db.pragma("synchronous = NORMAL");
     db.pragma("foreign_keys = ON");
+    if (initialized) return db;
     // The persistence worker (when enabled) opens a SECOND connection to this
     // same WAL database. WAL serializes writers; busy_timeout waits through a
     // momentary peer transaction instead of surfacing SQLITE_BUSY.
@@ -1018,32 +969,6 @@ function createSqlTable(table) {
   connection.exec(
     `CREATE TABLE IF NOT EXISTS "${table}" (key TEXT PRIMARY KEY, json TEXT NOT NULL)`,
   );
-  createCareerReadIndex(table);
-  if (table === "dungeonRuntimeState") {
-    // Career recovery must find durable Abyssal evidence without reading every
-    // unrelated combat/mining dungeon. SQLite maintains this partial index in
-    // the same transaction as row changes. Build it only on a writable owner,
-    // never as a side effect of a passive/readPersisted request.
-    createDungeonReadIndexes();
-  }
-}
-
-function createDungeonReadIndexes() {
-  if (sharedSchema && TYPED_TABLES.has("dungeonRuntimeState")) return;
-  requireWritableDb().exec(
-    `CREATE INDEX IF NOT EXISTS dungeon_runtime_abyssal_instances_v1
-     ON "dungeonRuntimeState"(key) WHERE ${ABYSSAL_INSTANCE_PREDICATE}`,
-  );
-}
-
-function ensureDungeonReadIndexes(ownerFence) {
-  const requestedFence = resolveDirectMutationFence(ownerFence);
-  const ensure = requireWritableDb().transaction(() => {
-    assertDirectMutationOwner(requestedFence);
-    existingTableConnection("dungeonRuntimeState");
-    createDungeonReadIndexes();
-  });
-  ensure.immediate();
 }
 
 function markMigrated(table, ownerFence) {
@@ -1111,6 +1036,29 @@ function getUpsertStatement(table) {
     );
   }
   return upsertStatements.get(table);
+}
+
+// I pad unused slots with NULL to reuse the prepared statement for shorter chunks.
+// I order by the input ordinal so repeated keys reach the view in sequence.
+function runItemUpsertBatch(upserts, offset, count) {
+  const cacheKey = "items:batch";
+  let statement = upsertStatements.get(cacheKey);
+  if (!statement) {
+    const slots = Array.from({ length: ITEM_UPSERT_BATCH_SIZE }, (_, i) => `(${i}, ?, ?)`);
+    statement = requireDb().prepare(`
+      WITH changes(ordinal, key, document) AS (VALUES ${slots.join(", ")})
+      INSERT INTO items(key, json)
+      SELECT key, jsonb(document) FROM changes WHERE key IS NOT NULL ORDER BY ordinal
+    `);
+    upsertStatements.set(cacheKey, statement);
+  }
+  const parameters = new Array(ITEM_UPSERT_BATCH_SIZE * 2).fill(null);
+  for (let i = 0; i < count; i++) {
+    const [key, json] = upserts[offset + i];
+    parameters[2 * i] = String(key);
+    parameters[2 * i + 1] = json;
+  }
+  statement.run(parameters);
 }
 
 function getDeleteStatement(table) {
@@ -1565,11 +1513,68 @@ function reportUnreportedRejectedRows(operationId) {
     .run(operationId);
 }
 
+const INVENTORY_RECEIPT_KEY_PREFIX = "__evejsInventoryGrantReceipts" + ROW_KEY_SEP;
+
+// Every item a receipt's result names: an itemID or an itemIDs list at any
+// depth (a grant's itemIDs, a move's or a consume's change records).
+function collectReceiptItemIDs(value, ids, depth = 0) {
+  if (!value || typeof value !== "object" || depth > 8) return;
+  if (Array.isArray(value)) {
+    for (const entry of value) collectReceiptItemIDs(entry, ids, depth + 1);
+    return;
+  }
+  for (const [name, entry] of Object.entries(value)) {
+    if (name === "itemID" && Number.isSafeInteger(entry) && entry > 0) ids.add(String(entry));
+    else if (name === "itemIDs" && Array.isArray(entry)) {
+      for (const id of entry) if (Number.isSafeInteger(id) && id > 0) ids.add(String(id));
+    } else collectReceiptItemIDs(entry, ids, depth + 1);
+  }
+}
+
+// An inventory receipt and the item rows it names, in one items batch, are one
+// mutation: a mining grant's ore stack and its idempotency receipt, say. Saving
+// one half without the other grants the ore twice on a retry, or loses it. Maps
+// each key of a group with more than one row to that group's key set.
+function inventoryReceiptGroups(upserts, deletes) {
+  const batchKeys = new Set([...upserts.map(([key]) => String(key)), ...deletes.map(String)]);
+  const parent = new Map();
+  const find = (key) => {
+    while (parent.get(key) !== key) key = parent.get(key);
+    return key;
+  };
+  const join = (left, right) => {
+    for (const key of [left, right]) if (!parent.has(key)) parent.set(key, key);
+    const a = find(left), b = find(right);
+    if (a !== b) parent.set(b, a);
+  };
+  for (const [key, json] of upserts) {
+    const receiptKey = String(key);
+    if (!receiptKey.startsWith(INVENTORY_RECEIPT_KEY_PREFIX)) continue;
+    let resultData;
+    try { resultData = JSON.parse(json)?.resultData; } catch { continue; }
+    const ids = new Set();
+    collectReceiptItemIDs(resultData, ids);
+    for (const id of ids) if (batchKeys.has(id)) join(receiptKey, id);
+  }
+  const members = new Map();
+  for (const key of parent.keys()) {
+    const root = find(key);
+    if (!members.has(root)) members.set(root, new Set());
+    members.get(root).add(key);
+  }
+  const groupOf = new Map();
+  for (const group of members.values()) if (group.size > 1) for (const key of group) groupOf.set(key, group);
+  return groupOf;
+}
+
 // Applies one batch inside the caller's transaction. With `setAside`, a batch
 // the schema refuses is applied row by row instead: every row that applies is
 // saved, and every refused row is recorded in _persistence_rejected_rows with
 // its error, so one bad row cannot stop its table, other tables or the next
-// start from saving. Without it, any failure fails the batch.
+// start from saving. In the items table an inventory receipt and the rows it
+// names are applied together and, if any of them is refused, set aside
+// together, so no half of a grant is saved and nothing is left pending.
+// Without `setAside`, any failure fails the batch.
 function applyChangeStatements(table, upserts, deletes, setAside = null) {
   const upsert = getUpsertStatement(table);
   const remove = getDeleteStatement(table);
@@ -1580,19 +1585,27 @@ function applyChangeStatements(table, upserts, deletes, setAside = null) {
     else upsert.run(String(key), json);
   };
   const runDelete = (key) => remove.run(String(key));
-  if (!setAside) {
-    for (const change of upserts) runUpsert(change);
+  const writeBatch = () => {
+    if (sharedSchema && table === "items" && !digests && upserts.length > 1) {
+      for (let offset = 0; offset < upserts.length; offset += ITEM_UPSERT_BATCH_SIZE) {
+        const count = Math.min(ITEM_UPSERT_BATCH_SIZE, upserts.length - offset);
+        if (count === 1) runUpsert(upserts[offset]);
+        else runItemUpsertBatch(upserts, offset, count);
+      }
+    } else {
+      for (const change of upserts) runUpsert(change);
+    }
     for (const key of deletes) runDelete(key);
+  };
+  if (!setAside) {
+    writeBatch();
     return upserts.length + deletes.length;
   }
   // Each nested better-sqlite3 transaction is a savepoint, so a refused
   // attempt rolls back only itself.
   const db = requireDb();
   try {
-    db.transaction(() => {
-      for (const change of upserts) runUpsert(change);
-      for (const key of deletes) runDelete(key);
-    })();
+    db.transaction(writeBatch)();
     return upserts.length + deletes.length;
   } catch (error) {
     if (!isRowRefusal(error)) throw error;
@@ -1606,8 +1619,35 @@ function applyChangeStatements(table, upserts, deletes, setAside = null) {
       rejected.push({ key: String(key), kind, json, error: error.message || String(error) });
     }
   };
-  for (const change of upserts) attempt(() => runUpsert(change), change[0], "upsert", change[1]);
-  for (const key of deletes) attempt(() => runDelete(key), key, "delete", null);
+  const groupOf = table === "items" ? inventoryReceiptGroups(upserts, deletes) : new Map();
+  const appliedGroups = new Set();
+  const attemptGroup = (group) => {
+    if (appliedGroups.has(group)) return;
+    appliedGroups.add(group);
+    const groupUpserts = upserts.filter(([key]) => group.has(String(key)));
+    const groupDeletes = deletes.filter((key) => group.has(String(key)));
+    try {
+      db.transaction(() => {
+        for (const change of groupUpserts) runUpsert(change);
+        for (const key of groupDeletes) runDelete(key);
+      })();
+    } catch (error) {
+      if (!isRowRefusal(error)) throw error;
+      const message = `${error.message || String(error)} (set aside with its inventory receipt)`;
+      for (const [key, json] of groupUpserts) rejected.push({ key: String(key), kind: "upsert", json, error: message });
+      for (const key of groupDeletes) rejected.push({ key: String(key), kind: "delete", json: null, error: message });
+    }
+  };
+  for (const change of upserts) {
+    const group = groupOf.get(String(change[0]));
+    if (group) attemptGroup(group);
+    else attempt(() => runUpsert(change), change[0], "upsert", change[1]);
+  }
+  for (const key of deletes) {
+    const group = groupOf.get(String(key));
+    if (group) attemptGroup(group);
+    else attempt(() => runDelete(key), key, "delete", null);
+  }
   if (rejected.length) recordRejectedRows(table, setAside.operationId, rejected);
   return upserts.length + deletes.length - rejected.length;
 }
@@ -2012,156 +2052,6 @@ function loadExistingTablePath(table, segments = []) {
   return row ? selectPath(JSON.parse(row.json), segments.slice(1)) : { exists: false, value: null };
 }
 
-function loadExistingAbyssalInstances(characterID = 0) {
-  const connection = existingTableConnection("dungeonRuntimeState");
-  return connection.transaction(() => loadAbyssalInstancesInSnapshot(connection, characterID)).deferred();
-}
-
-function loadExistingIncursionPending(table, instanceID) {
-  const group = table === "npcEntities" ? "incursionOutcomes"
-    : table === "items" ? "__evejsIncursionCombatOutcomes" : null;
-  if (!group) throw new Error("unsupported incursion outcome table");
-  const connection = existingTableConnection(table);
-  const scope = instanceID ?? null;
-  if (sharedSchema) {
-    const prefix = table === "items" ? "inventory_incursion_combat" : "npc_incursion_combat";
-    const pending = "receipt.format_version = 1 AND receipt.acknowledged IS NOT 1";
-    const projection = `JOIN ${prefix}_receipts_legacy_rows AS projected USING (legacy_key)`;
-    const rows = scope === null
-      ? connection.prepare(`SELECT projected.json FROM ${prefix}_receipts AS receipt
-          ${projection} WHERE ${pending} ORDER BY receipt.legacy_key`).all()
-      : connection.prepare(`SELECT projected.json FROM ${prefix}_events AS event
-          JOIN ${prefix}_receipts AS receipt ON receipt.row_id = event.parent_id
-          ${projection} WHERE event.instance_id = ? AND ${pending} ORDER BY receipt.legacy_key`).all(scope);
-    return rows.map(row => JSON.parse(row.json));
-  }
-  return connection.transaction(() => {
-    const legacy = connection.prepare(`SELECT json FROM "${table}" WHERE key = ?`).get(group);
-    // Merge legacy and split rows before filtering so an acknowledged split
-    // row always supersedes its older, pending legacy copy.
-    if (legacy && Object.keys(JSON.parse(legacy.json) || {}).length) {
-      const rows = loadExistingTablePath(table, [group]).value || {};
-      return Object.values(rows).filter(receipt => receipt?.version === 1 && receipt.acknowledged !== true &&
-        (scope === null || receipt.event?.instanceID === scope));
-    }
-    return connection.prepare(`SELECT json FROM "${table}"
-      WHERE key >= ? AND key < ? AND json_extract(json, '$.version') = 1
-        AND json_type(json, '$.version') IN ('integer', 'real')
-        AND json_type(json, '$.acknowledged') IS NOT 'true'
-        AND (? IS NULL OR (json_type(json, '$.event.instanceID') IN ('integer', 'real')
-          AND json_extract(json, '$.event.instanceID') = ?))`)
-      .all(`${group}${ROW_KEY_SEP}`, `${group} `, scope, scope).map(row => JSON.parse(row.json));
-  }).deferred();
-}
-
-function loadExistingCareerRows(table, characterID) {
-  const definition = CAREER_READS[table];
-  if (!definition) throw new Error("unsupported career evidence table");
-  const connection = existingTableConnection(table);
-  const id = Number(characterID);
-  if (!Number.isSafeInteger(id) || id <= 0) return {};
-  if (sharedSchema && table === "items") {
-    const rows = connection.prepare(`SELECT receipt.legacy_key, projected.json
-      FROM inventory_career_combat_receipts AS receipt
-      JOIN inventory_career_combat_receipts_legacy_rows AS projected USING (legacy_key)
-      WHERE receipt.character_id = ? AND receipt.acknowledged IS NOT 1 ORDER BY receipt.row_id`).all(id);
-    return Object.fromEntries(rows.map(row => [
-      row.legacy_key.slice(definition.group.length + 1), JSON.parse(row.json),
-    ]));
-  }
-  if (sharedSchema && table === "industryJobs") {
-    const rows = connection.prepare(`SELECT job.job_key, projected.json
-      FROM industry_jobs AS job JOIN industry_jobs_legacy_rows AS projected USING (legacy_key)
-      WHERE job.installer_id = ? ORDER BY job.row_id`).all(id);
-    return Object.fromEntries(rows.map(row => [String(row.job_key), JSON.parse(row.json)]));
-  }
-  if (sharedSchema && table === "killmails") {
-    const rows = connection.prepare(`WITH matches AS MATERIALIZED (
-      SELECT row_id, legacy_key FROM killmail_records WHERE final_character_id = ?
-      UNION ALL
-      SELECT row_id, legacy_key FROM killmail_records
-        WHERE typeof(final_character_value) = 'text' AND final_character_id IS NOT ?
-    )
-    SELECT matches.legacy_key, projected.json
-      FROM matches JOIN killmail_records_legacy_rows AS projected USING (legacy_key)
-      ORDER BY matches.row_id`).all(id, id);
-    const records = rows.map(row => [
-      row.legacy_key.slice(definition.group.length + 1), JSON.parse(row.json),
-    ]).filter(([, record]) => Number(record.finalCharacterID) === id);
-    return Object.fromEntries(records);
-  }
-  return connection.transaction(() => {
-    const groupRow = connection.prepare(`SELECT json FROM "${table}" WHERE key = ?`).get(definition.group);
-    const legacy = groupRow ? JSON.parse(groupRow.json) : null;
-    let candidates;
-    if (legacy && typeof legacy === "object" && !Array.isArray(legacy) && Object.keys(legacy).length) {
-      // Compatibility until the writable owner converts its legacy group.
-      candidates = loadExistingTablePath(table, [definition.group]).value || {};
-    } else {
-      candidates = {};
-      const exceptionalIndex = `career_${table}_exceptional_owner_v1`;
-      const hasExceptionalIndex = connection.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?").get(exceptionalIndex);
-      // Do not let a large population of ordinary numeric zero owners turn
-      // the compatibility branch into an index scan of unrelated NPC kills.
-      // Passive old schemas still work until their writable owner upgrades.
-      const exceptionalHint = hasExceptionalIndex ? `INDEXED BY "${exceptionalIndex}"` : "";
-      for (const row of connection.prepare(`SELECT key, json, rowid FROM "${table}"
-        WHERE ${careerReadPredicate(definition)} AND ${careerOwnerExpression(definition)} = ?
-        UNION ALL SELECT key, json, rowid FROM "${table}" ${exceptionalHint} WHERE ${careerExceptionalOwnerPredicate(definition)}
-        ORDER BY rowid`).all(id)) {
-        candidates[row.key.slice(definition.group.length + 1)] = JSON.parse(row.json);
-      }
-    }
-    return Object.fromEntries(Object.entries(candidates).filter(([, value]) =>
-      Number(value?.[definition.field]) === id && (!definition.pending || value?.acknowledged !== true)));
-  }).deferred();
-}
-
-function loadAbyssalInstancesInSnapshot(connection, characterID) {
-  const id = Number(characterID);
-  if (sharedSchema && TYPED_TABLES.has("dungeonRuntimeState")) {
-    const pilot = Number.isSafeInteger(id) && id > 0 ? id : null;
-    const rows = connection.prepare(`
-      SELECT instance.instance_id, projected.json
-      FROM dungeon_instances AS instance JOIN dungeon_instances_legacy_rows AS projected USING (legacy_key)
-      WHERE instance.site_family = 'abyssal' AND instance.site_kind = 'abyssal-pocket'
-        AND (? IS NULL OR EXISTS (
-          SELECT 1 FROM dungeon_environment_state AS environment
-          JOIN dungeon_abyssal_state AS runtime ON runtime.parent_id = environment.row_id
-          JOIN dungeon_abyssal_pockets AS pocket ON pocket.parent_id = runtime.row_id
-          JOIN dungeon_abyssal_participants AS participant ON participant.parent_id = pocket.row_id
-          WHERE environment.parent_id = instance.row_id AND participant.character_id = ?
-        ))
-      ORDER BY instance.legacy_key
-    `).all(pilot, pilot);
-    return Object.fromEntries(rows.map(row => [row.instance_id, JSON.parse(row.json)]));
-  }
-
-  const groupRow = connection.prepare('SELECT json FROM "dungeonRuntimeState" WHERE key = ?').get("instancesByID");
-  const legacy = groupRow ? JSON.parse(groupRow.json) : null;
-  let instances;
-  if (legacy && typeof legacy === "object" && !Array.isArray(legacy) && Object.keys(legacy).length) {
-    // Exceptional pre-split storage: merge overrides before filtering, otherwise
-    // an ordinary split row could resurrect an obsolete Abyssal legacy record.
-    instances = loadExistingTableObject("dungeonRuntimeState").instancesByID || {};
-  } else {
-    instances = {};
-    for (const row of connection.prepare(
-      `SELECT key, json FROM "dungeonRuntimeState" WHERE ${ABYSSAL_INSTANCE_PREDICATE}`,
-    ).all()) instances[row.key.slice(DUNGEON_INSTANCE_PREFIX.length)] = JSON.parse(row.json);
-  }
-  const selected = {};
-  for (const [key, instance] of Object.entries(instances)) {
-    if (instance?.siteFamily !== "abyssal" || instance?.siteKind !== "abyssal-pocket") continue;
-    if (Number.isSafeInteger(id) && id > 0) {
-      const roster = instance?.environmentState?.abyssalRuntimeState?.pocketState?.participantRoster;
-      if (!Array.isArray(roster) || !roster.some((member) => Number(member?.characterID) === id)) continue;
-    }
-    selected[key] = instance;
-  }
-  return selected;
-}
-
 /**
  * Apply a batch of row changes in a single transaction.
  * @param {Array<[string, string]>} upserts  [key, jsonString] pairs to write.
@@ -2280,12 +2170,6 @@ module.exports = {
   loadTableObject,
   loadExistingTableObject,
   loadExistingTablePath,
-  loadExistingAbyssalInstances,
-  loadExistingIncursionPending,
-  loadExistingCareerRows,
-  ensureCareerReadIndex,
-  ensureCareerRowStorage,
-  ensureDungeonReadIndexes,
   explodeToRows,
   assembleFromRows,
   isSharedSchemaTable,

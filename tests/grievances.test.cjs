@@ -30,12 +30,12 @@ function grievances() {
   return { runtime, saved: () => saved };
 }
 
-test("repeat attacks mark the aggressor hostile, and count once per two minutes per pair", () => {
+test("one attack marks the aggressor hostile, and attacks count once per two minutes per pair", () => {
   const { runtime } = grievances();
   const t0 = Date.parse("2026-11-25T10:00:00Z");
   assert.ok(runtime.recordAggression({ victimCharacterID: 1, attackerCharacterID: 10, whenMs: t0 }));
   assert.equal(runtime.recordAggression({ victimCharacterID: 1, attackerCharacterID: 10, whenMs: t0 + 30_000 }), null, "same fight");
-  assert.equal(runtime.isHostileCorporation(OURS, THEM, t0 + 60_000), false, "one attack is not enough");
+  assert.equal(runtime.isHostileCorporation(OURS, THEM, t0 + 60_000), true, "one attack is enough");
   runtime.recordAggression({ victimCharacterID: 2, attackerCharacterID: 10, whenMs: t0 + 60_000 });
   assert.equal(runtime.isHostileCorporation(OURS, THEM, t0 + 120_000), true);
   assert.equal(runtime.isHostileCorporation(THEM, OURS, t0 + 120_000), false, "hostility is one way");

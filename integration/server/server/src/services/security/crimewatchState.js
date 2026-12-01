@@ -20,6 +20,7 @@ const {
   buildPythonSet,
 } = require(path.join(__dirname, "../_shared/serviceHelpers"));
 const sessionRegistry = require(path.join(__dirname, "../chat/sessionRegistry"));
+const { SECURITY_STATUS_EVENT, appendSecurityStatusEvents } = require("./securityStatusHistory");
 const crimewatchRuntimeState = require(path.join(
   __dirname,
   "crimewatchRuntimeState",
@@ -1724,6 +1725,11 @@ function setCharacterSecurityStatus(
       ...record,
       securityStatus: clampedSecurityStatus,
       securityRating: clampedSecurityStatus,
+      ...appendSecurityStatusEvents(
+        record,
+        previousSecurityStatus === clampedSecurityStatus ? [] : options.securityStatusEvents,
+        clampedSecurityStatus,
+      ),
       ...(exchangeID ? { lastSecurityTagExchangeID: exchangeID } : {}),
     }));
   if (!updateResult.success) {
@@ -1731,12 +1737,6 @@ function setCharacterSecurityStatus(
       success: false,
       errorMsg: updateResult.errorMsg || "WRITE_ERROR",
     };
-  }
-
-  if (exchangeID) {
-    const store = require("../../gameStore");
-    const flushed = store.flushTableSync(getCharacterStateService().CHARACTERS_TABLE);
-    if (!flushed?.success) return flushed || { success: false, errorMsg: "WRITE_ERROR" };
   }
 
   const liveEntity = resolveSecurityStatusShipEntity(
@@ -2704,6 +2704,13 @@ function applySecurityStatusPenaltyForAggression(
     ...record,
     securityStatus: nextSecurityStatus,
     securityRating: nextSecurityStatus,
+    ...appendSecurityStatusEvents(record, [{
+      eventTypeID: SECURITY_STATUS_EVENT.ILLEGAL_AGGRESSION,
+      modification,
+      otherOwnerID: getEntityCharacterID(targetEntity) || targetEntity.ownerID || null,
+      otherTypeID: targetEntity.typeID ?? targetEntity.slimTypeID ?? null,
+      locationID: scene.solarSystemID ?? scene.system?.solarSystemID ?? null,
+    }], nextSecurityStatus),
   }));
   if (!updateResult.success) {
     return {
@@ -3265,12 +3272,33 @@ function buildSystemCriminalFlagUpdatePayload(newIdles, newSuspects, newCriminal
   ];
 }
 
-function synchronizeSystemFlagNotifications(scene, now = Date.now()) {
-  if (!scene) {
+// OnSystemCriminalFlagUpdates is a solarsystemid2 broadcast on Tranquility
+// (Address::BroadCast(broadcastID="OnSystemCriminalFlagUpdates", idtype=
+// "solarsystemid2") in the 24.02 client logs): every session whose
+// solarsystemid2 is the system, a docked one too. crimewatchSvc.IsCriminal reads
+// only the flags GetClientStates gave at the last change of place and these
+// notices, so a pilot flagged or cleared while docked was asked
+// UndockCriminalConfirm wrongly (or not at all) until it next moved.
+function getSystemSessions(systemID, scene = null) {
+  const sessions = new Set(getSceneSessions(scene));
+  for (const session of sessionRegistry.getSessions()) {
+    if (
+      session &&
+      typeof session.sendNotification === "function" &&
+      toPositiveInt(session.solarsystemid2 || session.solarsystemid, 0) === systemID
+    ) {
+      sessions.add(session);
+    }
+  }
+  return [...sessions];
+}
+
+function synchronizeSystemFlagNotifications(scene, now = Date.now(), forSystemID = 0) {
+  const systemID = toPositiveInt(scene ? scene.systemID : forSystemID, 0);
+  if (!systemID) {
     return;
   }
 
-  const systemID = toPositiveInt(scene.systemID, 0);
   const snapshot = buildFlaggedCharacterSnapshot(systemID, now);
   const previous = lastBroadcastFlagSnapshots.get(systemID) || {
     criminals: [],
@@ -3288,7 +3316,7 @@ function synchronizeSystemFlagNotifications(scene, now = Date.now()) {
     suspectDiff.added.length > 0 ||
     criminalDiff.added.length > 0
   ) {
-    for (const session of getSceneSessions(scene)) {
+    for (const session of getSystemSessions(systemID, scene)) {
       session.sendNotification(
         "OnSystemCriminalFlagUpdates",
         "solarsystemid2",
@@ -3355,6 +3383,21 @@ function handleCharacterSessionEnded(characterID, session = null) {
     return;
   }
   lastBroadcastTimerSnapshots.delete(normalizedCharacterID);
+}
+
+// A session with no scene (docked): its own timers and its system's flags, as a
+// scene tick sends them, for a change made while no scene of the system ticks
+// (the GM's /cwatch on a docked pilot).
+function synchronizeUnplacedSessionClientState(session, now = Date.now()) {
+  if (!session || typeof session.sendNotification !== "function") {
+    return;
+  }
+  synchronizeSessionTimerNotifications(null, session, now);
+  synchronizeSystemFlagNotifications(
+    null,
+    now,
+    toPositiveInt(session.solarsystemid2 || session.solarsystemid, 0),
+  );
 }
 
 function synchronizeSceneClientState(scene, now = Date.now()) {
@@ -3803,14 +3846,6 @@ function applyDeliveredAssistance({ characterID, sourceShipID, systemID, consequ
     replaceCharacterState(state, previous);
     return { success: false, errorMsg: staged?.errorMsg || "CRIMEWATCH_STATE_PERSIST_FAILED" };
   }
-  if (flagChanged) {
-    try {
-      const flushed = crimewatchRuntimeState.flushQueuedCharacterState();
-      if (!flushed?.success) throw new Error(flushed?.errorMsg || "FLUSH_ERROR");
-    } catch (error) {
-      log.warn(`[Crimewatch] Assistance flag is live and queued for persistence: ${error.message}`);
-    }
-  }
   try {
     if (scene?.systemID !== state.lastKnownSystemID) {
       scene = require.cache[require.resolve("../../space/runtime")]?.exports?.scenes?.get(state.lastKnownSystemID);
@@ -3827,19 +3862,15 @@ function applyDeliveredAssistance({ characterID, sourceShipID, systemID, consequ
   return { success: true };
 }
 
-// The repair owner must keep its receipt until Crimewatch reaches its own
-// durable boundary. Retries use the same deadlines, so they cannot add time.
-function recordCommittedRemoteAssistance(delivery, { flush = false, now = getWallclockNowMs() } = {}) {
+// The repair owner keeps its receipt until Crimewatch has stored the timers.
+// Retries use the same deadlines, so they cannot add time.
+function recordCommittedRemoteAssistance(delivery, { now = getWallclockNowMs() } = {}) {
   const { consequence, characterID } = delivery;
   if (!consequence || consequenceCoveredBy(null, consequence, now)) return { success: true, durable: true };
   const result = applyDeliveredAssistance(delivery, now);
   if (!result.success) return result;
-  const isDurable = () => consequenceCoveredBy(
-    crimewatchRuntimeState.getCharacterState(characterID, { durable: true }), consequence, now);
-  if (isDurable()) return { success: true, durable: true };
-  if (!flush) return { success: true, durable: false };
-  const flushed = crimewatchRuntimeState.flushQueuedCharacterState();
-  return flushed?.success ? { success: true, durable: isDurable() } : flushed;
+  return { success: true, durable: consequenceCoveredBy(
+    crimewatchRuntimeState.getCharacterState(characterID), consequence, now) };
 }
 
 function triggerHighSecCriminalOffense(scene, attackerEntity, options = {}) {
@@ -5738,6 +5769,7 @@ function clearAllCrimewatchState() {
 }
 
 module.exports = {
+  synchronizeUnplacedSessionClientState,
   recordHomefrontIntrusion,
   SECURITY_STATUS_MIN,
   SECURITY_STATUS_MAX,

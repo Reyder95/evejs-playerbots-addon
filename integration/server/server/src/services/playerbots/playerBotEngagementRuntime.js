@@ -1,5 +1,14 @@
 "use strict";
 
+let fitDoctrinesMod;
+function fitDoctrines() {
+  if (fitDoctrinesMod === undefined) {
+    try { fitDoctrinesMod = require("./playerBotFitDoctrines") || null; }
+    catch (_) { fitDoctrinesMod = null; }
+  }
+  return fitDoctrinesMod;
+}
+
 // Called only at the ENGAGEMENT-SEAM markers. Set EVEJS_PLAYER_BOTS_ENGAGEMENT=0
 // to use the original host paths, including the independent surface-distance fix.
 const REQUIRED = {
@@ -45,9 +54,15 @@ function rangesFor(fit, entity, rangePolicy, lock) {
     engageRange = (Number(fit.droneControlRange) || 20_000) * 0.8;
     approachTo = Math.max(1_000, Math.min(15_000, engageRange * 0.7));
   }
+  // Guns and launchers must reach too (Dogma ranges with the loaded charges).
+  if (Number(fit.weaponRange) > 0) {
+    engageRange = Math.min(engageRange, Number(fit.weaponRange));
+    // Sit at the guns' optimal.
+    approachTo = Number(fit.orbitRange) > 0 ? Math.min(Number(fit.orbitRange), engageRange * 0.95) : Math.min(approachTo, engageRange * 0.8);
+  }
   let lockCap = Infinity;
   if (lock) {
-    lockCap = (Number(entity.maxTargetRange) || engageRange) * 0.8;
+    lockCap = (Number(fit.lockRange) || Number(entity.maxTargetRange) || engageRange) * 0.8;
     engageRange = Math.min(engageRange, lockCap);
     approachTo = Math.min(approachTo, engageRange * 0.9);
   }
@@ -61,7 +76,7 @@ function rangesFor(fit, entity, rangePolicy, lock) {
 
 function readDrones(input, deps) {
   return input.fleetDrones ? input.fleetDrones.read()
-    : deps.combat.getControlledDrones(input.attached.scene, input.attached.entity.itemID);
+    : (deps.combat.getControlledCombatDrones || deps.combat.getControlledDrones)(input.attached.scene, input.attached.entity.itemID);
 }
 
 function report(status, delayMs, reason = null, detail = null) {
@@ -201,6 +216,7 @@ function engageWithDrones(input, deps, step) {
     catch (error) { step.noteHook(error); }
   }
   step.command = "engage";
+  try { require("./playerBotFightBackRuntime").gunSupport(bot, targetID); } catch (_) { /* drones still fight */ }
   const response = (input.drone || deps.drone).commandEngage(session, droneIDs, targetID);
   const confirmed = confirmedEngagement(input, readDrones(input, deps));
   if (confirmed) return confirmed;
@@ -344,6 +360,12 @@ function createRuntime({ dependencies, now = Date.now, env = process.env } = {})
     }
   }
   function handles(seam, operation, bot, playerTarget = false) {
+    if (!dependencies && fitDoctrines()) {
+      try {
+        const attached = require("./playerBotSpaceRuntime").getActorSpace(bot);
+        if (fitDoctrines().isArmedOrCarrier(bot, attached?.entity)) return false;
+      } catch (_) {}
+    }
     if (seam === "C" || seam === "D") {
       return operation?.kind === "combat" && !operation.siteInstanceID && !operation.miningEscortGroupKey &&
         (operation.mode === "war" || operation.mode === "nullsec-conflict" ||

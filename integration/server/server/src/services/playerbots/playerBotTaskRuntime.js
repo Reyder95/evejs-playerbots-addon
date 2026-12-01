@@ -10,7 +10,294 @@ const MAX_ATTEMPTS = 3;
 const LEASE_MS = 60_000;
 const HISTORY_LIMIT = 500;
 const repo = createTableRepository("service:playerbots", { strict: true });
-const queueTaskMapsOwnedByWrite = new WeakSet();
+const EMPTY_QUEUE_TASKS = Object.freeze({});
+const MAX_PARSED_ISO_TIME_CACHE = 8192;
+const MAX_INCREMENTAL_TASK_CHANGES = 64;
+const parsedIsoTimeCache = new Map();
+let taskQueueRevision = 0;
+let activeTaskIndex = null;
+
+function parseTaskTimeMs(iso) {
+  if (typeof iso !== "string" || !iso) return NaN;
+  let ms = parsedIsoTimeCache.get(iso);
+  if (ms !== undefined) return ms;
+  ms = Date.parse(iso);
+  if (parsedIsoTimeCache.size >= MAX_PARSED_ISO_TIME_CACHE) {
+    parsedIsoTimeCache.clear();
+  }
+  parsedIsoTimeCache.set(iso, ms);
+  return ms;
+}
+
+function isArrayIndexTaskKey(key) {
+  if (typeof key !== "string" || !key) return false;
+  const num = Number(key);
+  return Number.isInteger(num) && num >= 0 && num < 4294967295 && String(num) === key;
+}
+
+function isHistoryTaskStatus(status) {
+  return status === "completed" || status === "failed" || status === "canceled";
+}
+
+function insertOrderedByTaskOrder(list, entry) {
+  const targetOrder = entry.order;
+  const len = list.length;
+  if (len === 0 || list[len - 1].order <= targetOrder) {
+    list.push(entry);
+    return;
+  }
+  let lo = 0;
+  let hi = len;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (list[mid].order <= targetOrder) lo = mid + 1;
+    else hi = mid;
+  }
+  list.splice(lo, 0, entry);
+}
+
+function removeByTaskKey(list, key) {
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i].key === key) {
+      list.splice(i, 1);
+      return true;
+    }
+  }
+  return false;
+}
+
+function indexAddTaskRecord(index, key, task, order) {
+  if (!task || typeof task !== "object") return;
+  index.indexedByKey.set(key, task);
+  const status = task.status;
+  if (status === "leased" || status === "queued") {
+    if (status === "leased") {
+      insertOrderedByTaskOrder(index.leased, { key, task, order });
+    } else {
+      let bucket = index.queuedByKind.get(task.kind);
+      if (!bucket) {
+        bucket = { entries: [], sorted: true };
+        index.queuedByKind.set(task.kind, bucket);
+      }
+      bucket.entries.push({
+        key,
+        task,
+        priority: Number(task.priority),
+        createdAtMs: parseTaskTimeMs(task.createdAt),
+        order,
+      });
+      if (bucket.entries.length > 1) bucket.sorted = false;
+      index.queuedCountByKind.set(task.kind, bucket.entries.length);
+    }
+    const ownerKindKey = `${task.kind}:${Math.trunc(Number(task.resourceOwnerCharacterID) || 0)}`;
+    let ownerBucket = index.activeByOwnerKind.get(ownerKindKey);
+    if (!ownerBucket) {
+      ownerBucket = [];
+      index.activeByOwnerKind.set(ownerKindKey, ownerBucket);
+    }
+    ownerBucket.push({ key, task });
+    if (task.dedupeKey) {
+      let dedupeBucket = index.dedupeBuckets.get(task.dedupeKey);
+      if (!dedupeBucket) {
+        dedupeBucket = [];
+        index.dedupeBuckets.set(task.dedupeKey, dedupeBucket);
+      }
+      insertOrderedByTaskOrder(dedupeBucket, { key, task, order });
+      index.activeByDedupeKey.set(task.dedupeKey, dedupeBucket[0].task);
+    }
+  } else if (isHistoryTaskStatus(status)) {
+    index.historyCount += 1;
+  }
+}
+
+function indexRemoveTaskRecord(index, key, prevTask) {
+  if (!prevTask || typeof prevTask !== "object") return;
+  index.indexedByKey.delete(key);
+  const status = prevTask.status;
+  if (status === "leased" || status === "queued") {
+    if (status === "leased") {
+      removeByTaskKey(index.leased, key);
+    } else {
+      const bucket = index.queuedByKind.get(prevTask.kind);
+      if (bucket) {
+        removeByTaskKey(bucket.entries, key);
+        if (bucket.entries.length === 0) {
+          index.queuedByKind.delete(prevTask.kind);
+          index.queuedCountByKind.delete(prevTask.kind);
+        } else {
+          index.queuedCountByKind.set(prevTask.kind, bucket.entries.length);
+        }
+      }
+    }
+    const ownerKindKey = `${prevTask.kind}:${Math.trunc(Number(prevTask.resourceOwnerCharacterID) || 0)}`;
+    const ownerBucket = index.activeByOwnerKind.get(ownerKindKey);
+    if (ownerBucket) {
+      removeByTaskKey(ownerBucket, key);
+      if (ownerBucket.length === 0) {
+        index.activeByOwnerKind.delete(ownerKindKey);
+      }
+    }
+    if (prevTask.dedupeKey) {
+      const dedupeBucket = index.dedupeBuckets.get(prevTask.dedupeKey);
+      if (dedupeBucket) {
+        removeByTaskKey(dedupeBucket, key);
+        if (dedupeBucket.length === 0) {
+          index.dedupeBuckets.delete(prevTask.dedupeKey);
+          index.activeByDedupeKey.delete(prevTask.dedupeKey);
+        } else {
+          index.activeByDedupeKey.set(prevTask.dedupeKey, dedupeBucket[0].task);
+        }
+      }
+    }
+  } else if (isHistoryTaskStatus(status)) {
+    if (index.historyCount > 0) index.historyCount -= 1;
+  }
+}
+
+function applyIncrementalTaskIndexUpdate(index, changedKeys, postWriteSourceTasks, nextRevision) {
+  if (!postWriteSourceTasks || typeof postWriteSourceTasks !== "object") {
+    return false;
+  }
+  for (const key of changedKeys) {
+    const hasNext = Object.prototype.hasOwnProperty.call(postWriteSourceTasks, key);
+    if (hasNext && !index.keyOrder.has(key) && index.keyOrder.size > 0 && isArrayIndexTaskKey(key)) {
+      return false;
+    }
+  }
+  for (const key of changedKeys) {
+    const prevTask = index.indexedByKey.get(key);
+    if (prevTask !== undefined) {
+      indexRemoveTaskRecord(index, key, prevTask);
+    }
+    if (Object.prototype.hasOwnProperty.call(postWriteSourceTasks, key)) {
+      let order = index.keyOrder.get(key);
+      if (order === undefined) {
+        order = index.nextOrder++;
+        index.keyOrder.set(key, order);
+      }
+      const nextTask = postWriteSourceTasks[key];
+      if (nextTask && typeof nextTask === "object") {
+        indexAddTaskRecord(index, key, nextTask, order);
+      }
+    } else {
+      index.keyOrder.delete(key);
+    }
+  }
+  index.tasks = postWriteSourceTasks;
+  index.revision = nextRevision;
+  index.incrementalUpdates += 1;
+  return true;
+}
+
+function getQueueOverlay(queue) {
+  if (!queue.overlay) queue.overlay = new Map();
+  return queue.overlay;
+}
+
+function readQueueTask(queue, taskID) {
+  const key = String(taskID || "").trim().toUpperCase();
+  if (!key) return null;
+  if (queue.overlay && queue.overlay.has(key)) return queue.overlay.get(key);
+  return Object.prototype.hasOwnProperty.call(queue.tasks, key) ? queue.tasks[key] : null;
+}
+
+function getActiveTaskIndex(queue) {
+  const sourceTasks = queue.tasks;
+  if (activeTaskIndex && activeTaskIndex.tasks === sourceTasks && activeTaskIndex.revision === taskQueueRevision) {
+    return activeTaskIndex;
+  }
+  const index = {
+    tasks: sourceTasks,
+    revision: taskQueueRevision,
+    leased: [],
+    queuedByKind: new Map(),
+    queuedCountByKind: new Map(),
+    activeByOwnerKind: new Map(),
+    activeByDedupeKey: new Map(),
+    dedupeBuckets: new Map(),
+    keyOrder: new Map(),
+    indexedByKey: new Map(),
+    historyCount: 0,
+    nextOrder: 0,
+    fullBuilds: (activeTaskIndex ? activeTaskIndex.fullBuilds : 0) + 1,
+    incrementalUpdates: activeTaskIndex ? activeTaskIndex.incrementalUpdates : 0,
+  };
+  const keys = Object.keys(sourceTasks);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    const order = index.nextOrder++;
+    index.keyOrder.set(key, order);
+    const task = sourceTasks[key];
+    if (!task || typeof task !== "object") continue;
+    indexAddTaskRecord(index, key, task, order);
+  }
+  activeTaskIndex = index;
+  return activeTaskIndex;
+}
+
+function hasPendingTaskForOwner(kind, characterID, dedupeKey = "") {
+  const normalizedKind = normalizeTaskKind(kind);
+  const ownerID = Math.trunc(Number(characterID)) || 0;
+  if (!normalizedKind || ownerID <= 0) return false;
+  const normalizedDedupe = dedupeKey ? String(dedupeKey).trim() : "";
+  const index = getActiveTaskIndex(readQueue());
+  if (normalizedDedupe) {
+    const hit = index.activeByDedupeKey.get(normalizedDedupe);
+    if (hit && hit.kind === normalizedKind && Number(hit.resourceOwnerCharacterID) === ownerID) {
+      return true;
+    }
+    const bucket = index.activeByOwnerKind.get(`${normalizedKind}:${ownerID}`);
+    if (!bucket) return false;
+    for (let i = 0; i < bucket.length; i += 1) {
+      if (bucket[i].task.dedupeKey === normalizedDedupe) return true;
+    }
+    return false;
+  }
+  const bucket = index.activeByOwnerKind.get(`${normalizedKind}:${ownerID}`);
+  return Boolean(bucket && bucket.length > 0);
+}
+
+function flushQueueTable() {
+  const flush = repo.flushTableSync(TABLE);
+  if (!flush || flush.success !== true) {
+    throw new Error(flush && flush.errorMsg || "PLAYERBOT_TASK_QUEUE_FLUSH_FAILED");
+  }
+}
+
+async function flushQueueTableDurable() {
+  if (process.env.EVEJS_MOD_EVEJS_PLAYERBOTS_DURABLE_ASYNC_FLUSH === "0") {
+    flushQueueTable();
+    return;
+  }
+  let durableFlush = null;
+  if (repo && typeof repo.flushTableDurable === "function") {
+    durableFlush = (table) => repo.flushTableDurable(table);
+  } else if (repo && repo.domain === "service:playerbots") {
+    try {
+      const persistenceWorker = require("../../gameStore/persistenceWorker");
+      const gameStore = require("../../gameStore");
+      if (
+        persistenceWorker &&
+        typeof persistenceWorker.isEnabled === "function" &&
+        persistenceWorker.isEnabled() === true &&
+        gameStore &&
+        typeof gameStore.flushTableDurable === "function"
+      ) {
+        durableFlush = (table) => gameStore.flushTableDurable(table);
+      }
+    } catch (_) {
+      durableFlush = null;
+    }
+  }
+  if (!durableFlush) {
+    flushQueueTable();
+    return;
+  }
+  const flush = await durableFlush(TABLE);
+  if (!flush || flush.success !== true) {
+    throw new Error((flush && flush.errorMsg) || "PLAYERBOT_TASK_QUEUE_FLUSH_FAILED");
+  }
+}
 
 function readQueue() {
   repo.ensureTable(TABLE);
@@ -24,19 +311,13 @@ function readQueue() {
   return {
     nextSequence,
     initialSequence: nextSequence,
-    tasks: records && typeof records === "object" ? records : {},
+    tasks: records && typeof records === "object" ? records : EMPTY_QUEUE_TASKS,
     changed: new Set(),
     legacy,
   };
 }
 
-function mutableTaskMap(queue) {
-  if (!queueTaskMapsOwnedByWrite.has(queue)) {
-    queue.tasks = { ...queue.tasks };
-    queueTaskMapsOwnedByWrite.add(queue);
-  }
-  return queue.tasks;
-}
+// Overlay writes avoid shallow-cloning the full task map.
 
 function cloneTask(task) {
   return task && typeof task === "object"
@@ -46,32 +327,51 @@ function cloneTask(task) {
 
 function mutableTask(queue, taskID) {
   const key = String(taskID || "").trim().toUpperCase();
-  const current = queue.tasks[key];
+  const current = readQueueTask(queue, key);
   if (!current || typeof current !== "object") return null;
-  const task = { ...current };
-  mutableTaskMap(queue)[key] = task;
+  const overlay = getQueueOverlay(queue);
+  const task = overlay.has(key) ? current : { ...current };
+  overlay.set(key, task);
   queue.changed.add(key);
   return task;
 }
 
 function insertTask(queue, taskID, task) {
-  mutableTaskMap(queue)[taskID] = task;
+  getQueueOverlay(queue).set(taskID, task);
   queue.changed.add(taskID);
 }
 
-function saveQueue(queue) {
-  function check(result) {
+function saveQueue(queue, options = {}) {
+  const preWriteSourceTasks = queue.tasks;
+  const canUpdateIncrementally = Boolean(
+    !queue.legacy &&
+    activeTaskIndex &&
+    activeTaskIndex.tasks === preWriteSourceTasks &&
+    activeTaskIndex.revision === taskQueueRevision &&
+    queue.changed.size <= MAX_INCREMENTAL_TASK_CHANGES,
+  );
+  taskQueueRevision += 1;
+  const nextRevision = taskQueueRevision;
+  const check = (result) => {
     if (!result.success) throw new Error(result.errorMsg || "PLAYERBOT_TASK_QUEUE_WRITE_FAILED");
-  }
+  };
 
   if (queue.legacy) {
     // The legacy row and all migrated records enter the same fenced commit.
     // Until metadata changes, reads continue to use the old representation.
-    check(repo.write(TABLE, RECORDS_PATH, queue.tasks));
+    const merged = { ...queue.tasks };
+    if (queue.overlay) {
+      for (const [taskID, task] of queue.overlay) {
+        if (task) merged[taskID] = task;
+        else delete merged[taskID];
+      }
+    }
+    check(repo.write(TABLE, RECORDS_PATH, merged));
+    activeTaskIndex = null;
   } else {
     for (const taskID of queue.changed) {
       const path = `${RECORDS_PATH}/${taskID}`;
-      const task = queue.tasks[taskID];
+      const task = readQueueTask(queue, taskID);
       if (task) check(repo.write(TABLE, path, task));
       else {
         const result = repo.remove(TABLE, path);
@@ -82,10 +382,25 @@ function saveQueue(queue) {
   if (queue.legacy || queue.nextSequence !== queue.initialSequence) {
     check(repo.write(TABLE, STORAGE_PATH, { nextSequence: queue.nextSequence }));
   }
-  const flush = repo.flushTableSync(TABLE);
-  if (!flush || flush.success !== true) {
-    throw new Error(flush && flush.errorMsg || "PLAYERBOT_TASK_QUEUE_FLUSH_FAILED");
+  if (canUpdateIncrementally && activeTaskIndex) {
+    const postRead = repo.read(TABLE, RECORDS_PATH);
+    const postWriteSourceTasks = postRead && postRead.success && postRead.data && typeof postRead.data === "object"
+      ? postRead.data
+      : (queue.changed.size === 0 ? preWriteSourceTasks : null);
+    if (!applyIncrementalTaskIndexUpdate(activeTaskIndex, queue.changed, postWriteSourceTasks, nextRevision)) {
+      activeTaskIndex = null;
+    }
+  } else {
+    activeTaskIndex = null;
   }
+  if (options && options.flush === false) return queue;
+  flushQueueTable();
+  return queue;
+}
+
+async function saveQueueDurable(queue) {
+  saveQueue(queue, { flush: false });
+  await flushQueueTableDurable();
   return queue;
 }
 
@@ -94,20 +409,59 @@ function normalizeTaskKind(value) {
 }
 
 function pruneHistory(queue) {
-  const completed = Object.values(queue.tasks)
-    .filter((task) => task && ["completed", "failed", "canceled"].includes(task.status))
-    .sort((left, right) => Date.parse(right.updatedAt || right.createdAt) - Date.parse(left.updatedAt || left.createdAt));
-  const expired = completed.slice(HISTORY_LIMIT);
-  if (!expired.length) return;
-  const tasks = mutableTaskMap(queue);
-  for (const task of expired) {
-    delete tasks[task.taskID];
+  const overlay = queue.overlay;
+  if (!queue.legacy) {
+    const index = getActiveTaskIndex(queue);
+    let delta = 0;
+    if (overlay) {
+      for (const [key, task] of overlay) {
+        const base = Object.prototype.hasOwnProperty.call(queue.tasks, key) ? queue.tasks[key] : null;
+        const baseWasHistory = Boolean(base && (base.status === "completed" || base.status === "failed" || base.status === "canceled"));
+        const nextIsHistory = Boolean(task && (task.status === "completed" || task.status === "failed" || task.status === "canceled"));
+        if (nextIsHistory && !baseWasHistory) delta += 1;
+        else if (!nextIsHistory && baseWasHistory) delta -= 1;
+      }
+    }
+    if (index.historyCount + delta <= HISTORY_LIMIT) return;
+  }
+  const completed = [];
+  const sourceTasks = queue.tasks;
+  const keys = Object.keys(sourceTasks);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (overlay && overlay.has(key)) continue;
+    const task = sourceTasks[key];
+    if (task && (task.status === "completed" || task.status === "failed" || task.status === "canceled")) {
+      completed.push(task);
+    }
+  }
+  if (overlay) {
+    for (const task of overlay.values()) {
+      if (task && (task.status === "completed" || task.status === "failed" || task.status === "canceled")) {
+        completed.push(task);
+      }
+    }
+  }
+  if (completed.length <= HISTORY_LIMIT) return;
+  const timedCompleted = new Array(completed.length);
+  for (let i = 0; i < completed.length; i += 1) {
+    const task = completed[i];
+    timedCompleted[i] = [task, parseTaskTimeMs(task.updatedAt || task.createdAt)];
+  }
+  timedCompleted.sort((left, right) => right[1] - left[1]);
+  const targetOverlay = getQueueOverlay(queue);
+  for (let i = HISTORY_LIMIT; i < timedCompleted.length; i += 1) {
+    const task = timedCompleted[i][0];
+    targetOverlay.set(task.taskID, null);
     queue.changed.add(task.taskID);
   }
 }
 
-function enqueueTasks(entries = []) {
+function enqueueTasks(entries = [], enqueueOptions = {}) {
+  if (!Array.isArray(entries) || entries.length === 0) return [];
   const queue = readQueue();
+  const index = getActiveTaskIndex(queue);
+  const overlayByDedupeKey = new Map();
   let changed = false;
   const results = [];
   for (const rawOptions of entries) {
@@ -117,9 +471,9 @@ function enqueueTasks(entries = []) {
     if (!kind || !capability) throw new Error("PLAYERBOT_TASK_KIND_AND_CAPABILITY_REQUIRED");
     const resourceOwnerCharacterID = Math.trunc(Number(options.resourceOwnerCharacterID) || 0);
     const dedupeKey = String(options.dedupeKey || "").trim().slice(0, 180) || null;
-    const duplicate = dedupeKey && Object.values(queue.tasks).find((task) =>
-      task && task.dedupeKey === dedupeKey && ["queued", "leased"].includes(task.status),
-    );
+    const duplicate = dedupeKey
+      ? index.activeByDedupeKey.get(dedupeKey) || overlayByDedupeKey.get(dedupeKey) || null
+      : null;
     if (duplicate) {
       results.push({ created: false, task: cloneTask(duplicate) });
       continue;
@@ -151,19 +505,92 @@ function enqueueTasks(entries = []) {
       updatedAt: now,
     };
     insertTask(queue, taskID, task);
+    if (dedupeKey && !overlayByDedupeKey.has(dedupeKey)) {
+      overlayByDedupeKey.set(dedupeKey, task);
+    }
     changed = true;
     results.push({ created: true, task: cloneTask(task) });
   }
   pruneHistory(queue);
-  if (changed) saveQueue(queue);
+  if (changed) saveQueue(queue, enqueueOptions && enqueueOptions.flush === false ? { flush: false } : undefined);
   return results;
 }
 
-function enqueueTask(options = {}) {
-  return enqueueTasks([options])[0];
+function enqueueTask(options = {}, enqueueOptions = {}) {
+  return enqueueTasks([options], enqueueOptions)[0];
 }
 
+async function enqueueTasksDurable(entries = []) {
+  const results = enqueueTasks(entries, { flush: false });
+  if (results.some((entry) => entry && entry.created === true)) {
+    await flushQueueTableDurable();
+  }
+  return results;
+}
+
+async function enqueueTaskDurable(options = {}) {
+  const results = await enqueueTasksDurable([options]);
+  return results[0];
+}
+
+// Every queued task of one kind, without listTasks' 100-row page limit.
+function listQueuedTasksOfKind(kind) {
+  const normalized = normalizeTaskKind(kind);
+  if (!normalized) return [];
+  const queue = readQueue();
+  const bucket = getActiveTaskIndex(queue).queuedByKind.get(normalized);
+  if (!bucket || !bucket.entries.length) return [];
+  const out = [];
+  for (let i = 0; i < bucket.entries.length; i += 1) {
+    const entry = bucket.entries[i];
+    const task = readQueueTask(queue, entry.key) || entry.task;
+    if (task && task.status === "queued" && task.kind === normalized) {
+      out.push(cloneTask(task));
+    }
+  }
+  return out;
+}
+
+// Pilots that alone can do a queued task (the owner of a PI colony, say).
+function listQueuedResourceOwners() {
+  const owners = new Set();
+  for (const task of Object.values(readQueue().tasks)) {
+    if (task && task.status === "queued" && Number(task.resourceOwnerCharacterID) > 0) owners.add(Number(task.resourceOwnerCharacterID));
+  }
+  return owners;
+}
+
+const routeTaskIndex = (() => {
+  let cached = null;
+  return {
+    find(characterID, tasks, revision, build, clone) {
+      let view;
+      if (revision != null && cached && cached.tasks === tasks && cached.revision === revision) {
+        view = cached;
+      } else {
+        const routes = new Map();
+        for (const task of build()) {
+          if (task.kind !== "playerbot.space.route" || !["queued", "leased"].includes(task.status)) continue;
+          const owner = Number(task.resourceOwnerCharacterID);
+          if (!Number.isNaN(owner) && !routes.has(owner)) routes.set(owner, task);
+        }
+        view = { tasks, revision, routes };
+        cached = revision == null ? null : view;
+      }
+      const hit = view.routes.get(Number(characterID));
+      return hit ? clone(hit) : null;
+    },
+  };
+})();
 function listTasks(options = {}) {
+  return listTaskRecords(options).map(cloneTask);
+}
+function findActiveRouteTask(characterID) {
+  const queue = readQueue();
+  const revision = typeof taskQueueRevision === "number" ? taskQueueRevision : null;
+  return routeTaskIndex.find(characterID, queue.tasks, revision, () => listTaskRecords({ limit: 100 }), cloneTask);
+}
+function listTaskRecords(options = {}) {
   const status = String(options.status || "").trim().toLowerCase();
   const limit = Math.max(1, Math.min(100, Math.trunc(Number(options.limit) || 25)));
   const tasks = readQueue().tasks;
@@ -176,10 +603,10 @@ function listTasks(options = {}) {
       if (leftActive && Number(left.priority) !== Number(right.priority)) {
         return Number(right.priority) - Number(left.priority);
       }
-      return Date.parse(right.updatedAt || right.createdAt) - Date.parse(left.updatedAt || left.createdAt);
+      const parseTime = typeof parseTaskTimeMs === "function" ? parseTaskTimeMs : Date.parse;
+      return parseTime(right.updatedAt || right.createdAt) - parseTime(left.updatedAt || left.createdAt);
     })
-    .slice(0, limit)
-    .map(cloneTask);
+    .slice(0, limit);
 }
 
 // Compact all-queue projection for the operator dashboard. Unlike listTasks,
@@ -219,7 +646,7 @@ function getDashboardTaskSummary() {
 }
 
 function getTask(taskID) {
-  return cloneTask(readQueue().tasks[String(taskID || "").trim().toUpperCase()]);
+  return cloneTask(readQueueTask(readQueue(), taskID));
 }
 
 function getAvailableProviders(task, bots) {
@@ -261,11 +688,17 @@ function reconcileLeases(options = {}) {
     ? Math.max(0, Math.trunc(requestedNow))
     : Date.now();
   const forceRecovery = typeof options === "object" && options.force === true;
+  const skipFlush = Boolean(options && typeof options === "object" && options.flush === false);
   const queue = readQueue();
-  const bots = require("./playerBotRuntime").listBots();
-  const botByID = new Map(bots.map((bot) => [Number(bot.characterID), bot]));
+  const index = getActiveTaskIndex(queue);
+  if (!index.leased.length) return { recovered: 0 };
+  const runtime = require("./playerBotRuntime");
+  const hasDirectBotRead = typeof runtime.getBotByCharacterID === "function";
+  const providerCache = hasDirectBotRead ? new Map() : null;
+  let botByID = null;
   let recovered = 0;
-  for (const [taskID, task] of Object.entries(queue.tasks)) {
+  for (const { key: taskID, task: indexedTask } of index.leased) {
+    const task = queue.tasks[taskID] || indexedTask;
     if (!task || task.status !== "leased") continue;
     const leaseExpired = forceRecovery || Number(task.leaseExpiresAtMs) <= nowMs;
     const inFlightPlanetaryExport = task.kind === "playerbot.planetary.autoexport" &&
@@ -273,7 +706,21 @@ function reconcileLeases(options = {}) {
     // A live launch may still be inside the normal PI authority call. Keep its
     // lease until it expires; startup recovery can reconcile it immediately.
     if (inFlightPlanetaryExport && !leaseExpired) continue;
-    const provider = botByID.get(Number(task.providerCharacterID));
+    const providerID = Math.trunc(Number(task.providerCharacterID) || 0);
+    let provider = null;
+    if (providerID > 0) {
+      if (providerCache) {
+        if (!providerCache.has(providerID)) {
+          providerCache.set(providerID, runtime.getBotByCharacterID(providerID) || null);
+        }
+        provider = providerCache.get(providerID);
+      } else {
+        if (!botByID) {
+          botByID = new Map(runtime.listBots().map((bot) => [Number(bot.characterID), bot]));
+        }
+        provider = botByID.get(providerID) || null;
+      }
+    }
     const providerUnavailable = !provider || provider.status === "paused" || provider.autonomyPaused === true;
     if (!leaseExpired && !providerUnavailable) continue;
     const changedTask = mutableTask(queue, taskID);
@@ -286,18 +733,29 @@ function reconcileLeases(options = {}) {
       ? "queued"
       : Number(changedTask.attempts) >= MAX_ATTEMPTS ? "failed" : "queued";
     if (provider && String(provider.currentTask || "") === String(changedTask.taskID)) {
-      require("./playerBotRuntime").setBotAutonomyState(provider.characterID, {
+      runtime.setBotAutonomyState(provider.characterID, {
         status: "idle",
         currentTask: null,
-      });
+      }, { flush: false });
     }
     recovered += 1;
   }
   if (recovered) {
     pruneHistory(queue);
-    saveQueue(queue);
+    saveQueue(queue, skipFlush ? { flush: false } : undefined);
   }
   return { recovered };
+}
+
+async function reconcileLeasesDurable(options = {}) {
+  const baseOptions = typeof options === "number"
+    ? { nowMs: options, flush: false }
+    : { ...(options && typeof options === "object" ? options : {}), flush: false };
+  const result = reconcileLeases(baseOptions);
+  if (result.recovered > 0) {
+    await flushQueueTableDurable();
+  }
+  return result;
 }
 
 function claimNextTask(options = {}) {
@@ -310,48 +768,160 @@ function claimNextTask(options = {}) {
     : null;
   if (options.skipReconcile !== true) reconcileLeases();
   const queue = readQueue();
-  const tasks = Object.values(queue.tasks)
-    .filter((task) => task && task.status === "queued" && supportedKinds.has(task.kind) &&
-      !excludedTaskIDs.has(String(task.taskID || "").toUpperCase()) &&
-      (!options.taskID || task.taskID === String(options.taskID).trim().toUpperCase()) &&
-      (!Number(task.nextAttemptAtMs) || Number(task.nextAttemptAtMs) <= Date.now()))
-    .sort((left, right) => Number(right.priority) - Number(left.priority) || Date.parse(left.createdAt) - Date.parse(right.createdAt));
+  const index = options.taskID ? null : getActiveTaskIndex(queue);
+  if (index) {
+    let hasQueued = false;
+    for (const kind of supportedKinds) {
+      if ((index.queuedCountByKind.get(kind) || 0) > 0) {
+        hasQueued = true;
+        break;
+      }
+    }
+    if (!hasQueued) return null;
+  }
+  const nowMs = Date.now();
+  let tasks = [];
+  const targetTaskID = options.taskID ? String(options.taskID).trim().toUpperCase() : "";
+  if (targetTaskID) {
+    const direct = readQueueTask(queue, targetTaskID);
+    if (
+      direct &&
+      direct.status === "queued" &&
+      supportedKinds.has(direct.kind) &&
+      !excludedTaskIDs.has(String(direct.taskID || "").toUpperCase()) &&
+      direct.taskID === targetTaskID &&
+      (!Number(direct.nextAttemptAtMs) || Number(direct.nextAttemptAtMs) <= nowMs)
+    ) {
+      tasks = [direct];
+    }
+  } else {
+    if (supportedKinds.size === 1) {
+      const onlyKind = supportedKinds.values().next().value;
+      const bucket = index.queuedByKind.get(onlyKind);
+      if (bucket && bucket.entries.length) {
+        if (!bucket.sorted) {
+          bucket.entries.sort((left, right) =>
+            right.priority - left.priority || left.createdAtMs - right.createdAtMs || left.order - right.order,
+          );
+          bucket.sorted = true;
+        }
+        for (const entry of bucket.entries) {
+          const task = queue.tasks[entry.key] || entry.task;
+          if (!task || task.status !== "queued") continue;
+          if (excludedTaskIDs.size && excludedTaskIDs.has(String(task.taskID || "").toUpperCase())) continue;
+          if (Number(task.nextAttemptAtMs) && Number(task.nextAttemptAtMs) > nowMs) continue;
+          tasks.push(task);
+        }
+      }
+    } else {
+      const collected = [];
+      for (const kind of supportedKinds) {
+        const bucket = index.queuedByKind.get(kind);
+        if (!bucket) continue;
+        for (const entry of bucket.entries) {
+          const task = queue.tasks[entry.key] || entry.task;
+          if (!task || task.status !== "queued") continue;
+          if (excludedTaskIDs.size && excludedTaskIDs.has(String(task.taskID || "").toUpperCase())) continue;
+          if (Number(task.nextAttemptAtMs) && Number(task.nextAttemptAtMs) > nowMs) continue;
+          collected.push({ ...entry, task });
+        }
+      }
+      if (collected.length) {
+        collected.sort((left, right) =>
+          right.priority - left.priority || left.createdAtMs - right.createdAtMs || left.order - right.order,
+        );
+        tasks = collected.map((entry) => entry.task);
+      }
+    }
+  }
   if (!tasks.length) return null;
   const runtime = require("./playerBotRuntime");
-  const bots = allowedProviderIDs ? Array.from(allowedProviderIDs, id => runtime.getBotByCharacterID(id)).filter(Boolean) : runtime.listBots();
-  for (const task of tasks) {
-    const provider = getAvailableProviders(task, bots).find((candidate) =>
+  const hasDirectBotRead = typeof runtime.getBotByCharacterID === "function";
+  const directBotCache = hasDirectBotRead ? new Map() : null;
+  let bots = null;
+  let interrupts = null;
+  let defense = null;
+  const isCandidateReady = (candidate) => {
+    if (!interrupts) interrupts = require("./playerBotInterruptRuntime");
+    if (!defense) defense = require("./playerBotLocalDefenseAdapter");
+    return (
       (!allowedProviderIDs || allowedProviderIDs.has(Number(candidate.characterID))) &&
-      !require("./playerBotInterruptRuntime").hasPending(candidate.characterID) &&
-      !require("./playerBotLocalDefenseAdapter").hasLease(candidate.characterID) &&
-      !require("./playerBotInterruptRuntime").isBusy(candidate.characterID),
+      !interrupts.hasPending(candidate.characterID) &&
+      !defense.hasLease(candidate.characterID) &&
+      !interrupts.isBusy(candidate.characterID)
     );
+  };
+  for (const task of tasks) {
+    let provider = null;
+    if (task.resourceOwnerCharacterID && hasDirectBotRead) {
+      const ownerID = Number(task.resourceOwnerCharacterID);
+      if (ownerID > 0 && (!allowedProviderIDs || allowedProviderIDs.has(ownerID))) {
+        if (!directBotCache.has(ownerID)) {
+          directBotCache.set(ownerID, runtime.getBotByCharacterID(ownerID) || null);
+        }
+        const candidate = directBotCache.get(ownerID);
+        if (
+          candidate &&
+          Number(candidate.characterID) > 0 &&
+          candidate.status !== "paused" &&
+          candidate.autonomyPaused !== true &&
+          !candidate.currentTask &&
+          isCandidateReady(candidate)
+        ) {
+          provider = candidate;
+        }
+      }
+    } else {
+      if (!bots) {
+        bots = allowedProviderIDs
+          ? Array.from(allowedProviderIDs, (id) => runtime.getBotByCharacterID(id)).filter(Boolean)
+          : runtime.listBots();
+      }
+      provider = getAvailableProviders(task, bots).find(isCandidateReady) || null;
+    }
     if (!provider) continue;
     const leasedTask = mutableTask(queue, task.taskID);
-    const nowMs = Date.now();
-    const token = `${leasedTask.taskID}:${Number(leasedTask.attempts) + 1}:${nowMs}`;
+    const claimNowMs = Date.now();
+    const token = `${leasedTask.taskID}:${Number(leasedTask.attempts) + 1}:${claimNowMs}`;
     leasedTask.status = "leased";
     leasedTask.providerCharacterID = Number(provider.characterID);
     leasedTask.leaseToken = token;
-    leasedTask.leaseExpiresAtMs = nowMs + LEASE_MS;
+    leasedTask.leaseExpiresAtMs = claimNowMs + LEASE_MS;
     leasedTask.attempts = Number(leasedTask.attempts) + 1;
-    leasedTask.updatedAt = new Date(nowMs).toISOString();
-    saveQueue(queue);
-    require("./playerBotRuntime").setBotAutonomyState(provider.characterID, {
+    leasedTask.updatedAt = new Date(claimNowMs).toISOString();
+    saveQueue(queue, { flush: false });
+    runtime.setBotAutonomyState(provider.characterID, {
       status: "working",
       currentTask: leasedTask.taskID,
       lastTaskAssignedAtMs: Math.max(
-        nowMs,
+        claimNowMs,
         (Number(provider.lastTaskAssignedAtMs) || 0) + 1,
       ),
       lastTaskID: leasedTask.taskID,
-    });
+    }, { flush: false });
+    if (!options || options.flush !== false) flushQueueTable();
     return { task: cloneTask(leasedTask), provider };
   }
   return null;
 }
 
-function releaseProvider(task) {
+async function claimNextTaskDurable(options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const supportedKinds = new Set((opts.supportedKinds || []).map(normalizeTaskKind));
+  if (!supportedKinds.size) return null;
+  let dirty = false;
+  if (opts.skipReconcile !== true) {
+    const rec = reconcileLeases({ flush: false });
+    dirty = rec.recovered > 0;
+  }
+  const claimed = claimNextTask({ ...opts, skipReconcile: true, flush: false });
+  if (claimed || dirty) {
+    await flushQueueTableDurable();
+  }
+  return claimed;
+}
+
+function releaseProvider(task, options = {}) {
   if (!task || !task.providerCharacterID) return;
   const provider = require("./playerBotRuntime").getBotByCharacterID(task.providerCharacterID);
   if (!provider) return;
@@ -359,16 +929,16 @@ function releaseProvider(task) {
     require("./playerBotRuntime").setBotAutonomyState(provider.characterID, {
       status: provider.autonomyPaused ? "paused" : "idle",
       currentTask: null,
-    });
+    }, options && options.flush === false ? { flush: false } : undefined);
   }
 }
 
-function completeTask(taskID, leaseToken, result = {}) {
+function prepareCompleteTask(taskID, leaseToken, result = {}) {
   const queue = readQueue();
   const key = String(taskID || "").trim().toUpperCase();
-  const current = queue.tasks[key];
+  const current = readQueueTask(queue, key);
   if (!current || current.status !== "leased" || current.leaseToken !== leaseToken) {
-    return { success: false, stale: true };
+    return { stale: true, outcome: { success: false, stale: true } };
   }
   const task = mutableTask(queue, key);
   task.status = "completed";
@@ -378,20 +948,37 @@ function completeTask(taskID, leaseToken, result = {}) {
   task.leaseToken = null;
   task.leaseExpiresAtMs = null;
   const completedTask = cloneTask(task);
-  releaseProvider(task);
+  releaseProvider(task, { flush: false });
   task.providerCharacterID = null;
   pruneHistory(queue);
-  saveQueue(queue);
-  try { require("./playerBotCorporationPriorities").recordCompletedTask(completedTask); } catch (error) {
+  saveQueue(queue, { flush: false });
+  return { stale: false, completedTask, taskSnapshot: cloneTask(task) };
+}
+
+function completeTask(taskID, leaseToken, result = {}) {
+  const prepared = prepareCompleteTask(taskID, leaseToken, result);
+  if (prepared.stale) return prepared.outcome;
+  flushQueueTable();
+  try { require("./playerBotCorporationPriorities").recordCompletedTask(prepared.completedTask); } catch (error) {
     // Priority accounting must not prevent the underlying task from completing.
   }
-  return { success: true, task: cloneTask(task) };
+  return { success: true, task: prepared.taskSnapshot };
+}
+
+async function completeTaskDurable(taskID, leaseToken, result = {}) {
+  const prepared = prepareCompleteTask(taskID, leaseToken, result);
+  if (prepared.stale) return prepared.outcome;
+  await flushQueueTableDurable();
+  try { require("./playerBotCorporationPriorities").recordCompletedTask(prepared.completedTask); } catch (error) {
+    // Priority accounting must not prevent the underlying task from completing.
+  }
+  return { success: true, task: prepared.taskSnapshot };
 }
 
 function updateTaskProgress(taskID, leaseToken, progress = {}) {
   const queue = readQueue();
   const key = String(taskID || "").trim().toUpperCase();
-  const current = queue.tasks[key];
+  const current = readQueueTask(queue, key);
   if (!current || current.status !== "leased" || current.leaseToken !== leaseToken) {
     return { success: false, stale: true };
   }
@@ -414,7 +1001,7 @@ function updateTaskProgress(taskID, leaseToken, progress = {}) {
 function deferTask(taskID, leaseToken, options = {}) {
   const queue = readQueue();
   const key = String(taskID || "").trim().toUpperCase();
-  const current = queue.tasks[key];
+  const current = readQueueTask(queue, key);
   if (!current || current.status !== "leased" || current.leaseToken !== leaseToken) {
     return { success: false, stale: true };
   }
@@ -434,16 +1021,24 @@ function deferTask(taskID, leaseToken, options = {}) {
   task.updatedAt = new Date(nowMs).toISOString();
   task.leaseToken = null;
   task.leaseExpiresAtMs = null;
-  releaseProvider(task);
+  releaseProvider(task, { flush: false });
   task.providerCharacterID = null;
-  saveQueue(queue);
+  saveQueue(queue, options && options.flush === false ? { flush: false } : undefined);
   return { success: true, task: cloneTask(task) };
 }
 
-function failTask(taskID, leaseToken, error) {
+async function deferTaskDurable(taskID, leaseToken, options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const outcome = deferTask(taskID, leaseToken, { ...opts, flush: false });
+  if (!outcome.success) return outcome;
+  await flushQueueTableDurable();
+  return outcome;
+}
+
+function failTask(taskID, leaseToken, error, options = {}) {
   const queue = readQueue();
   const key = String(taskID || "").trim().toUpperCase();
-  const current = queue.tasks[key];
+  const current = readQueueTask(queue, key);
   if (!current || current.status !== "leased" || current.leaseToken !== leaseToken) {
     return { success: false, stale: true };
   }
@@ -459,24 +1054,34 @@ function failTask(taskID, leaseToken, error) {
   task.updatedAt = new Date().toISOString();
   task.leaseToken = null;
   task.leaseExpiresAtMs = null;
-  releaseProvider(task);
+  releaseProvider(task, { flush: false });
   task.providerCharacterID = null;
   pruneHistory(queue);
-  saveQueue(queue);
+  saveQueue(queue, options && options.flush === false ? { flush: false } : undefined);
   return { success: true, task: cloneTask(task) };
+}
+
+async function failTaskDurable(taskID, leaseToken, error) {
+  const outcome = failTask(taskID, leaseToken, error, { flush: false });
+  if (!outcome.success) return outcome;
+  await flushQueueTableDurable();
+  return outcome;
 }
 
 function pauseBot(bot) {
   if (!bot || !Number(bot.characterID)) return { success: false, message: "PLAYERBOT_NOT_FOUND" };
-  const result = require("./playerBotRuntime").setBotAutonomyState(bot.characterID, {
+  const runtime = require("./playerBotRuntime");
+  const result = runtime.setBotAutonomyState(bot.characterID, {
     paused: true,
     status: "paused",
-  });
+  }, { flush: false });
   if (!result.success) return result;
   const queue = readQueue();
+  const index = getActiveTaskIndex(queue);
   let released = 0;
   let inFlightTaskID = null;
-  for (const [taskID, task] of Object.entries(queue.tasks)) {
+  for (const { key: taskID, task: indexedTask } of index.leased) {
+    const task = queue.tasks[taskID] || indexedTask;
     if (!task || task.status !== "leased" || Number(task.providerCharacterID) !== Number(bot.characterID)) continue;
     if (
       task.kind === "playerbot.planetary.autoexport" &&
@@ -494,10 +1099,16 @@ function pauseBot(bot) {
     changedTask.updatedAt = new Date().toISOString();
     released += 1;
   }
-  require("./playerBotRuntime").setBotAutonomyState(bot.characterID, {
-    currentTask: inFlightTaskID,
-  });
-  if (released) saveQueue(queue);
+  if (released) {
+    runtime.setBotAutonomyState(bot.characterID, {
+      currentTask: inFlightTaskID,
+    }, { flush: false });
+    saveQueue(queue);
+  } else {
+    runtime.setBotAutonomyState(bot.characterID, {
+      currentTask: inFlightTaskID,
+    });
+  }
   return { success: true, released };
 }
 
@@ -575,7 +1186,7 @@ function resumeBotsInCorporation(corporationID) {
 function retryTask(taskID) {
   const queue = readQueue();
   const key = String(taskID || "").trim().toUpperCase();
-  const current = queue.tasks[key];
+  const current = readQueueTask(queue, key);
   if (!current) return { success: false, message: "Task not found." };
   if (current.status !== "failed") {
     return { success: false, message: `Only failed tasks can be retried; this task is ${current.status}.` };
@@ -622,10 +1233,10 @@ function retryTask(taskID) {
   return { success: true, task: cloneTask(task) };
 }
 
-function cancelTask(taskID) {
+function cancelTask(taskID, options = {}) {
   const queue = readQueue();
   const key = String(taskID || "").trim().toUpperCase();
-  const current = queue.tasks[key];
+  const current = readQueueTask(queue, key);
   if (!current) return { success: false, message: "Task not found." };
   if (!["queued", "leased"].includes(current.status)) {
     return { success: false, message: `Task ${current.taskID} is already ${current.status}.` };
@@ -657,7 +1268,7 @@ function cancelTask(taskID) {
     };
   }
   const task = mutableTask(queue, key);
-  releaseProvider(task);
+  releaseProvider(task, { flush: false });
   task.status = "canceled";
   task.nextAttemptAtMs = null;
   task.lastError = "canceled by operator";
@@ -666,8 +1277,15 @@ function cancelTask(taskID) {
   task.leaseToken = null;
   task.leaseExpiresAtMs = null;
   pruneHistory(queue);
-  saveQueue(queue);
+  saveQueue(queue, options && options.flush === false ? { flush: false } : undefined);
   return { success: true, task: cloneTask(task) };
+}
+
+async function cancelTaskDurable(taskID) {
+  const outcome = cancelTask(taskID, { flush: false });
+  if (!outcome.success) return outcome;
+  await flushQueueTableDurable();
+  return outcome;
 }
 
 function requestExtractorMaintenance(bot, requesterCharacterID = null) {
@@ -691,7 +1309,7 @@ function requestExtractorMaintenance(bot, requesterCharacterID = null) {
   });
 }
 
-function requestExtractorMaintenanceBatch(bots = []) {
+function requestExtractorMaintenanceBatch(bots = [], options = {}) {
   const planetRuntime = require("../planet/planetRuntimeStore");
   const work = [];
   const eligibleBots = (Array.isArray(bots) ? bots : []).filter((bot) =>
@@ -717,13 +1335,27 @@ function requestExtractorMaintenanceBatch(bots = []) {
       payload: { characterID, planetIDs },
     });
   }
-  return { colonyCount, coloniesByCharacter, tasks: enqueueTasks(work) };
+  return { colonyCount, coloniesByCharacter, tasks: enqueueTasks(work, options) };
+}
+
+async function requestExtractorMaintenanceBatchDurable(bots = []) {
+  const batch = requestExtractorMaintenanceBatch(bots, { flush: false });
+  if (batch.tasks.some((entry) => entry && entry.created === true)) {
+    await flushQueueTableDurable();
+  }
+  return batch;
 }
 
 module.exports = {
+  listQueuedTasksOfKind,
+  listQueuedResourceOwners,
   hasBlockingLease(characterID) {
-    return Object.values(readQueue().tasks).some(task => task?.status === "leased" &&
-      Number(task.providerCharacterID) === Number(characterID) && task.kind !== "playerbot.space.route");
+    const queue = readQueue();
+    return getActiveTaskIndex(queue).leased.some(({ key, task: indexedTask }) => {
+      const task = queue.tasks[key] || indexedTask;
+      return task && task.status === "leased" &&
+        Number(task.providerCharacterID) === Number(characterID) && task.kind !== "playerbot.space.route";
+    });
   },
   MAX_ATTEMPTS,
   cancelTask,
@@ -736,6 +1368,30 @@ module.exports = {
   getTask,
   getDashboardTaskSummary,
   listTasks,
+  findActiveRouteTask,
+  hasPendingTaskForOwner,
+  flushQueueTableDurable,
+  saveQueueDurable,
+  claimNextTaskDurable,
+  completeTaskDurable,
+  deferTaskDurable,
+  failTaskDurable,
+  cancelTaskDurable,
+  enqueueTaskDurable,
+  enqueueTasksDurable,
+  reconcileLeasesDurable,
+  requestExtractorMaintenanceBatchDurable,
+  _testingTaskIndex: {
+    parseTaskTimeMs,
+    getStats: () => ({
+      hasIndex: Boolean(activeTaskIndex),
+      fullBuilds: activeTaskIndex ? activeTaskIndex.fullBuilds : 0,
+      incrementalUpdates: activeTaskIndex ? activeTaskIndex.incrementalUpdates : 0,
+      parsedTimeCacheSize: parsedIsoTimeCache.size,
+    }),
+    invalidate: () => { activeTaskIndex = null; },
+    clearParsedTimeCache: () => { parsedIsoTimeCache.clear(); },
+  },
   pauseBotsInCorporation,
   pauseBot,
   reconcileLeases,
@@ -746,3 +1402,4 @@ module.exports = {
   retryTask,
   updateTaskProgress,
 };
+

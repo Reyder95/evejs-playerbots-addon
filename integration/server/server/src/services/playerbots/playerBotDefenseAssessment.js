@@ -9,7 +9,7 @@ function enabled(systemID) {
   return (
     settings.enabled &&
     settings.aggressive &&
-    settings.systemIDs.includes(Number(systemID))
+    localDefenseCovers(settings, Number(systemID))
   );
 }
 function assess(bot, target, scene, operation, legal, options = {}) {
@@ -151,3 +151,9 @@ function assess(bot, target, scene, operation, legal, options = {}) {
   return decision;
 }
 module.exports = { enabled, assess };
+
+// Local defense applies in every system unless a list of systems is set.
+function localDefenseCovers(settings, systemID) {
+  const list = (settings && settings.systemIDs) || [];
+  return list.length === 0 || list.includes(Number(systemID));
+}

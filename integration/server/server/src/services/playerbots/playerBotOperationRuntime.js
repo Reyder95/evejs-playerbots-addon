@@ -1,5 +1,14 @@
 "use strict";
 
+let fitDoctrinesMod;
+function fitDoctrines() {
+  if (fitDoctrinesMod === undefined) {
+    try { fitDoctrinesMod = require("./playerBotFitDoctrines") || null; }
+    catch (_) { fitDoctrinesMod = null; }
+  }
+  return fitDoctrinesMod;
+}
+
 // Durable per-bot operations other than the industry production cycle:
 // hauling between stations and mining (with optional reprocessing). Each
 // operation is a small state machine advanced by the shared playerbot step
@@ -56,22 +65,39 @@ function queueInterruption(characterID, intent) {
   return true;
 }
 
+function applyPendingInterruption(characterID, intent) {
+  const bot = resolveBotByID(characterID);
+  if (!bot) return true; // Roster removal cannot leave an eternal mailbox.
+  if (intent.kind === "engage") {
+    return setDefensiveCombatTarget(characterID, intent.attackerID, intent.reason) ||
+      requestThreatRetreat(characterID, intent.attackerID, "defensive operation no longer available");
+  }
+  if (intent.kind === "mining") {
+    return setMiningIncomingThreat(characterID, intent.attackerID, intent.details) ||
+      requestThreatRetreat(characterID, intent.attackerID, "mining operation changed during interruption");
+  }
+  if (intent.kind === "stop") return stopOperation(bot.characterName);
+  return requestThreatRetreat(characterID, intent.attackerID, intent.reason);
+}
+
 function drainInterruptions(characterID) {
   if (getTasks().hasBlockingLease(characterID)) return false;
-  return interruptions.drain(characterID, intent => {
-    const bot = resolveBotByID(characterID);
-    if (!bot) return true; // Roster removal cannot leave an eternal mailbox.
-    if (intent.kind === "engage") {
-      return setDefensiveCombatTarget(characterID, intent.attackerID, intent.reason) ||
-        requestThreatRetreat(characterID, intent.attackerID, "defensive operation no longer available");
-    }
-    if (intent.kind === "mining") {
-      return setMiningIncomingThreat(characterID, intent.attackerID, intent.details) ||
-        requestThreatRetreat(characterID, intent.attackerID, "mining operation changed during interruption");
-    }
-    if (intent.kind === "stop") return stopOperation(bot.characterName);
-    return requestThreatRetreat(characterID, intent.attackerID, intent.reason);
-  });
+  beginFlushBatch();
+  try {
+    return interruptions.drain(characterID, (intent) => applyPendingInterruption(characterID, intent));
+  } finally {
+    endFlushBatchBackground();
+  }
+}
+
+async function drainInterruptionsDurable(characterID) {
+  if (getTasks().hasBlockingLease(characterID)) return false;
+  beginFlushBatch();
+  try {
+    return interruptions.drain(characterID, (intent) => applyPendingInterruption(characterID, intent));
+  } finally {
+    await endFlushBatchDurable();
+  }
 }
 let operationMapCache = null;
 let legacyOperationMapCache = null;
@@ -142,6 +168,158 @@ function readOperationRecord(characterID) {
   return legacy.success && legacy.data && typeof legacy.data === "object" ? legacy.data : null;
 }
 
+let flushBatchDepth = 0;
+let flushBatchDirty = false;
+let flushBatchHistoryDirty = false;
+
+function beginFlushBatch() {
+  flushBatchDepth += 1;
+}
+
+function endFlushBatch() {
+  if (flushBatchDepth > 0) flushBatchDepth -= 1;
+  if (flushBatchDepth === 0) {
+    if (flushBatchDirty) {
+      flushBatchDirty = false;
+      const flush = repo.flushTableSync(TABLE);
+      if (!flush || flush.success !== true) {
+        throw new Error(flush && flush.errorMsg || "PLAYERBOT_OPERATION_FLUSH_FAILED");
+      }
+    }
+    if (flushBatchHistoryDirty) {
+      flushBatchHistoryDirty = false;
+      const hFlush = repo.flushTableSync(OPERATION_HISTORY_TABLE);
+      if (!hFlush || hFlush.success !== true) {
+        throw new Error(hFlush && hFlush.errorMsg || "PLAYERBOT_OPERATION_HISTORY_FLUSH_FAILED");
+      }
+    }
+  }
+}
+
+function resolveOperationDurableFlush() {
+  if (typeof process !== "undefined" && process.env && process.env.EVEJS_MOD_EVEJS_PLAYERBOTS_DURABLE_ASYNC_FLUSH === "0") return null;
+  if (repo && typeof repo.flushTableDurable === "function") {
+    return (table) => repo.flushTableDurable(table);
+  }
+  if (repo && repo.domain === "service:playerbots") {
+    try {
+      const persistenceWorker = require("../../gameStore/persistenceWorker");
+      const gameStore = require("../../gameStore");
+      if (
+        persistenceWorker &&
+        typeof persistenceWorker.isEnabled === "function" &&
+        persistenceWorker.isEnabled() === true &&
+        gameStore &&
+        typeof gameStore.flushTableDurable === "function"
+      ) {
+        return (table) => gameStore.flushTableDurable(table);
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+  return null;
+}
+
+function warnOperationFlushFailure(tableName, errorMsg) {
+  try {
+    const failCode = tableName === OPERATION_HISTORY_TABLE
+      ? "PLAYERBOT_OPERATION_HISTORY_FLUSH_FAILED"
+      : "PLAYERBOT_OPERATION_FLUSH_FAILED";
+    require("../../utils/logger").warn(
+      `[PlayerBots] Async operation flush failed (${tableName}): ${errorMsg || failCode}`,
+    );
+  } catch (_) {
+    // Logging must never throw on async persistence callback.
+  }
+}
+
+function scheduleOperationTableFlush(tableName = TABLE) {
+  const failCode = tableName === OPERATION_HISTORY_TABLE
+    ? "PLAYERBOT_OPERATION_HISTORY_FLUSH_FAILED"
+    : "PLAYERBOT_OPERATION_FLUSH_FAILED";
+  const durableFlush = resolveOperationDurableFlush();
+  if (durableFlush) {
+    try {
+      Promise.resolve(durableFlush(tableName)).then(
+        (flushed) => {
+          if (!flushed || flushed.success !== true) {
+            warnOperationFlushFailure(tableName, flushed && flushed.errorMsg);
+          }
+        },
+        (error) => {
+          warnOperationFlushFailure(tableName, (error && error.message) || error);
+        },
+      );
+      return;
+    } catch (error) {
+      warnOperationFlushFailure(tableName, (error && error.message) || error);
+      return;
+    }
+  }
+  const flush = repo.flushTableSync(tableName);
+  if (!flush || flush.success !== true) {
+    throw new Error((flush && flush.errorMsg) || failCode);
+  }
+}
+
+async function flushOperationTableDurable(tableName = TABLE) {
+  const failCode = tableName === OPERATION_HISTORY_TABLE
+    ? "PLAYERBOT_OPERATION_HISTORY_FLUSH_FAILED"
+    : "PLAYERBOT_OPERATION_FLUSH_FAILED";
+  const durableFlush = resolveOperationDurableFlush();
+  if (durableFlush) {
+    const flush = await durableFlush(tableName);
+    if (!flush || flush.success !== true) {
+      throw new Error((flush && flush.errorMsg) || failCode);
+    }
+    return;
+  }
+  const flush = repo.flushTableSync(tableName);
+  if (!flush || flush.success !== true) {
+    throw new Error((flush && flush.errorMsg) || failCode);
+  }
+}
+
+async function endFlushBatchDurable() {
+  if (flushBatchDepth > 0) flushBatchDepth -= 1;
+  if (flushBatchDepth === 0) {
+    const shouldFlushTable = flushBatchDirty;
+    const shouldFlushHistory = flushBatchHistoryDirty;
+    flushBatchDirty = false;
+    flushBatchHistoryDirty = false;
+    if (shouldFlushTable) await flushOperationTableDurable(TABLE);
+    if (shouldFlushHistory) await flushOperationTableDurable(OPERATION_HISTORY_TABLE);
+  }
+}
+
+function endFlushBatchBackground() {
+  if (flushBatchDepth > 0) flushBatchDepth -= 1;
+  if (flushBatchDepth === 0) {
+    if (flushBatchDirty) {
+      flushBatchDirty = false;
+      scheduleOperationTableFlush(TABLE);
+    }
+    if (flushBatchHistoryDirty) {
+      flushBatchHistoryDirty = false;
+      scheduleOperationTableFlush(OPERATION_HISTORY_TABLE);
+    }
+  }
+}
+
+function listItemsAtLocation(itemStore, charID, locationID, flagID = null, typeID = null) {
+  const loc = Number(locationID) || 0;
+  if (!loc) return [];
+  if (typeof itemStore.listContainerItems === "function" && typeof itemStore.getItemMutationVersion === "function") {
+    return itemStore.listContainerItems(charID, loc, flagID ?? null, typeID ? [typeID] : null)
+      .filter((item) => item && Number(item.ownerID) === Number(charID));
+  }
+  const options = { locationID: loc };
+  if (flagID !== null && flagID !== undefined) options.flagID = flagID;
+  if (typeID) options.typeID = typeID;
+  return itemStore.listCharacterItems(charID, options);
+}
+
 function writeOperationRecord(operation, options = {}) {
   const key = String(operation.characterID);
   const record = JSON.parse(JSON.stringify(operation));
@@ -152,13 +330,34 @@ function writeOperationRecord(operation, options = {}) {
   if (!operationMapCache) operationMapCache = {};
   operationMapCache[key] = record;
   upsertDashboardOperationPageIndex(record);
-  if (options.flush !== false) {
+  const forceImmediate = Boolean(operation.pending) || operation.status === "review";
+  if (options.flush !== false && (flushBatchDepth === 0 || forceImmediate)) {
+    flushBatchDirty = false;
     const flush = repo.flushTableSync(TABLE);
     if (!flush || flush.success !== true) {
       throw new Error(flush && flush.errorMsg || "PLAYERBOT_OPERATION_FLUSH_FAILED");
     }
+  } else if (options.flush !== false && flushBatchDepth > 0) {
+    flushBatchDirty = true;
   }
   return record;
+}
+
+let operationHistoryRetention = undefined;
+function getOperationHistoryRetention() {
+  if (operationHistoryRetention === undefined) {
+    try {
+      operationHistoryRetention = require("./playerBotOperationHistory").createRetention({
+        repo,
+        readHistory: readOperationHistoryMap,
+        invalidate() { operationHistoryCache = null; dashboardOperationPageIndex = null; },
+        onError(error) { require("../../utils/logger").warn(`[PlayerBots] Operation history upkeep will retry: ${error.message}`); },
+      });
+    } catch (_) {
+      operationHistoryRetention = null;
+    }
+  }
+  return operationHistoryRetention;
 }
 
 function readOperationHistoryMap() {
@@ -169,7 +368,7 @@ function readOperationHistoryMap() {
   return operationHistoryCache;
 }
 
-function archiveOperation(operation) {
+function archiveOperation(operation, options = {}) {
   const operationID = String(operation && (operation.operationID || operation.cycleID) || "");
   if (!operation || !operationID || !operation.characterID) return false;
   const history = readOperationHistoryMap();
@@ -196,14 +395,21 @@ function archiveOperation(operation) {
   entry.history = Array.isArray(entry.history) ? entry.history.slice(-MAX_HISTORY) : [];
   const result = repo.write(OPERATION_HISTORY_TABLE, `/${operationID}`, entry);
   if (!result.success) throw new Error(result.errorMsg || "PLAYERBOT_OPERATION_HISTORY_WRITE_FAILED");
-  const flushed = repo.flushTableSync(OPERATION_HISTORY_TABLE);
-  if (!flushed || flushed.success !== true) throw new Error(flushed && flushed.errorMsg || "PLAYERBOT_OPERATION_HISTORY_FLUSH_FAILED");
+  if (!options || options.flush !== false) {
+    if (flushBatchDepth > 0) {
+      flushBatchHistoryDirty = true;
+    } else {
+      const flushed = repo.flushTableSync(OPERATION_HISTORY_TABLE);
+      if (!flushed || flushed.success !== true) throw new Error(flushed && flushed.errorMsg || "PLAYERBOT_OPERATION_HISTORY_FLUSH_FAILED");
+    }
+  }
   operationHistoryCache = null;
   upsertDashboardOperationPageIndex(entry);
+  getOperationHistoryRetention()?.request();
   return true;
 }
 
-function archiveSupersededOperation(operation, successorOperationID, kind = "") {
+function archiveSupersededOperation(operation, successorOperationID, kind = "", options = {}) {
   if (!operation || !operation.characterID) return false;
   const at = new Date().toISOString();
   const previousStatus = String(operation.status || "unknown");
@@ -225,10 +431,10 @@ function archiveSupersededOperation(operation, successorOperationID, kind = "") 
       ...(Array.isArray(operation.history) ? operation.history : []),
       { at, stage: String(operation.stage || ""), message },
     ].slice(-MAX_HISTORY),
-  });
+  }, options);
 }
 
-function saveOperation(operation) {
+function prepareSaveOperation(operation, options = {}) {
   const key = String(operation.characterID);
   const previous = readOperationRecord(key);
   if (operation.kind === "upgrade") {
@@ -265,29 +471,105 @@ function saveOperation(operation) {
   // row so a storage error cannot discard the only copy.
   const previousID = String(previous && (previous.operationID || previous.cycleID) || "");
   const nextID = String(operation.operationID || operation.cycleID || "");
+  let historyDirty = false;
   if (previous && previousID !== nextID) {
     const terminalStatuses = ["completed", "stopped", "failed", "cancelled", "canceled", "abandoned"];
     if (terminalStatuses.includes(String(previous.status || "").toLowerCase())) {
-      archiveOperation(previous);
+      if (archiveOperation(previous, options)) historyDirty = true;
     } else {
-      archiveSupersededOperation(previous, nextID, previous.kind);
+      if (archiveSupersededOperation(previous, nextID, previous.kind, options)) historyDirty = true;
     }
   }
-  writeOperationRecord(operation);
+  const savedRecord = writeOperationRecord(operation, options);
   if (terminal) {
     try {
-      archiveOperation(operation);
+      if (archiveOperation(operation, options)) historyDirty = true;
     } catch (error) {
       require("../../utils/logger").warn(`[PlayerBots] Could not archive operation ${operation.operationID}: ${error.message}`);
     }
   }
+  return { record: savedRecord, historyDirty };
+}
+
+function saveOperation(operation, options = {}) {
+  prepareSaveOperation(operation, options);
   return operation;
+}
+
+function saveOperationAsyncFlush(operation, options = {}) {
+  const { historyDirty } = prepareSaveOperation(operation, { ...options, flush: false });
+  if (!options || options.flush !== false) {
+    const forceImmediate = Boolean(operation.pending) || operation.status === "review";
+    if (flushBatchDepth === 0 || forceImmediate) {
+      flushBatchDirty = false;
+      scheduleOperationTableFlush(TABLE);
+    } else if (flushBatchDepth > 0) {
+      flushBatchDirty = true;
+    }
+    if (historyDirty) {
+      if (flushBatchDepth === 0 || forceImmediate) {
+        flushBatchHistoryDirty = false;
+        scheduleOperationTableFlush(OPERATION_HISTORY_TABLE);
+      } else {
+        flushBatchHistoryDirty = true;
+      }
+    }
+  }
+  return operation;
+}
+
+async function flushPreparedOperationDurable(flags = {}) {
+  const op = flags && flags.operation ? flags.operation : null;
+  const forceImmediate = Boolean(op && (op.pending || op.status === "review"));
+  if (flags && flags.tableDirty) {
+    if (flushBatchDepth === 0 || forceImmediate) {
+      flushBatchDirty = false;
+      await flushOperationTableDurable(TABLE);
+    } else {
+      flushBatchDirty = true;
+    }
+  }
+  if (flags && flags.historyDirty) {
+    if (flushBatchDepth === 0 || forceImmediate) {
+      flushBatchHistoryDirty = false;
+      await flushOperationTableDurable(OPERATION_HISTORY_TABLE);
+    } else {
+      flushBatchHistoryDirty = true;
+    }
+  }
+}
+
+async function saveOperationDurable(operation, options = {}) {
+  const { record: savedRecord, historyDirty } = prepareSaveOperation(operation, { ...options, flush: false });
+  if (options.flush !== false) {
+    const forceImmediate = Boolean(operation.pending) || operation.status === "review";
+    if (flushBatchDepth === 0 || forceImmediate) {
+      flushBatchDirty = false;
+      await flushOperationTableDurable(TABLE);
+    } else if (flushBatchDepth > 0) {
+      flushBatchDirty = true;
+    }
+    if (historyDirty) {
+      if (flushBatchDepth === 0 || forceImmediate) {
+        flushBatchHistoryDirty = false;
+        await flushOperationTableDurable(OPERATION_HISTORY_TABLE);
+      } else {
+        flushBatchHistoryDirty = true;
+      }
+    }
+  }
+  return savedRecord;
+}
+
+function peekOperation(characterID) {
+  return readOperationRecord(characterID);
 }
 
 function getOperation(characterID) {
   const operation = readOperationRecord(characterID);
   return operation ? JSON.parse(JSON.stringify(operation)) : null;
 }
+
 
 function listOperations() {
   return Object.values(readOperationMap())
@@ -547,7 +829,7 @@ function listOperationRecords() {
 }
 
 function hasActiveOperation(characterID) {
-  const operation = getOperation(characterID);
+  const operation = peekOperation(characterID);
   return Boolean(operation && ACTIVE_STATUSES.has(operation.status));
 }
 
@@ -559,14 +841,24 @@ function record(operation, message) {
   ].slice(-MAX_HISTORY);
 }
 
-function block(operation, status, reason) {
+function prepareBlockOperation(operation, status, reason) {
   operation.status = status;
   if (operation.kind === "upgrade" && status === "blocked" && !Number(operation.retryAfterAtMs)) {
     operation.retryAfterAtMs = Date.now() + UPGRADE_RETRY_COOLDOWN_MS;
   }
   operation.lastError = String(reason).slice(0, 300);
   record(operation, reason);
+}
+
+function block(operation, status, reason) {
+  prepareBlockOperation(operation, status, reason);
   saveOperation(operation);
+  return { done: status !== "holding", delayMs: WAIT_DELAY_MS };
+}
+
+async function blockDurable(operation, status, reason) {
+  prepareBlockOperation(operation, status, reason);
+  await saveOperationDurable(operation);
   return { done: status !== "holding", delayMs: WAIT_DELAY_MS };
 }
 
@@ -601,7 +893,7 @@ function deferUnavailableUpgradeWaiters() {
   return deferred;
 }
 
-function finish(operation, message) {
+function prepareFinishOperation(operation, message) {
   operation.status = "completed";
   operation.stage = "done";
   operation.loadSheddingPaused = false;
@@ -612,7 +904,17 @@ function finish(operation, message) {
   delete operation.completeBeforeStop;
   operation.completedAt = new Date().toISOString();
   record(operation, message);
+}
+
+function finish(operation, message) {
+  prepareFinishOperation(operation, message);
   saveOperation(operation);
+  return { done: true };
+}
+
+async function finishDurable(operation, message) {
+  prepareFinishOperation(operation, message);
+  await saveOperationDurable(operation);
   return { done: true };
 }
 
@@ -639,13 +941,15 @@ function addCounts(target, counts) {
   return target;
 }
 
-function ensureRouteTask(operation, bot, destinationSystemID) {
+function ensureRouteTask(operation, bot, destinationSystemID, routeOptions = {}) {
   const tasks = getTasks();
-  const existing = tasks.listTasks({ limit: 100 }).find((task) =>
-    task.kind === "playerbot.space.route" &&
-    ["queued", "leased"].includes(task.status) &&
-    Number(task.resourceOwnerCharacterID) === Number(bot.characterID),
-  );
+  const existing = typeof tasks.findActiveRouteTask === "function"
+    ? tasks.findActiveRouteTask(bot.characterID)
+    : tasks.listTasks({ limit: 100 }).find((task) =>
+      task.kind === "playerbot.space.route" &&
+      ["queued", "leased"].includes(task.status) &&
+      Number(task.resourceOwnerCharacterID) === Number(bot.characterID),
+    );
   if (existing) {
     if (Number(existing.payload && existing.payload.destinationSystemID) !== Number(destinationSystemID)) {
       return { error: `${bot.characterName} already has another route (${existing.taskID}); cancel it before continuing.` };
@@ -674,16 +978,18 @@ function ensureRouteTask(operation, bot, destinationSystemID) {
       routeRisk: preview.risk,
       operationID: operation.operationID,
     },
-  });
+  }, routeOptions && routeOptions.flush === false ? { flush: false } : undefined);
   operation.routeRisk = preview.risk;
-  return { task: queued.task, hops: preview.hops, risk: preview.risk };
+  return { task: queued.task, created: queued.created !== false, hops: preview.hops, risk: preview.risk };
 }
 
-function clearRouteTask(operation) {
+function clearRouteTask(operation, options = {}) {
   if (!operation || !operation.routeTaskID) return;
   const tasks = getTasks();
   const task = tasks.getTask(operation.routeTaskID);
-  if (task && ["queued", "leased"].includes(task.status)) tasks.cancelTask(task.taskID);
+  if (task && ["queued", "leased"].includes(task.status)) {
+    tasks.cancelTask(task.taskID, options && options.flush === false ? { flush: false } : undefined);
+  }
   operation.routeTaskID = null;
 }
 
@@ -694,12 +1000,16 @@ function travelToSystem(operation, bot, destinationSystemID, store = OPERATION_S
     return store.block(operation, "blocked", `Destination system ${destinationID || "unknown"} does not exist.`);
   }
   if (currentSystemID === destinationID) return null;
-  const route = ensureRouteTask(operation, bot, destinationID);
-  if (route.error) return store.block(operation, "blocked", route.error);
+  const useAsyncStore = Boolean(store && typeof store.saveAsync === "function" && typeof store.blockAsync === "function");
+  const route = ensureRouteTask(operation, bot, destinationID, useAsyncStore ? { flush: false } : undefined);
+  if (route.error) return useAsyncStore ? store.blockAsync(operation, "blocked", route.error) : store.block(operation, "blocked", route.error);
   if (operation.routeTaskID !== route.task.taskID) {
     operation.routeTaskID = route.task.taskID;
     record(operation, `Route ${route.task.taskID} to system ${destinationID} (${route.hops} jumps); risk ${route.risk.lowsecSystemIDs.length} low-sec and ${route.risk.nullsecSystemIDs.length} null-sec systems.`);
-    store.save(operation);
+    if (useAsyncStore) store.saveAsync(operation);
+    else store.save(operation);
+  } else if (useAsyncStore && route.created && typeof scheduleOperationTableFlush === "function") {
+    scheduleOperationTableFlush(TABLE);
   }
   require("./playerBotAutonomyRuntime").ensureNavigationTask(route.task.taskID).catch((error) =>
     require("../../utils/logger").warn(`[PlayerBots] Could not advance route ${route.task.taskID}: ${error.message}`));
@@ -711,8 +1021,73 @@ function travelToSystem(operation, bot, destinationSystemID, store = OPERATION_S
 // industry cycle's own store when a cycle travels (e.g. a Jita buying run).
 const OPERATION_STORE = Object.freeze({
   save: (entity) => saveOperation(entity),
+  saveAsync: (entity) => saveOperationAsyncFlush(entity),
+  saveDurable: (entity) => saveOperationDurable(entity),
   block: (entity, status, reason) => block(entity, status, reason),
+  blockAsync: (entity, status, reason) => {
+    prepareBlockOperation(entity, status, reason);
+    saveOperationAsyncFlush(entity);
+    return { done: status !== "holding", delayMs: WAIT_DELAY_MS };
+  },
+  blockDurable: (entity, status, reason) => blockDurable(entity, status, reason),
 });
+
+// Undock, warp and dock within one system, no player in range: the pilot
+// stays docked for the hop's time and is then moved, docked, to the station.
+// A player coming into range cancels it and the pilot flies.
+const LOCAL_HOP_MS = 60_000;
+function simulateLocalHop(operation, bot, stationID, systemID, store) {
+  let simulate = false;
+  try { simulate = require("./playerBotFidelityRuntime").shouldSimulate(systemID, { characterID: bot.characterID }); } catch (_) { simulate = false; }
+  if (!simulate) {
+    if (operation.simHop) { delete operation.simHop; store.save(operation); }
+    return null;
+  }
+  const now = Date.now();
+  const hop = operation.simHop;
+  if (!hop || Number(hop.stationID) !== Number(stationID)) {
+    operation.simHop = { stationID: Number(stationID), arriveAt: now + LOCAL_HOP_MS };
+    record(operation, `Out of sight: travelling to ${stationID} on paper.`);
+    store.save(operation);
+    return { delayMs: LOCAL_HOP_MS };
+  }
+  if (now < Number(hop.arriveAt)) return { delayMs: Number(hop.arriveAt) - now };
+  delete operation.simHop;
+  let moved = null;
+  try {
+    moved = require("../../space/transitions").jumpSessionToStation(getSpace().getActorSession(bot), Number(stationID));
+  } catch (error) { moved = { success: false, errorMsg: error.message }; }
+  store.save(operation);
+  if (moved && moved.success === false) return null; // fly it instead
+  record(operation, `Arrived, docked, at ${stationID}.`);
+  return { delayMs: 1_000 };
+}
+
+// The same hop for a ship already in space where no player can see it: it
+// leaves space at once, docked at the station, instead of warping and docking
+// for nobody. Not while warp disrupted or with drones out (they come home
+// first, flown), and never when a player could see it.
+function simulateLocalHopFromSpace(operation, bot, stationID, systemID, state, store) {
+  if (process.env.EVEJS_PLAYER_BOTS_QUIET_FROM_SPACE === "0") return null;
+  if (Number(state && state.warpScrambleStatus) > 0) return null;
+  let simulate = false;
+  try { simulate = require("./playerBotFidelityRuntime").shouldSimulate(systemID, { characterID: bot.characterID }); } catch (_) { simulate = false; }
+  if (!simulate) return null;
+  try {
+    const attached = getSpace().getActorSpace(bot);
+    if (attached && attached.scene && attached.entity &&
+        require("./playerBotCombatRuntime").getControlledDrones(attached.scene, attached.entity.itemID).length > 0) return null;
+  } catch (_) { return null; }
+  let moved = null;
+  try {
+    moved = require("../../space/transitions").jumpSessionToStation(getSpace().getActorSession(bot), Number(stationID));
+  } catch (error) { moved = { success: false, errorMsg: error.message }; }
+  if (!moved || moved.success === false) return null; // fly it instead
+  if (operation.simHop) delete operation.simHop;
+  record(operation, `Out of sight: left space and docked at ${stationID}.`);
+  store.save(operation);
+  return { delayMs: Math.round(LOCAL_HOP_MS / 2) };
+}
 
 async function travelToStation(operation, bot, stationID, store = OPERATION_STORE) {
   const character = getCharacterRecord(bot.characterID) || {};
@@ -721,8 +1096,14 @@ async function travelToStation(operation, bot, stationID, store = OPERATION_STOR
   const destinationSystemID = stationSystemID(stationID);
   const currentSystemID = normalizePositiveInteger(character.solarSystemID);
   if (currentSystemID !== destinationSystemID) {
-    const route = ensureRouteTask(operation, bot, destinationSystemID);
-    if (route.error) return store.block(operation, "blocked", route.error);
+    const hasDurableStore = typeof store.saveDurable === "function";
+    const route = ensureRouteTask(operation, bot, destinationSystemID, hasDurableStore ? { flush: false } : undefined);
+    if (route.error) {
+      return typeof store.blockDurable === "function"
+        ? await store.blockDurable(operation, "blocked", route.error)
+        : store.block(operation, "blocked", route.error);
+    }
+    let pendingRouteSave = null;
     if (operation.routeTaskID !== route.task.taskID) {
       operation.routeTaskID = route.task.taskID;
       const risk = route.risk;
@@ -730,49 +1111,86 @@ async function travelToStation(operation, bot, stationID, store = OPERATION_STOR
         ? `; risk ${risk.lowsecSystemIDs.length} low-sec, ${risk.nullsecSystemIDs.length} null-sec systems`
         : "; risk report unavailable";
       record(operation, `Route ${route.task.taskID} to system ${destinationSystemID}${route.hops !== undefined ? ` (${route.hops} jumps)` : ""}${riskSummary}.`);
-      store.save(operation);
+      if (hasDurableStore) pendingRouteSave = store.saveDurable(operation);
+      else store.save(operation);
+    } else if (hasDurableStore && route.created) {
+      pendingRouteSave = flushOperationTableDurable(TABLE);
     }
-    await require("./playerBotAutonomyRuntime").ensureNavigationTask(route.task.taskID);
+    const pendingNav = require("./playerBotAutonomyRuntime").ensureNavigationTask(route.task.taskID);
+    if (pendingRouteSave) await Promise.all([pendingRouteSave, pendingNav]);
+    else await pendingNav;
     return { delayMs: TRAVEL_DELAY_MS };
   }
   const space = getSpace();
   if (dockedStationID) {
+    // Out of sight the hop to a station in the same system is done on paper.
+    const simulated = simulateLocalHop(operation, bot, stationID, currentSystemID, store);
+    if (simulated) return simulated;
     // A bot fleet commander (a hauler and its escort, say) waits for its pilots.
     if (fleetCommanderShouldWait(bot.characterID, "undock")) return { delayMs: TRAVEL_DELAY_MS };
     const result = space.undock(bot, { allowOverCapacityDeparture: true });
     if (!result.success) return result.capacityQueued
       ? { delayMs: TRAVEL_DELAY_MS, capacityQueued: true, capacityReason: result.message }
-      : store.block(operation, "blocked", result.message);
+      : (typeof store.blockDurable === "function"
+          ? await store.blockDurable(operation, "blocked", result.message)
+          : store.block(operation, "blocked", result.message));
     record(operation, `Undocking from ${dockedStationID} toward ${stationID}.`);
-    store.save(operation);
+    if (typeof store.saveDurable === "function") await store.saveDurable(operation);
+    else store.save(operation);
     return { delayMs: TRAVEL_DELAY_MS };
   }
   const state = space.getSpaceState(bot);
   if (!state.inSpace || state.busy) return { delayMs: TRAVEL_DELAY_MS };
+  if (!operation.incomingThreat && !operation.threatRetreat) {
+    const left = simulateLocalHopFromSpace(operation, bot, stationID, currentSystemID, state, store);
+    if (left) return left;
+  }
   if ((operation.incomingThreat || operation.threatRetreat) && Number(state.warpScrambleStatus) > 0) {
     if (!operation.escapeBlockedByTackle) {
       operation.escapeBlockedByTackle = true;
       record(operation, "Evacuation is blocked by active warp disruption; awaiting clearance while the rescue request remains active.");
-      store.save(operation);
+      if (typeof store.saveDurable === "function") await store.saveDurable(operation);
+      else store.save(operation);
     }
     return { delayMs: 1000, escapeBlocked: true };
   }
+  let pendingTackleClearSave = null;
   if (operation.escapeBlockedByTackle) {
     delete operation.escapeBlockedByTackle;
     record(operation, "Warp disruption cleared; retrying the existing evacuation route.");
-    store.save(operation);
+    if (typeof store.saveDurable === "function") pendingTackleClearSave = store.saveDurable(operation);
+    else store.save(operation);
   }
   const distance = state.distanceTo(stationID);
-  if (distance === null) return store.block(operation, "blocked", `Station ${stationID} is not in the local scene.`);
+  if (distance === null) {
+    if (pendingTackleClearSave) await pendingTackleClearSave;
+    return typeof store.blockDurable === "function"
+      ? await store.blockDurable(operation, "blocked", `Station ${stationID} is not in the local scene.`)
+      : store.block(operation, "blocked", `Station ${stationID} is not in the local scene.`);
+  }
   if (distance > DOCK_WARP_RANGE_METERS) {
     const result = space.warp(bot, stationID);
-    if (!result.success && (operation.incomingThreat || operation.threatRetreat) && /WARP_SCRAMBLED/i.test(String(result.message)))
+    if (!result.success && (operation.incomingThreat || operation.threatRetreat) && /WARP_SCRAMBLED/i.test(String(result.message))) {
+      if (pendingTackleClearSave) await pendingTackleClearSave;
       return { delayMs: 1000, escapeBlocked: true };
-    if (!result.success) return store.block(operation, "blocked", result.message);
+    }
+    if (!result.success) {
+      if (pendingTackleClearSave) await pendingTackleClearSave;
+      return typeof store.blockDurable === "function"
+        ? await store.blockDurable(operation, "blocked", result.message)
+        : store.block(operation, "blocked", result.message);
+    }
+    if (pendingTackleClearSave) await pendingTackleClearSave;
     return { delayMs: TRAVEL_DELAY_MS };
   }
   const result = space.dock(bot, stationID);
-  if (!result.success) return store.block(operation, "blocked", result.message);
+  if (!result.success) {
+    if (pendingTackleClearSave) await pendingTackleClearSave;
+    return typeof store.blockDurable === "function"
+      ? await store.blockDurable(operation, "blocked", result.message)
+      : store.block(operation, "blocked", result.message);
+  }
+  if (pendingTackleClearSave) await pendingTackleClearSave;
   return { delayMs: STEP_DELAY_MS * 2 };
 }
 
@@ -833,7 +1251,7 @@ async function advanceHaul(operation, bot) {
     const step = await travelToStation(operation, bot, operation.fromStationID);
     if (step) return step;
     operation.stage = "load";
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
   }
   if (operation.stage === "load") {
     const remaining = operation.quantity ? operation.quantity - operation.moved : Infinity;
@@ -845,20 +1263,20 @@ async function advanceHaul(operation, bot) {
       if (!result.success) break;
     }
     if (!loaded && !inventory.listCargo(bot).length) {
-      if (operation.moved > 0) return finish(operation, `Hauling complete: moved ${operation.moved} units to ${operation.toStationID}.`);
-      return block(operation, "blocked", `There is nothing to load at ${operation.fromStationID}, or it does not fit in the hold.`);
+      if (operation.moved > 0) return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, `Hauling complete: moved ${operation.moved} units to ${operation.toStationID}.`);
+      return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", `There is nothing to load at ${operation.fromStationID}, or it does not fit in the hold.`);
     }
     operation.trips += 1;
     operation.stage = "to-destination";
     record(operation, `Trip ${operation.trips}: loaded ${loaded} units at ${operation.fromStationID}.`);
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
   if (operation.stage === "to-destination") {
     const step = await travelToStation(operation, bot, operation.toStationID);
     if (step) return step;
     operation.stage = "unload";
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
   }
   if (operation.stage === "unload") {
     const result = inventory.unloadCargo(bot);
@@ -870,13 +1288,13 @@ async function advanceHaul(operation, bot) {
     // The source hangar can be read from anywhere; skip the empty trip back.
     if ((remaining !== null && remaining <= 0) || operation.trips >= MAX_TRIPS ||
         !findHaulStacks(operation, bot).length) {
-      return finish(operation, `Hauling complete: moved ${operation.moved} units in ${operation.trips} trip(s).`);
+      return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, `Hauling complete: moved ${operation.moved} units in ${operation.trips} trip(s).`);
     }
     operation.stage = "to-source";
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
-  return block(operation, "blocked", `Unknown hauling stage ${operation.stage}.`);
+  return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", `Unknown hauling stage ${operation.stage}.`);
 }
 
 // ---------------------------------------------------------------- mining
@@ -886,9 +1304,16 @@ function getMiningModules(bot) {
   const shipID = Number(session.shipID) || 0;
   const itemStore = require("../inventory/itemStore");
   const miningDogma = require("../mining/miningDogma");
-  return itemStore.listCharacterItems(bot.characterID, { locationID: shipID })
+  return listItemsAtLocation(itemStore, bot.characterID, shipID)
     .filter((item) => Number(item.flagID) >= 27 && Number(item.flagID) <= 34 &&
       miningDogma.isMiningEffectRecord(null, item));
+}
+
+// Fleet command hulls (Orca, Rorqual) carry a fleet hangar and lead fleets.
+function isMiningCommandShip(bot) {
+  const typeID = Number((getCharacterRecord(bot.characterID) || {}).shipTypeID) || 0;
+  if (!typeID) return false;
+  return (Number(require("../fitting/liveFittingState").getTypeAttributeValue(typeID, "fleetHangarCapacity")) || 0) > 0;
 }
 
 function oreInCargo(bot) {
@@ -900,6 +1325,149 @@ function oreInCargo(bot) {
     counts[String(item.typeID)] = (counts[String(item.typeID)] || 0) + getInventory().unitsOf(item);
   }
   return counts;
+}
+
+// Offline simulation (playerBotFidelityRuntime): where no real player can see
+// the belt, the trip is resolved docked and rejoins the pipeline at "unload".
+function oreVolume(typeID) {
+  const type = require("../inventory/itemTypeRegistry").resolveItemByTypeID(Number(typeID));
+  return Number(type && type.volume) || 0;
+}
+
+function observeLiveMiningTrip(bot, delivered, elapsedMs, systemID = 0) {
+  try { if (systemID) require("./playerBotSimJobRuntime").observeLive("mining", systemID, { seconds: elapsedMs / 1000 }); } catch (_) { /* learning only */ }
+  try {
+    const m3 = Object.entries(delivered).reduce((sum, [typeID, units]) => sum + oreVolume(typeID) * Number(units), 0);
+    const fidelity = require("./playerBotFidelityRuntime");
+    fidelity.observeLiveMiningTrip({ m3, seconds: elapsedMs / 1000, estimatedRate: fidelity.estimateMiningRate(getMiningModules(bot)) });
+  } catch (_) { /* calibration is best effort */ }
+}
+
+function startSimulatedMiningTrip(operation, bot, belt) {
+  const fidelity = require("./playerBotFidelityRuntime");
+  const systemID = stationSystemID(operation.homeStationID);
+  if (!fidelity.shouldSimulate(systemID, { characterID: bot.characterID })) return null;
+  const character = getCharacterRecord(bot.characterID) || {};
+  if (Number(character.stationID || character.structureID) !== Number(operation.homeStationID)) return null;
+  const plan = fidelity.planMiningTrip({
+    ores: fidelity.oreCandidates(systemID),
+    capacityM3: getInventory().getCargoCapacity(bot).free,
+    rawRateM3s: fidelity.estimateMiningRate(getMiningModules(bot)),
+    maxTripMs: operation.maxTripMs,
+  });
+  if (!plan) return null;
+  const now = Date.now();
+  operation.beltID = Number(belt.itemID);
+  let lost = false;
+  try { lost = require("./playerBotSimJobRuntime").plan("mining", stationSystemID(operation.homeStationID)).lost; } catch (_) { lost = false; }
+  operation.simTrip = { startedAt: now, endsAt: now + plan.durationMs, ore: plan.ore, shipID: Number(character.shipID) || 0, lost };
+  operation.stage = "sim-mining";
+  record(operation, `Trip ${operation.trips + 1} to asteroid belt ${operation.beltID} is simulated (no player nearby): about ${Math.round(plan.m3)} m³ over ${Math.round(plan.durationMs / 60_000)} min.`);
+  saveOperation(operation);
+  return { delayMs: Math.min(plan.durationMs, 60_000) };
+}
+
+// A pilot simulated at a work site (a belt, an anomaly) when a player
+// arrives is put in space there, spread 8-30 km around it, instead of
+// undocking a minute behind the player. Docked pilots only; false when the
+// move is refused (the caller then flies it the normal way).
+// EVEJS_PLAYER_BOTS_APPEAR_AT_SITE=0 turns it off.
+function appearAtWorkSite(bot, systemID, siteID) {
+  if (String(process.env.EVEJS_PLAYER_BOTS_APPEAR_AT_SITE || "1").trim() === "0") return false;
+  const id = normalizePositiveInteger(siteID);
+  if (!id || !systemID) return false;
+  const character = getCharacterRecord(bot.characterID) || {};
+  if (!normalizePositiveInteger(character.stationID || character.structureID)) return false;
+  let site = null;
+  try {
+    site = worldData.getAsteroidBeltByID(id) ||
+      (typeof worldData.getStargateByID === "function" ? worldData.getStargateByID(id) : null) ||
+      (worldData.getCelestialsForSystem(systemID) || []).find((row) => Number(row.itemID) === id);
+  } catch (_) { site = null; }
+  const at = site && (site.position || (Number.isFinite(Number(site.x)) ? { x: Number(site.x), y: Number(site.y), z: Number(site.z) } : null));
+  if (!at) return false;
+  const angle = Math.random() * Math.PI * 2;
+  const offset = 8_000 + Math.random() * 22_000;
+  const direction = { x: Math.cos(angle), y: (Math.random() - 0.5) * 0.2, z: Math.sin(angle) };
+  const spawnState = {
+    anchorType: "asteroidBelt",
+    anchorID: id,
+    anchorName: String(site.itemName || site.name || `Belt ${id}`),
+    position: { x: Number(at.x) + direction.x * offset, y: Number(at.y) + direction.y * offset, z: Number(at.z) + direction.z * offset },
+    direction,
+  };
+  try {
+    const moved = require("../../space/transitions").jumpSessionToSolarSystem(getSpace().getActorSession(bot), Number(systemID), { spawnStateOverride: spawnState, countsTowardJumpGoal: false });
+    return Boolean(moved && moved.success !== false);
+  } catch (_) {
+    return false;
+  }
+}
+
+function finishSimulatedMiningTrip(operation, bot) {
+  const fidelity = require("./playerBotFidelityRuntime");
+  const sim = operation.simTrip;
+  const now = Date.now();
+  const systemID = stationSystemID(operation.homeStationID);
+  const promoted = !fidelity.shouldSimulate(systemID, { characterID: bot.characterID });
+  if (sim && now < Number(sim.endsAt) && !promoted) {
+    return { delayMs: Math.min(Number(sim.endsAt) - now, 60_000) };
+  }
+  delete operation.simTrip;
+  const jobs = require("./playerBotSimJobRuntime");
+  if (sim && sim.lost && !promoted) {
+    jobs.noteSimulated("mining", systemID, { lost: true, durationMs: Number(sim.endsAt) - Number(sim.startedAt) });
+    // Paper losses settle in the background; the pilot starts a new trip.
+    jobs.paperLoss(bot, { systemID, reason: "mining" }).catch(() => {});
+    operation.stage = "undock";
+    record(operation, "Lost the ship while mining (simulated); the replacement is in the hangar. Starting a new trip.");
+    saveOperation(operation);
+    return { delayMs: STEP_DELAY_MS };
+  }
+  if (sim) jobs.noteSimulated("mining", systemID, { durationMs: Number(sim.endsAt) - Number(sim.startedAt) });
+  const span = Math.max(1, Number(sim && sim.endsAt) - Number(sim && sim.startedAt));
+  const ore = sim ? fidelity.portion(sim.ore, (now - Number(sim.startedAt)) / span) : {};
+  const character = getCharacterRecord(bot.characterID) || {};
+  const shipID = Number(character.shipID) || 0;
+  if (!Object.keys(ore).length || !shipID || shipID !== Number(sim.shipID)) {
+    operation.stage = "undock";
+    record(operation, promoted ? "A player came nearby; the next mining trip is flown live." : "Simulated trip ended without ore; starting a new trip.");
+    saveOperation(operation);
+    return { delayMs: STEP_DELAY_MS };
+  }
+  const itemStore = require("../inventory/itemStore");
+  const hasOreHold = (Number(require("../fitting/liveFittingState")
+    .getTypeAttributeValue(Number(character.shipTypeID), "generalMiningHoldCapacity", "specialOreHoldCapacity")) || 0) > 0;
+  const flagID = hasOreHold ? 134 : getInventory().FLAG_CARGO;
+  const grants = Object.entries(ore).map(([typeID, quantity]) => ({ itemType: Number(typeID), quantity }));
+  const granted = itemStore.grantItemsToCharacterLocation(bot.characterID, shipID, flagID, grants);
+  if (!granted || granted.success === false) {
+    operation.stage = "undock";
+    record(operation, `Simulated trip could not deliver ore (${granted && granted.errorMsg || "unknown"}); starting a new trip.`);
+    saveOperation(operation);
+    return { delayMs: STEP_DELAY_MS };
+  }
+  operation.simulatedTrip = true;
+  // A player came near mid-trip: the pilot carries on in space from where the
+  // simulation was, hold part-full, instead of starting over docked.
+  if (promoted && now < Number(sim.endsAt)) {
+    operation.tripStartedAt = Number(sim.startedAt) || now;
+    // Where the simulation says it is: on the belt, already mining.
+    if (appearAtWorkSite(bot, systemID, operation.beltID)) {
+      operation.stage = "mining";
+      record(operation, `A player came nearby mid-trip; on belt ${operation.beltID} with ore ${JSON.stringify(ore)} already in the hold, mining on.`);
+      saveOperation(operation);
+      return { delayMs: STEP_DELAY_MS };
+    }
+    operation.stage = "undock";
+    record(operation, `A player came nearby mid-trip; undocking with ore ${JSON.stringify(ore)} already in the hold to finish the trip live.`);
+    saveOperation(operation);
+    return { delayMs: STEP_DELAY_MS };
+  }
+  operation.stage = "unload";
+  record(operation, `Simulated trip returned ore ${JSON.stringify(ore)}${promoted ? " (cut short: a player came nearby)" : ""}.`);
+  saveOperation(operation);
+  return { delayMs: STEP_DELAY_MS };
 }
 
 function pickBelt(operation, now = Date.now()) {
@@ -924,14 +1492,14 @@ async function advanceMining(operation, bot) {
     operation.dangerousBelts = {};
     operation.miningThreatPolicyVersion = 2;
     record(operation, "Updated mining safety state; clearing legacy belt alarms that were not tied to a destroyed escort.");
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
   }
   if (operation.trips > 0 && !Object.values(operation.oreMined || {}).some(units => units > 0)) {
     operation.trips = 0;
     if (["next", "refine", "sell", "load-output", "corp-share"].includes(operation.stage)) {
       operation.stage = "to-home";
     }
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
   }
   if (operation.optimizeMarketDestination === undefined) operation.optimizeMarketDestination = true;
   if (operation.marketStationID === undefined ||
@@ -950,9 +1518,37 @@ async function advanceMining(operation, bot) {
         operation.stage = "return";
         operation.dangerousBelts = { ...(operation.dangerousBelts || {}), [String(operation.beltID)]: now };
         record(operation, `Hostile ${threat.attackerName || `pilot ${threat.attackerCharacterID || threatID}`} attacked the miner without a qualified escort able to respond; lasers stopped and the ship is withdrawing.`);
-        saveOperation(operation);
+        await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
         return { delayMs: STEP_DELAY_MS };
       }
+    } else if (threat.action === "defend") {
+      const defense = require("./playerBotMinerDefenseRuntime");
+      let attached = null;
+      let attacker = null;
+      try {
+        attached = space.getActorSpace(bot);
+        attacker = attached && attached.scene && attached.scene.getEntityByID(threatID);
+      } catch (_) { attached = null; }
+      if (!attached || !attacker || attacker.destructionState === "destroying" || attacker.destroying === true) {
+        delete operation.incomingThreat;
+        defense.recallCombatDrones(bot);
+        record(operation, "The attacker is gone; combat drones recalled and the miner goes back to its ore.");
+        await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
+        return { delayMs: 3_000 };
+      }
+      if (defense.tankLeft(attached.entity) < defense.FLEE_TANK) {
+        operation.incomingThreat.action = "retreat";
+        operation.threatReturnStationID = findThreatEvacuationStation(bot);
+        operation.dangerousBelts = { ...(operation.dangerousBelts || {}), [String(operation.beltID)]: now };
+        operation.stage = "return";
+        record(operation, "Tank below 40%; the miner pulls its drones and warps out.");
+        defense.recallCombatDrones(bot);
+        await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
+        return { delayMs: STEP_DELAY_MS };
+      }
+      space.stopMining(bot);
+      defense.engage(bot, threatID);
+      return { delayMs: 2_000 };
     } else {
       let scene = null;
       let attacker = null;
@@ -966,7 +1562,7 @@ async function advanceMining(operation, bot) {
       if (!attacker || attacker.destructionState === "destroying" || attacker.destroying === true) {
         delete operation.incomingThreat;
         record(operation, "The hostile ship left the mining grid; the miner resumes its ore cycle.");
-        saveOperation(operation);
+        await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       } else {
         space.stopMining(bot);
         const escort = require("./playerBotMiningEscortRuntime").getEscortState(operation);
@@ -978,7 +1574,7 @@ async function advanceMining(operation, bot) {
           operation.dangerousBelts = { ...(operation.dangerousBelts || {}), [String(operation.beltID)]: now };
           operation.stage = "return";
           record(operation, `Mining escort ${escort.characterName || escort.characterID || "assigned"} cannot cover the hostile ship; lasers stopped and the miner is withdrawing.`);
-          saveOperation(operation);
+          await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
           return { delayMs: STEP_DELAY_MS };
         }
         if (now - Number(threat.receivedAtMs || now) > 20_000 &&
@@ -988,7 +1584,7 @@ async function advanceMining(operation, bot) {
           operation.threatReturnStationID = findThreatEvacuationStation(bot);
           operation.stage = "return";
           record(operation, "The security escort could not establish a legal response to the attacker; the miner is withdrawing.");
-          saveOperation(operation);
+          await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
           return { delayMs: STEP_DELAY_MS };
         }
         // Keep the miner safe and quiet while its security escort resolves the
@@ -1003,17 +1599,18 @@ async function advanceMining(operation, bot) {
     if (step) return step;
     operation.stage = operation.relocatingMiningBase || operation.trips === 0 ? "undock" : "unload";
     delete operation.relocatingMiningBase;
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
   if (operation.stage === "undock") {
     // A bot leading its own fleet waits for its pilots, as a person would.
     if (fleetCommanderShouldWait(bot.characterID, "undock")) return { delayMs: STEP_DELAY_MS };
-    if (Number((getCharacterRecord(bot.characterID) || {}).shipTypeID) === 670 || !getMiningModules(bot).length) {
-      return block(operation, "blocked", "No mining ship is available (capsule or no fitted miner); the director must assign another ship.");
+    if (Number((getCharacterRecord(bot.characterID) || {}).shipTypeID) === 670 ||
+        (!getMiningModules(bot).length && !isMiningCommandShip(bot))) {
+      return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", "No mining ship is available (capsule or no fitted miner); the director must assign another ship.");
     }
     const belts = worldData.getAsteroidBeltsForSystem(stationSystemID(operation.homeStationID)) || [];
-    if (!belts.length) return block(operation, "blocked", `The system for ${operation.homeStationID} has no asteroid belts.`);
+    if (!belts.length) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", `The system for ${operation.homeStationID} has no asteroid belts.`);
     const belt = pickBelt(operation);
     if (!belt) {
       const now = Date.now();
@@ -1031,7 +1628,7 @@ async function advanceMining(operation, bot) {
           operation.relocatingMiningBase = true;
           operation.stage = "to-home";
           record(operation, `All local belts are unsafe; moving the mining base from system ${currentSystemID} to station ${alternative.stationID} in system ${alternative.systemID} over ${alternative.hops} high-security jump(s).`);
-          saveOperation(operation);
+          await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
           return { delayMs: STEP_DELAY_MS };
         }
       }
@@ -1040,20 +1637,23 @@ async function advanceMining(operation, bot) {
       ));
       const delayMs = Math.max(STEP_DELAY_MS, Math.min(WAIT_DELAY_MS, nextSafeAt - now));
       record(operation, `All ${belts.length} asteroid belts were recently marked dangerous; waiting before selecting another belt.`);
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs };
     }
+    const simulated = startSimulatedMiningTrip(operation, bot, belt);
+    if (simulated) return simulated;
     const result = space.undock(bot, { allowOverCapacityDeparture: true });
     if (!result.success) return result.capacityQueued
       ? { delayMs: TRAVEL_DELAY_MS, capacityQueued: true, capacityReason: result.message }
-      : block(operation, "blocked", result.message);
+      : await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", result.message);
     operation.beltID = Number(belt.itemID);
     operation.tripStartedAt = Date.now();
     operation.stage = "to-belt";
     record(operation, `Undocked; trip ${operation.trips + 1} to asteroid belt ${operation.beltID}.`);
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: TRAVEL_DELAY_MS };
   }
+  if (operation.stage === "sim-mining") return finishSimulatedMiningTrip(operation, bot);
   if (operation.stage === "mining" && Number(operation.beltID) > 0) {
     const state = space.getSpaceState(bot);
     if (state.inSpace && state.isCapsule) {
@@ -1061,7 +1661,7 @@ async function advanceMining(operation, bot) {
       operation.shipLost = true;
       operation.stage = "return";
       record(operation, `Mining ship was destroyed in asteroid belt ${operation.beltID}; returning in a capsule to recover.`);
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs: STEP_DELAY_MS };
     }
     const escortRuntime = require("./playerBotMiningEscortRuntime");
@@ -1073,7 +1673,7 @@ async function advanceMining(operation, bot) {
       operation.miningEscortLost = true;
       operation.stage = "return";
       record(operation, `Security escort ${escortState.characterName || operation.escortCharacterName || escortState.characterID} was destroyed; the miner is returning to station.`);
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs: STEP_DELAY_MS };
     }
     const visiblePirateNpcCount = state.inSpace && typeof space.getNearbyPirateNpcCount === "function"
@@ -1100,7 +1700,7 @@ async function advanceMining(operation, bot) {
       operation.lastPirateScanPersistedAtMs = pirateScanAtMs;
       pirateScanChanged = true;
     }
-    if (pirateScanChanged) saveOperation(operation);
+    if (pirateScanChanged) await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     if (visiblePirateNpcCount > 0) {
       const escort = escortRuntime.ensureMiningEscort(bot, operation);
       if (escort.assigned && (escort.started || escort.characterID !== Number(operation.escortCharacterID))) {
@@ -1108,12 +1708,12 @@ async function advanceMining(operation, bot) {
         operation.escortCharacterName = escort.characterName;
         operation.escortFitTier = Number(escort.fitTier) || 0;
         record(operation, `Security escort ${escort.characterName} (fit tier ${escort.fitTier}, required ${escort.requiredTier}) is covering belt ${operation.beltID}.`);
-        saveOperation(operation);
+        await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       } else if (escort.shouldLog) {
         record(operation, `Visible pirate NPCs=${visiblePirateNpcCount} on belt ${operation.beltID}; no validated security escort meets risk tier ${escort.requiredTier}: ${escort.reason} Mining continues while the escort is unavailable.`);
-        saveOperation(operation);
+        await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       } else if (escort.changed) {
-        saveOperation(operation);
+        await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       }
       const coverage = escortRuntime.getEscortState(operation);
       if (!coverage.ready) {
@@ -1127,7 +1727,7 @@ async function advanceMining(operation, bot) {
           operation.dangerousBelts = { ...(operation.dangerousBelts || {}), [String(operation.beltID)]: Date.now() };
           operation.stage = "return";
           record(operation, "The miner is taking damage or warp-disrupted before escort cover is established; withdrawing to protect the remaining hull.");
-          saveOperation(operation);
+          await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
           return { delayMs: STEP_DELAY_MS };
         }
         // A belt with visible rats and no fit-qualified escort is not a safe
@@ -1147,7 +1747,7 @@ async function advanceMining(operation, bot) {
           record(operation, noQualifiedEscort
             ? `No validated security fit can cover risk tier ${Number(escort.requiredTier || operation.escortRequiredTier) || "unknown"}; leaving belt ${operation.beltID} with ${visiblePirateNpcCount} visible pirate rat(s).`
             : `Escort ${coverage.characterName || coverage.characterID || operation.escortCharacterName || "assigned"} did not engage within ${Math.round(MINING_ESCORT_MAX_RESPONSE_WAIT_MS / 1000)} seconds; leaving belt ${operation.beltID} with ${visiblePirateNpcCount} visible pirate rat(s).`);
-          saveOperation(operation);
+          await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
           return { delayMs: STEP_DELAY_MS };
         }
         const lastWaitLogAtMs = Number(operation.miningEscortWaitLoggedAtMs) || 0;
@@ -1156,7 +1756,7 @@ async function advanceMining(operation, bot) {
           record(operation, coverage.assigned
             ? `Waiting for escort ${coverage.characterName || coverage.characterID} to reach belt ${operation.beltID} and engage a rat.`
             : `Waiting for a qualified security escort before resuming mining on belt ${operation.beltID}.`);
-          saveOperation(operation);
+          await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
         }
         return { delayMs: MINING_POLL_MS };
       }
@@ -1165,14 +1765,14 @@ async function advanceMining(operation, bot) {
         operation.miningEscortWaitLoggedAtMs = 0;
         operation.miningEscortWaitStartedAtMs = 0;
         record(operation, `Security escort ${coverage.characterName || coverage.characterID} is on belt ${operation.beltID} and engaging; mining may resume.`);
-        saveOperation(operation);
+        await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       }
     } else if (operation.miningEscortWaiting === true) {
       operation.miningEscortWaiting = false;
       operation.miningEscortWaitLoggedAtMs = 0;
       operation.miningEscortWaitStartedAtMs = 0;
       record(operation, `No pirate rats are visible on belt ${operation.beltID}; mining resumes without needing an escort.`);
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     }
   }
   if (operation.stage === "to-belt") {
@@ -1184,11 +1784,11 @@ async function advanceMining(operation, bot) {
       if (fleetCommanderShouldWait(bot.characterID, "warp")) return { delayMs: STEP_DELAY_MS };
 
       const result = space.warp(bot, operation.beltID);
-      if (!result.success) return block(operation, "blocked", result.message);
+      if (!result.success) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", result.message);
       return { delayMs: TRAVEL_DELAY_MS };
     }
     operation.stage = "mining";
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
   if (operation.stage === "mining") {
@@ -1198,15 +1798,17 @@ async function advanceMining(operation, bot) {
       space.stopMining(bot);
       operation.stage = "return";
       record(operation, `Hold ${cargo.used.toFixed(1)}/${cargo.capacity.toFixed(1)} m³${timedOut ? " (trip time limit reached)" : ""}; returning to station.`);
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs: STEP_DELAY_MS };
     }
     const miningModules = getMiningModules(bot);
+    // An Orca or Rorqual leads and boosts its fleet on the belt for the trip.
+    if (!miningModules.length && isMiningCommandShip(bot)) return { delayMs: MINING_POLL_MS };
     if (!miningModules.length) {
       space.stopMining(bot);
       operation.stage = "return";
       record(operation, "No fitted online mining laser is available on the active ship; returning to station for a fit recovery instead of waiting in an empty belt.");
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs: STEP_DELAY_MS };
     }
     const cargoBeforeMining = oreInCargo(bot);
@@ -1236,10 +1838,10 @@ async function advanceMining(operation, bot) {
       space.stopMining(bot);
       operation.stage = "return";
       record(operation, result.message);
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs: STEP_DELAY_MS };
     }
-    if (!result.success) return block(operation, "holding", result.message);
+    if (!result.success) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", result.message);
     operation.lockFailures = result.lockFailed ? (Number(operation.lockFailures) || 0) + 1 : 0;
     if (operation.lockFailures >= 3) {
       // Repeated lock failures (e.g. sensors not restored after a restart):
@@ -1248,7 +1850,7 @@ async function advanceMining(operation, bot) {
       space.stopMining(bot);
       operation.stage = "return";
       record(operation, `Could not lock asteroids (${result.message}); returning to dock and resetting sensors.`);
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs: STEP_DELAY_MS };
     }
     const phaseKey = result.targetID && result.phase
@@ -1280,7 +1882,7 @@ async function advanceMining(operation, bot) {
       operation.miningCargoSnapshot = cargoAfterMining;
     }
     if (phaseKey || Object.keys(delivered).length) {
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     }
     return { delayMs: MINING_POLL_MS };
   }
@@ -1298,12 +1900,12 @@ async function advanceMining(operation, bot) {
       record(operation, "The ship reached its mining base after the threat response; clearing the alert before the next safe work cycle.");
     }
     operation.stage = "unload";
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
   }
   if (operation.stage === "unload") {
     const before = oreInCargo(bot);
     const result = inventory.unloadCargo(bot);
-    if (!result.success) return block(operation, "holding", result.message);
+    if (!result.success) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", result.message);
     const delivered = {};
     for (const [typeID, units] of Object.entries(before)) {
       const moved = Math.min(units, Number(result.unloaded[typeID]) || 0);
@@ -1311,31 +1913,36 @@ async function advanceMining(operation, bot) {
     }
     addCounts(operation.oreMined, delivered);
     if (!Object.keys(delivered).length) {
-      if (operation.shipLost) return block(operation, "blocked", "Mining ship lost before ore could be unloaded.");
+      if (operation.shipLost) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", "Mining ship lost before ore could be unloaded.");
       operation.dangerousBelts = { ...operation.dangerousBelts, [operation.beltID]: Date.now() };
       operation.stage = "undock";
       operation.miningCargoSnapshot = {};
       operation.miningPhaseKey = null;
       record(operation, "Empty return; no productive trip counted. Selecting another belt after docking.");
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs: STEP_DELAY_MS };
+    }
+    if (operation.simulatedTrip) {
+      delete operation.simulatedTrip;
+    } else if (!operation.shipLost && Number(operation.tripStartedAt) > 0) {
+      observeLiveMiningTrip(bot, delivered, Date.now() - Number(operation.tripStartedAt), stationSystemID(operation.homeStationID));
     }
     operation.trips += 1;
     operation.miningCargoSnapshot = {};
     operation.miningPhaseKey = null;
     record(operation, `Trip ${operation.trips}: unloaded ore ${JSON.stringify(result.unloaded)}.`);
     if (operation.shipLost) {
-      return finish(operation, `Operation ended because the ship was lost; the director will assign another. Ore was saved at ${operation.homeStationID}.`);
+      return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, `Operation ended because the ship was lost; the director will assign another. Ore was saved at ${operation.homeStationID}.`);
     }
     operation.stage = operation.refine ? "refine" : operation.sell ? "sell" : "next";
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
   if (operation.stage === "refine") {
     const refined = await refineOreInHangar(operation, bot);
     if (refined.error) record(operation, `Reprocessing did not complete: ${refined.error}`);
     operation.stage = operation.sell ? "sell" : "next";
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
   if (operation.stage === "sell") {
@@ -1349,27 +1956,27 @@ async function advanceMining(operation, bot) {
       await sellMiningOutput(operation, bot);
     }
     operation.stage = "next";
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
   if (operation.stage === "next") {
     if (operation.trips >= operation.maxTrips && operation.marketStationID &&
         operation.marketStationID !== operation.homeStationID && operation.sell) {
       operation.stage = "load-output";
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs: STEP_DELAY_MS };
     }
     if (operation.trips >= operation.maxTrips) {
       if (operation.sell) {
         operation.stage = "corp-share";
         operation.finalMessage = `Mining completed: ${operation.trips} trip(s); sold ${Number(operation.unitsSold || 0)} units for ${Number(operation.proceeds || 0).toFixed(2)} ISK; listed ${Number(operation.unitsListed || 0)} units.`;
-        saveOperation(operation);
+        await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
         return { delayMs: STEP_DELAY_MS };
       }
-      return finish(operation, `Mining completed: ${operation.trips} trip(s); ore ${JSON.stringify(operation.oreMined)}, refined minerals ${JSON.stringify(operation.mineralsRefined)}.`);
+      return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, `Mining completed: ${operation.trips} trip(s); ore ${JSON.stringify(operation.oreMined)}, refined minerals ${JSON.stringify(operation.mineralsRefined)}.`);
     }
     operation.stage = "undock";
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
   if (operation.stage === "load-output") {
@@ -1386,8 +1993,8 @@ async function advanceMining(operation, bot) {
     }
     operation.stage = loaded ? "to-market" : "done-check";
     record(operation, loaded ? `Loaded ${loaded} units for market station ${operation.marketStationID}.` : "Nothing to take to market.");
-    saveOperation(operation);
-    if (!loaded) return finish(operation, `Mining completed with no output to sell: ${operation.trips} trip(s).`);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
+    if (!loaded) return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, `Mining completed with no output to sell: ${operation.trips} trip(s).`);
     return { delayMs: STEP_DELAY_MS };
   }
   if (operation.stage === "to-market") {
@@ -1395,7 +2002,7 @@ async function advanceMining(operation, bot) {
     if (step) return step;
     inventory.unloadCargo(bot);
     operation.stage = "market-sell";
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
   if (operation.stage === "market-sell") {
@@ -1404,7 +2011,7 @@ async function advanceMining(operation, bot) {
     await sellMiningOutput(operation, bot, operation.marketStationID);
     operation.stage = "corp-share";
     operation.finalMessage = `Mining completed: ${operation.trips} trip(s); sold ${Number(operation.unitsSold || 0)} units for ${Number(operation.proceeds || 0).toFixed(2)} ISK; listed ${Number(operation.unitsListed || 0)} units.`;
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
   if (operation.stage === "corp-share") {
@@ -1416,13 +2023,13 @@ async function advanceMining(operation, bot) {
         `mining:${operation.operationID}`,
       );
       operation.corpShareSettled = true;
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     } catch (error) {
-      return block(operation, "holding", `Could not settle the corporation share: ${String(error && error.message || error).slice(0, 160)}`);
+      return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `Could not settle the corporation share: ${String(error && error.message || error).slice(0, 160)}`);
     }
-    return finish(operation, operation.finalMessage || `Mining completed: ${operation.trips} trip(s); sold ${Number(operation.unitsSold || 0)} units for ${Number(operation.proceeds || 0).toFixed(2)} ISK; listed ${Number(operation.unitsListed || 0)} units.`);
+    return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, operation.finalMessage || `Mining completed: ${operation.trips} trip(s); sold ${Number(operation.unitsSold || 0)} units for ${Number(operation.proceeds || 0).toFixed(2)} ISK; listed ${Number(operation.unitsListed || 0)} units.`);
   }
-  return block(operation, "blocked", `Unknown mining stage ${operation.stage}.`);
+  return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", `Unknown mining stage ${operation.stage}.`);
 }
 
 async function refineOreInHangar(operation, bot) {
@@ -1489,6 +2096,9 @@ async function sellMiningOutput(operation, bot, stationID = operation.homeStatio
     }
   }
   const stacks = inventory.listHangar(bot, stationID).filter((item) => {
+    if (typeof isSellableHangarItem === "function") {
+      return isSellableHangarItem(registry, item, bot && bot.characterID, stationID);
+    }
     const categoryID = Number((registry.resolveItemByTypeID(Number(item.typeID)) || {}).categoryID);
     return SELLABLE_CATEGORIES.has(categoryID);
   });
@@ -1499,12 +2109,14 @@ async function sellMiningOutput(operation, bot, stationID = operation.homeStatio
     try {
       quote = await trade.readQuote(bot.characterName, stack.typeID);
     } catch (error) {
+      if (typeof markUnsellableStock === "function") markUnsellableStock(bot && bot.characterID, stationID, stack.typeID);
       const reason = `${stack.typeID}: local market unavailable (${String(error && error.message || error).slice(0, 120)}).`;
       kept.push(reason);
       saleReasons.push(reason);
       continue;
     }
     if (!quote.success) {
+      if (typeof markUnsellableStock === "function") markUnsellableStock(bot && bot.characterID, stationID, stack.typeID);
       const reason = `${stack.typeID}: ${quote.message}`;
       kept.push(reason);
       saleReasons.push(reason);
@@ -1519,6 +2131,7 @@ async function sellMiningOutput(operation, bot, stationID = operation.homeStatio
       attemptedBid = true;
       const result = await trade.sell(bot.characterName, stack.itemID, Math.min(units, bid.quantity), bid.price);
       if (result.success && result.sold) {
+        if (typeof clearUnsellableStock === "function") clearUnsellableStock(bot && bot.characterID, stationID, stack.typeID);
         operation.unitsSold = (Number(operation.unitsSold) || 0) + Number(result.sold);
         operation.proceeds = Math.round(((Number(operation.proceeds) || 0) + Number(result.credited || 0)) * 100) / 100;
         units = Math.max(0, units - Number(result.sold));
@@ -1558,6 +2171,7 @@ async function sellMiningOutput(operation, bot, stationID = operation.homeStatio
         : pricing.price * 1.05
       : 0;
     if (!reference) {
+      if (typeof markUnsellableStock === "function") markUnsellableStock(bot && bot.characterID, stationID, stack.typeID);
       const reason = `${noBidReason} No reference price is available, so the stock remains in the hangar.`;
       kept.push(reason);
       saleReasons.push(reason);
@@ -1566,6 +2180,12 @@ async function sellMiningOutput(operation, bot, stationID = operation.homeStatio
     const price = Math.max(bid ? bid.price * 1.01 : 0.01, Math.round(reference * 100) / 100);
     const listed = await trade.listSellOrder(bot.characterName, stack.itemID, units, price, 14);
     if (listed.success) {
+      if (typeof clearUnsellableStock === "function" &&
+          (Number(listed.sold || 0) > 0 || Number(listed.listed || 0) > 0)) {
+        clearUnsellableStock(bot && bot.characterID, stationID, stack.typeID);
+      } else if (typeof markUnsellableStock === "function") {
+        markUnsellableStock(bot && bot.characterID, stationID, stack.typeID);
+      }
       operation.unitsSold = (Number(operation.unitsSold) || 0) + Number(listed.sold || 0);
       operation.proceeds = Math.round(((Number(operation.proceeds) || 0) + Number(listed.credited || 0)) * 100) / 100;
       operation.unitsListed = (Number(operation.unitsListed) || 0) + Number(listed.listed || 0);
@@ -1579,6 +2199,7 @@ async function sellMiningOutput(operation, bot, stationID = operation.homeStatio
         : " Price reference: static item base price.";
       saleReasons.push(`${noBidReason}${referenceText} Sold ${Number(listed.sold || 0)} units and listed ${Number(listed.listed || 0)} units at ${price.toFixed(2)} ISK for ${require("./playerBotTradeRuntime").MAX_PLAYERBOT_SELL_ORDER_DAYS} days; bot listing fees were waived.${jitaFillUnits ? ` Legacy Jita-located fills: ${jitaFillUnits} units (reconciled once; new playerbot sales exclude Jita).` : ""}`);
     } else {
+      if (typeof markUnsellableStock === "function") markUnsellableStock(bot && bot.characterID, stationID, stack.typeID);
       const reason = `${noBidReason} Listing failed: ${listed.message}`;
       kept.push(reason);
       saleReasons.push(reason);
@@ -1597,6 +2218,20 @@ const SHIP_LADDER = Object.freeze({
     { name: "Venture", hullTypeID: 32880, moduleTypeIDs: [483, 483], minBalance: 600_000 },
     // Only pilots trained in Mining Barge climb to the Procurer.
     { name: "Procurer", hullTypeID: 17480, moduleTypeIDs: [17482], minBalance: 60_000_000, requiredSkills: [[17940, 1]] },
+    // Barges and exhumers: bought with earnings, or granted to simulated
+    // pilots by GM outfitting (playerBotGmOutfitRuntime). Rungs whose names do
+    // not resolve in the static data are skipped.
+    { name: "Retriever", hullTypeID: "Retriever", moduleTypeIDs: ["Strip Miner I", "Strip Miner I", "Mining Laser Upgrade I"], minBalance: 90_000_000, minEarnedProfit: 60_000_000 },
+    { name: "Covetor", hullTypeID: "Covetor", moduleTypeIDs: ["Strip Miner I", "Strip Miner I", "Mining Laser Upgrade I", "Mining Laser Upgrade I"], minBalance: 120_000_000, minEarnedProfit: 90_000_000 },
+    { name: "Skiff", hullTypeID: "Skiff", moduleTypeIDs: ["Strip Miner I", "Mining Laser Upgrade I", "Damage Control I"], minBalance: 450_000_000, minEarnedProfit: 300_000_000 },
+    { name: "Mackinaw", hullTypeID: "Mackinaw", moduleTypeIDs: ["Strip Miner I", "Strip Miner I", "Mining Laser Upgrade I"], minBalance: 450_000_000, minEarnedProfit: 300_000_000 },
+    { name: "Hulk", hullTypeID: "Hulk", moduleTypeIDs: ["Strip Miner I", "Strip Miner I", "Mining Laser Upgrade I", "Mining Laser Upgrade I"], minBalance: 500_000_000, minEarnedProfit: 350_000_000 },
+  ],
+  // Mining fleet command ships: they lead mining fleets (the biggest hold
+  // commands, playerBotFleetCommandRuntime) and boost; granted by GM outfitting.
+  "mining-command": [
+    { name: "Orca", hullTypeID: "Orca", moduleTypeIDs: ["Mining Foreman Burst I", "Mining Foreman Burst I"], droneTypeIDs: ["Mining Drone I", "Mining Drone I", "Mining Drone I", "Mining Drone I", "Mining Drone I"], minBalance: 1_500_000_000, minEarnedProfit: 1_000_000_000 },
+    { name: "Rorqual", hullTypeID: "Rorqual", moduleTypeIDs: ["Mining Foreman Burst I", "Mining Foreman Burst I"], droneTypeIDs: ["Mining Drone I", "Mining Drone I", "Mining Drone I", "Mining Drone I", "Mining Drone I"], minBalance: 6_000_000_000, minEarnedProfit: 4_000_000_000 },
   ],
   security: [
     {
@@ -1637,6 +2272,16 @@ const SHIP_LADDER = Object.freeze({
       droneDamageByName: { "Infiltrator I": "em", "Hammerhead I": "thermal", "Vespa I": "kinetic", "Valkyrie I": "explosive" },
       maxSiteDifficulty: 5, maxWaveHostiles: 20, maxWaveThreatScore: 60, maxSiteWaves: 12,
       minBalance: 500_000_000, minEarnedProfit: 350_000_000,
+    },
+    {
+      // Home defence: a T2 drone cruiser with a tank, for security pilots
+      // that GM outfitting starts at the top of the ladder.
+      name: "Ishtar combat fit (site tier 5)", hullTypeID: "Ishtar",
+      moduleTypeIDs: ["Damage Control II", "Drone Damage Amplifier II", "Drone Damage Amplifier II", "Shield Power Relay II", "Medium Shield Extender II", "Medium Shield Extender II", "EM Shield Amplifier II", "Thermal Shield Amplifier II"],
+      droneTypeIDs: ["Infiltrator I", "Hammerhead I", "Vespa I", "Valkyrie I", "Hammerhead I"],
+      droneDamageByName: { "Infiltrator I": "em", "Hammerhead I": "thermal", "Vespa I": "kinetic", "Valkyrie I": "explosive" },
+      maxSiteDifficulty: 5, maxWaveHostiles: 20, maxWaveThreatScore: 60, maxSiteWaves: 12,
+      minBalance: 700_000_000, minEarnedProfit: 500_000_000,
     },
   ],
   piracy: [
@@ -1699,9 +2344,43 @@ function botRaceID(bot) {
 }
 
 // The rungs a pilot climbs for a role: the trade line is one race's haulers.
+function allRoleRungs(role) {
+  const base = (SHIP_LADDER[role] || []).map(resolveShipLadderRung).filter(Boolean);
+  if (typeof fitDoctrines === "function" && fitDoctrines()) {
+    return fitDoctrines().mergeRoleRungs(base, role).map(resolveShipLadderRung).filter(Boolean);
+  }
+  return base;
+}
+
+function matchingRoleRungs(bot, role, hullTypeID) {
+  const hullID = Number(hullTypeID) || 0;
+  if (!hullID) return [];
+  const candidates = [];
+  // A community (catalog) fit from GM outfitting or a doctrine comes first.
+  try {
+    const catalog = require("./playerBotFitCatalogRuntime").ladderRungFor(bot, role, hullID);
+    if (catalog) candidates.push(catalog);
+  } catch (_) { /* the ladders still apply */ }
+  const all = typeof allRoleRungs === "function"
+    ? allRoleRungs(role)
+    : (SHIP_LADDER[role] || []).map(resolveShipLadderRung).filter(Boolean);
+  if (typeof fitDoctrines === "function" && fitDoctrines()) {
+    const pilotLine = fitDoctrines().selectPilotLadder(all, bot, role, hullID).map(resolveShipLadderRung).filter(Boolean);
+    for (const rung of pilotLine) {
+      if (Number(rung.hullTypeID) === hullID) candidates.push(rung);
+    }
+  }
+  for (const rung of all) {
+    if (Number(rung.hullTypeID) === hullID && !candidates.includes(rung)) candidates.push(rung);
+  }
+  return candidates;
+}
+
 function roleLadder(role, bot) {
   const rungs = (SHIP_LADDER[role] || []).map(resolveShipLadderRung).filter(Boolean);
-  if (role !== "trade") return rungs;
+  if (role !== "trade") {
+    return typeof allRoleRungs === "function" ? allRoleRungs(role) : rungs;
+  }
   const raceID = botRaceID(bot);
   return rungs.filter((rung) => Number(rung.raceID) === raceID).sort((left, right) => left.tier - right.tier);
 }
@@ -1722,6 +2401,7 @@ function resolveShipLadderRung(rung) {
   const hullTypeID = resolveLadderTypeID(rung.hullTypeID);
   const moduleTypeIDs = (rung.moduleTypeIDs || []).map(resolveLadderTypeID);
   const droneTypeIDs = (rung.droneTypeIDs || []).map(resolveLadderTypeID);
+  const fighterTypeIDs = (rung.fighterTypeIDs || []).map(resolveLadderTypeID);
   const cargoTypeIDs = (rung.cargoTypeIDs || []).map(resolveLadderTypeID);
   if (!hullTypeID || moduleTypeIDs.includes(0) || droneTypeIDs.includes(0) || cargoTypeIDs.includes(0)) return null;
   const droneDamageTypeByID = {};
@@ -1729,13 +2409,25 @@ function resolveShipLadderRung(rung) {
     const typeID = resolveLadderTypeID(name);
     if (typeID) droneDamageTypeByID[typeID] = damageType;
   }
-  const resolved = { ...rung, hullTypeID, moduleTypeIDs, droneTypeIDs, cargoTypeIDs, droneDamageTypeByID };
+  const resolved = { ...rung, hullTypeID, moduleTypeIDs, droneTypeIDs, fighterTypeIDs, cargoTypeIDs, droneDamageTypeByID };
   resolvedLadderRungs.set(rung, resolved);
   return resolved;
 }
 
 // The skills the static data requires to fly a hull or fit a module.
+// A type's required skills are static data, but this ran 12 attribute
+// lookups for every module of every candidate fit on every bot check.
+const requiredSkillsByType = new Map();
 function requiredSkillsForType(typeID) {
+  const key = Number(typeID) || 0;
+  const known = requiredSkillsByType.get(key);
+  if (known) return known;
+  const required = Object.freeze(readRequiredSkillsForType(key));
+  if (requiredSkillsByType.size < 50_000) requiredSkillsByType.set(key, required);
+  return required;
+}
+
+function readRequiredSkillsForType(typeID) {
   const fitting = require("../fitting/liveFittingState");
   const required = [];
   for (let index = 1; index <= 6; index += 1) {
@@ -1748,8 +2440,12 @@ function requiredSkillsForType(typeID) {
 
 function getCombatShipSkillRequirements(role) {
   const requirements = new Map();
-  for (const rung of (SHIP_LADDER[role] || []).map(resolveShipLadderRung).filter(Boolean)) {
-    for (const typeID of [rung.hullTypeID, ...(rung.moduleTypeIDs || []), ...(rung.droneTypeIDs || [])]) {
+  const subcapitalExtras = typeof fitDoctrines === "function" && fitDoctrines()
+    ? fitDoctrines().getSubcapitalCombatRungs(role).map(resolveShipLadderRung).filter(Boolean)
+    : [];
+  for (const rung of [...(SHIP_LADDER[role] || []).map(resolveShipLadderRung).filter(Boolean), ...subcapitalExtras]) {
+    const ammoIDs = typeof fitDoctrines === "function" && fitDoctrines() ? fitDoctrines().ammunitionTypeIDs(rung) : [];
+    for (const typeID of [rung.hullTypeID, ...(rung.moduleTypeIDs || []), ...(rung.droneTypeIDs || []), ...ammoIDs]) {
       for (const [skillTypeID, level] of requiredSkillsForType(typeID)) {
         requirements.set(skillTypeID, Math.max(requirements.get(skillTypeID) || 0, level));
       }
@@ -1760,12 +2456,15 @@ function getCombatShipSkillRequirements(role) {
 
 function getShipRungSkillRequirements(role, hullTypeID) {
   const hullID = Number(hullTypeID) || 0;
-  const rung = (SHIP_LADDER[role] || []).map(resolveShipLadderRung).filter(Boolean)
-    .find((entry) => Number(entry.hullTypeID) === hullID);
+  const pool = typeof allRoleRungs === "function"
+    ? allRoleRungs(role)
+    : (SHIP_LADDER[role] || []).map(resolveShipLadderRung).filter(Boolean);
+  const rung = pool.find((entry) => Number(entry.hullTypeID) === hullID);
   if (!rung) return [];
   const requirements = new Map();
+  const ammoIDs = typeof fitDoctrines === "function" && fitDoctrines() ? fitDoctrines().ammunitionTypeIDs(rung) : [];
   for (const typeID of [rung.hullTypeID, ...(rung.moduleTypeIDs || []),
-    ...(rung.droneTypeIDs || []), ...(rung.fighterTypeIDs || [])]) {
+    ...(rung.droneTypeIDs || []), ...(rung.fighterTypeIDs || []), ...ammoIDs]) {
     for (const [skillTypeID, level] of requiredSkillsForType(typeID)) {
       requirements.set(skillTypeID, Math.max(requirements.get(skillTypeID) || 0, level));
     }
@@ -1798,11 +2497,19 @@ function getTradeLadderSkillRequirements(bot) {
 // many of each one fit uses. Ships are left out: hulls are not imported.
 function listShipLadderItemDemand() {
   const demand = new Map();
-  for (const rungs of Object.values(SHIP_LADDER)) {
-    for (const rung of rungs.map(resolveShipLadderRung).filter(Boolean)) {
+  for (const [role, rungs] of Object.entries(SHIP_LADDER)) {
+    const resolvedList = typeof allRoleRungs === "function"
+      ? allRoleRungs(role)
+      : rungs.map(resolveShipLadderRung).filter(Boolean);
+    for (const rung of resolvedList) {
       const counts = new Map();
-      for (const typeID of [...(rung.moduleTypeIDs || []), ...(rung.droneTypeIDs || []), ...(rung.cargoTypeIDs || [])]) {
+      for (const typeID of [...(rung.moduleTypeIDs || []), ...(rung.droneTypeIDs || []), ...(rung.fighterTypeIDs || []), ...(rung.cargoTypeIDs || [])]) {
         counts.set(Number(typeID), (counts.get(Number(typeID)) || 0) + 1);
+      }
+      for (const entry of rung.fitCargoPlan || []) {
+        if (Number(entry && entry.typeID) > 0 && Number(entry && entry.quantity) > 0) {
+          counts.set(Number(entry.typeID), (counts.get(Number(entry.typeID)) || 0) + Math.trunc(Number(entry.quantity)));
+        }
       }
       for (const [typeID, count] of counts) demand.set(typeID, Math.max(demand.get(typeID) || 0, count));
     }
@@ -1811,7 +2518,8 @@ function listShipLadderItemDemand() {
 }
 
 function canUseRung(bot, rung) {
-  return [rung.hullTypeID, ...(rung.moduleTypeIDs || []), ...(rung.droneTypeIDs || []), ...(rung.fighterTypeIDs || [])]
+  const ammoIDs = typeof fitDoctrines === "function" && fitDoctrines() ? fitDoctrines().ammunitionTypeIDs(rung) : [];
+  return [rung.hullTypeID, ...(rung.moduleTypeIDs || []), ...(rung.droneTypeIDs || []), ...(rung.fighterTypeIDs || []), ...ammoIDs]
     .every((typeID) => hasSkills(bot, requiredSkillsForType(typeID)));
 }
 
@@ -1828,10 +2536,61 @@ function hasSkills(bot, requiredSkills = []) {
   });
 }
 
+const UPGRADE_PACKAGE_BUDGET_MARGIN = 1.2;
+
+function getRequiredUpgradeBalance(rung, _bot = null, _preferredStationID = 0) {
+  const baseMin = Math.max(0, Number(rung && rung.minBalance) || 0);
+  if (!rung || rung.corpHangarCovered === true) return baseMin;
+  const resolved = typeof rung.hullTypeID === "number" &&
+    Array.isArray(rung.moduleTypeIDs) && rung.moduleTypeIDs.every((id) => typeof id === "number")
+    ? rung
+    : (resolveShipLadderRung(rung) || rung);
+  const needs = getUpgradePackageNeeds(resolved);
+  if (!needs.length) return baseMin;
+  let economy = null;
+  let trade = null;
+  let registry = null;
+  try { economy = require("./playerBotEconomyRuntime"); } catch (_) { economy = null; }
+  try { trade = require("./playerBotTradeRuntime"); } catch (_) { trade = null; }
+  try { registry = require("../inventory/itemTypeRegistry"); } catch (_) { registry = null; }
+  let totalFairCost = 0;
+  for (const { typeID, quantity } of needs) {
+    const numericTypeID = Number(typeID) || 0;
+    const qty = Math.max(1, Math.trunc(Number(quantity) || 1));
+    if (numericTypeID <= 0) continue;
+    let unitFairPrice = 0;
+    let offers = [];
+    if (economy && typeof economy.listSellOffers === "function") {
+      try { offers = economy.listSellOffers(numericTypeID) || []; } catch (_) { offers = []; }
+    }
+    const seedOffers = offers
+      .filter((offer) => Number(offer && offer.ownerID) === 0 && Number(offer.price) > 0 && Number(offer.quantity) > 0)
+      .sort((left, right) => Number(left.price) - Number(right.price));
+    if (seedOffers.length > 0) {
+      unitFairPrice = Number(seedOffers[0].price) || 0;
+    }
+    if (!(unitFairPrice > 0) && economy && typeof economy.getJitaReferencePrice === "function") {
+      try { unitFairPrice = Number(economy.getJitaReferencePrice(numericTypeID)) || 0; } catch (_) { unitFairPrice = 0; }
+    }
+    if (!(unitFairPrice > 0) && registry && typeof registry.resolveItemByTypeID === "function") {
+      try {
+        const itemType = registry.resolveItemByTypeID(numericTypeID);
+        unitFairPrice = Number(itemType && itemType.basePrice) || 0;
+      } catch (_) {
+        unitFairPrice = 0;
+      }
+    }
+    if (unitFairPrice > 0) {
+      totalFairCost += unitFairPrice * qty * UPGRADE_PACKAGE_BUDGET_MARGIN;
+    }
+  }
+  return Math.max(baseMin, Math.ceil(totalFairCost));
+}
+
 function selectBootstrapRung(role, currentIndex, balance, ladder = SHIP_LADDER[role] || [], bot = null) {
   if (role !== "security" || currentIndex >= 0) return null;
   const starter = ladder
-    .filter((rung) => rung.bootstrapStarter === true && Number(balance) >= Number(rung.minBalance))
+    .filter((rung) => rung.bootstrapStarter === true && Number(balance) >= (typeof getRequiredUpgradeBalance === "function" ? getRequiredUpgradeBalance(rung, bot) : Number(rung.minBalance)))
     .filter((rung) => {
       if (!bot) return true;
       const resolved = resolveShipLadderRung(rung);
@@ -1842,11 +2601,167 @@ function selectBootstrapRung(role, currentIndex, balance, ladder = SHIP_LADDER[r
   return { ...starter, minEarnedProfit: 0 };
 }
 
+const catalogRestocks = new Map(); // characterID -> [ms]
+const CORP_ISSUE_EVERY_MS = 24 * 3_600_000;
+const corpIssues = new Map(); // characterID -> ms
+
+function doctrineCost(rung) {
+  try { return Number(require("./playerBotGmOutfitRuntime").costOf(rung)) || 0; } catch (_) { return 0; }
+}
+
+// What the corporation will put toward a security or piracy pilot's ship:
+// up to a tenth of its master wallet, once a day per pilot.
+function corpShipAllowance(bot) {
+  if (Date.now() - Number(corpIssues.get(Number(bot.characterID)) || 0) < CORP_ISSUE_EVERY_MS) return 0;
+  try {
+    const balance = Number(require("../corporation/corpWalletState").getCorporationWalletBalance(Number(bot.corporationID) || 0, 1000)) || 0;
+    // Up to a tenth of the master wallet, never below a 20% reserve.
+    return Math.max(0, Math.min(Math.floor(balance * 0.1), Math.floor(balance * 0.8)));
+  } catch (_) { return 0; }
+}
+
+// Pay the difference between the pilot's wallet and the ship from the corp.
+function issueCorpShipFunds(bot, cost) {
+  const wallet = require("../account/walletState");
+  const balance = Number(wallet.getCharacterWallet(bot.characterID)?.balance) || 0;
+  const short = Math.ceil(cost * 1.05 - balance);
+  if (short <= 0) return 0;
+  const amount = Math.min(short, corpShipAllowance(bot));
+  if (amount <= 0) return 0;
+  const corp = require("../corporation/corpWalletState");
+  const taken = corp.adjustCorporationWalletDivisionBalance(Number(bot.corporationID) || 0, 1000, -amount, { description: `Ship issued to ${bot.characterName}`.slice(0, 100) });
+  if (!taken || taken.success === false) return 0;
+  const paid = wallet.adjustCharacterBalance(bot.characterID, amount, { description: "Corporation ship issue" });
+  if (!paid || paid.success === false) {
+    corp.adjustCorporationWalletDivisionBalance(Number(bot.corporationID) || 0, 1000, amount, { description: "Ship issue refunded" });
+    return 0;
+  }
+  corpIssues.set(Number(bot.characterID), Date.now());
+  try { require("./playerBotWarEconomyRuntime").recordIssue(Number(bot.corporationID) || 0, amount); } catch (_) { /* tracking */ }
+  return amount;
+}
+
+function inBotFleet(bot) {
+  try { return Boolean(require("../fleets/fleetRuntime").getFleetForCharacter(Number(bot.characterID))); } catch (_) { return false; }
+}
+
+// The next doctrine ship: the highest tier above `fromTier` the pilot can fly
+// and pay for (its wallet plus the corporation's issue). Security pilots in a
+// bot fleet fly logistics one time in six.
+const noteDoctrineMiss = (...args) => require("./playerBotDoctrineMissRuntime").noteDoctrineMiss(...args);
+const doctrineMissed = (...args) => require("./playerBotDoctrineMissRuntime").doctrineMissed(...args);
+const UPGRADE_STALL_MS = 60 * 60_000;
+
+// Whether some high-security market stocks the doctrine hull (the parts can
+// be gathered from several stations). Cached for 30 minutes per hull.
+const doctrineStock = new Map(); // hull -> { at, ok }
+function doctrineStocked(rung) {
+  const hull = Number(rung && rung.hullTypeID) || 0;
+  const cached = doctrineStock.get(hull);
+  if (cached && Date.now() - cached.at < 30 * 60_000) return cached.ok;
+  let ok = true;
+  try {
+    const candidates = require("./playerBotEconomyRuntime").findSellStationsForPackage([{ typeID: hull, quantity: 1 }]);
+    ok = candidates.some((candidate) => {
+      const station = worldData.getStationByID(Number(candidate.stationID));
+      const system = station && worldData.getSolarSystemByID(Number(station.solarSystemID));
+      return candidate.complete && system && Number(system.security) >= 0.45;
+    });
+  } catch (_) { ok = true; }
+  doctrineStock.set(hull, { at: Date.now(), ok });
+  return ok;
+}
+
+function doctrineStep(bot, role, fromTier, inDoctrine) {
+  let catalog;
+  try { catalog = require("./playerBotFitCatalogRuntime"); } catch (_) { return null; }
+  const balance = Number(require("../account/walletState").getCharacterWallet(bot.characterID)?.balance) || 0;
+  const budget = balance + corpShipAllowance(bot);
+  const logi = role === "security" && inBotFleet(bot) && (Number(bot.characterID) % 6 === 0);
+  const doctrineRole = logi ? "logistics" : role;
+  const top = inDoctrine ? Math.min(5, fromTier + 1) : Math.min(5, Math.max(2, fromTier + 1));
+  // Job first: never climb past the hull size the pilot's jobs want.
+  let jobs = null;
+  try { jobs = require("./playerBotJobHullRuntime"); } catch (_) { jobs = null; }
+  const sizeCap = jobs ? jobs.capFor(bot.characterID) : Infinity;
+  for (let tier = top; tier > fromTier && tier >= 1; tier -= 1) {
+    const rung = catalog.doctrineRung(bot, doctrineRole, tier, (candidate) => canUseRung(bot, candidate));
+    if (!rung || !canUseRung(bot, rung)) continue;
+    if (jobs && jobs.hullSize(rung.hullTypeID) > sizeCap) continue;
+    if (doctrineMissed(bot.characterID, rung.hullTypeID) || !doctrineStocked(rung)) continue;
+    const cost = doctrineCost(rung);
+    if (!(cost > 0) || cost > budget) continue;
+    return { ...rung, minBalance: Math.ceil(cost * 1.05) };
+  }
+  return null;
+}
+
+// Job first: a pilot whose recent job wants a hull size it owns no fitted
+// ship of buys that size's doctrine fit (the biggest it can fly and afford in
+// the range), keeping its other ships.
+function jobSizeStep(bot, role) {
+  let jobs;
+  let catalog;
+  try { jobs = require("./playerBotJobHullRuntime"); catalog = require("./playerBotFitCatalogRuntime"); } catch (_) { return null; }
+  const range = jobs.wantedRange(bot.characterID);
+  if (!range || jobs.ownsWanted(bot)) return null;
+  const balance = Number(require("../account/walletState").getCharacterWallet(bot.characterID)?.balance) || 0;
+  const budget = balance + corpShipAllowance(bot);
+  let best = null;
+  for (let tier = 5; tier >= 1; tier -= 1) {
+    const rung = catalog.doctrineRung(bot, role, tier, (candidate) => canUseRung(bot, candidate) &&
+      jobs.hullSize(candidate.hullTypeID) >= range[0] && jobs.hullSize(candidate.hullTypeID) <= range[1]);
+    if (!rung || !canUseRung(bot, rung)) continue;
+    const size = jobs.hullSize(rung.hullTypeID);
+    if (size < range[0] || size > range[1]) continue;
+    if (doctrineMissed(bot.characterID, rung.hullTypeID) || !doctrineStocked(rung)) continue;
+    const cost = doctrineCost(rung);
+    if (!(cost > 0) || cost > budget) continue;
+    if (!best || size > best.size) best = { size, rung: { ...rung, minBalance: Math.ceil(cost * 1.05) } };
+  }
+  return best ? best.rung : null;
+}
+
 function nextShipUpgrade(bot, role = "mining", options = {}) {
   const character = getCharacterRecord(bot.characterID) || {};
   const currentHull = Number(character.shipTypeID) || 0;
-  const ladder = roleLadder(role, bot);
+  // A community fit from GM outfitting is kept: it is restocked, never traded
+  // down for a ladder hull.
+  let catalogRung = null;
+  try { catalogRung = require("./playerBotFitCatalogRuntime").ladderRungFor(bot, role, currentHull); } catch (_) { catalogRung = null; }
+  const combatRole = role === "security" || role === "piracy";
+  if (catalogRung) {
+    if (hasRoleShipFit(bot, role, { allowPartialDrones: true })) {
+      catalogRestocks.delete(Number(bot.characterID));
+      // Doctrine pilots climb a tier when the skills and money (with the
+      // corporation's help) allow.
+      if (combatRole && catalogRung.doctrine) {
+        const forJob = jobSizeStep(bot, role);
+        if (forJob) return forJob;
+      }
+      return combatRole && catalogRung.doctrine ? doctrineStep(bot, role, Number(catalogRung.tier) || 1, true) : null;
+    }
+    // Market restocks that keep failing (a faction part nobody sells) drop
+    // the fit; GM outfitting gives the pilot a fresh one out of sight.
+    const tries = (catalogRestocks.get(Number(bot.characterID)) || []).filter((at) => Date.now() - at < 6 * 3_600_000);
+    if (tries.length >= 3) {
+      try { require("./playerBotFitCatalogRuntime").forget(bot, currentHull); } catch (_) { /* retried */ }
+      catalogRestocks.delete(Number(bot.characterID));
+      return null;
+    }
+    return canUseRung(bot, catalogRung) ? { ...catalogRung, replenishOnly: true } : null;
+  }
+  const roleRungs = roleLadder(role, bot);
+  const ladder = typeof fitDoctrines === "function" && fitDoctrines()
+    ? fitDoctrines().selectPilotLadder(roleRungs, bot, role, currentHull)
+    : roleRungs;
   let currentIndex = ladder.findIndex((rung) => rung.hullTypeID === currentHull);
+  // Combat pilots move onto the doctrine at a tier above their ladder hull.
+  if (combatRole && options.skipDoctrine !== true) {
+    const flownTier = currentIndex >= 0 ? Number(ladder[currentIndex].maxSiteDifficulty) || 0 : 0;
+    const doctrine = doctrineStep(bot, role, flownTier, false);
+    if (doctrine) return doctrine;
+  }
   // A trader in another race's hauler climbs from that hauler's tier.
   if (role === "trade" && currentIndex < 0) {
     const flown = (SHIP_LADDER.trade || []).map(resolveShipLadderRung).filter(Boolean)
@@ -1854,10 +2769,12 @@ function nextShipUpgrade(bot, role = "mining", options = {}) {
     if (flown) currentIndex = ladder.findIndex((rung) => rung.tier === flown.tier);
   }
   const currentRung = currentIndex >= 0 && ladder[currentIndex].hullTypeID === currentHull ? ladder[currentIndex] : null;
-  if (currentRung && ((currentRung.moduleTypeIDs || []).length || (currentRung.droneTypeIDs || []).length || (currentRung.cargoTypeIDs || []).length)) {
+  if (currentRung && ((currentRung.moduleTypeIDs || []).length || (currentRung.droneTypeIDs || []).length || (currentRung.fighterTypeIDs || []).length || (currentRung.cargoTypeIDs || []).length || (currentRung.fitCargoPlan || []).length)) {
     const itemStore = require("../inventory/itemStore");
     const shipID = Number(character.shipID) || 0;
-    const fitted = itemStore.listCharacterItems(bot.characterID, { locationID: shipID })
+    const fitted = (typeof listItemsAtLocation === "function"
+      ? listItemsAtLocation(itemStore, bot.characterID, shipID)
+      : itemStore.listCharacterItems(bot.characterID, { locationID: shipID }))
       .filter((item) => Number(item.flagID) >= 11 && Number(item.flagID) <= 34);
     const fittedModuleCounts = new Map();
     for (const item of fitted) fittedModuleCounts.set(Number(item.typeID), (fittedModuleCounts.get(Number(item.typeID)) || 0) + 1);
@@ -1868,19 +2785,17 @@ function nextShipUpgrade(bot, role = "mining", options = {}) {
     const offlineModule = [...requiredModuleCounts].some(([typeID, count]) =>
       fitted.filter((item) => Number(item.typeID) === typeID).slice(0, count)
         .some((item) => !liveFitting.isEffectivelyOnlineModule(item)));
-    const cargo = itemStore.listCharacterItems(bot.characterID, {
-      locationID: shipID,
-      flagID: itemStore.ITEM_FLAGS.CARGO_HOLD,
-    });
+    const cargo = typeof listItemsAtLocation === "function"
+      ? listItemsAtLocation(itemStore, bot.characterID, shipID, itemStore.ITEM_FLAGS.CARGO_HOLD)
+      : itemStore.listCharacterItems(bot.characterID, { locationID: shipID, flagID: itemStore.ITEM_FLAGS.CARGO_HOLD });
     const cargoCounts = new Map();
     for (const item of cargo) cargoCounts.set(Number(item.typeID), (cargoCounts.get(Number(item.typeID)) || 0) + getInventory().unitsOf(item));
     const requiredCargo = new Map();
     for (const typeID of currentRung.cargoTypeIDs || []) requiredCargo.set(typeID, (requiredCargo.get(typeID) || 0) + 1);
-    const missingCargo = [...requiredCargo].some(([typeID, count]) => (cargoCounts.get(typeID) || 0) < count);
-    const bay = itemStore.listCharacterItems(bot.characterID, {
-      locationID: shipID,
-      flagID: itemStore.ITEM_FLAGS.DRONE_BAY,
-    });
+    const missingCargo = [...requiredCargo].some(([typeID, count]) => (cargoCounts.get(typeID) || 0) < count) || Boolean(typeof fitDoctrines === "function" && fitDoctrines()?.needsReplenishment(bot, currentRung, shipID));
+    const bay = typeof listItemsAtLocation === "function"
+      ? listItemsAtLocation(itemStore, bot.characterID, shipID, itemStore.ITEM_FLAGS.DRONE_BAY)
+      : itemStore.listCharacterItems(bot.characterID, { locationID: shipID, flagID: itemStore.ITEM_FLAGS.DRONE_BAY });
     const counts = new Map();
     for (const item of bay) counts.set(Number(item.typeID), (counts.get(Number(item.typeID)) || 0) + getInventory().unitsOf(item));
     const required = new Map();
@@ -1916,7 +2831,7 @@ function startCombatReplenishment(combatOperation, bot) {
   const upgrade = buildCombatReplenishmentOperation(combatOperation, bot, rung,
     findUpgradeMarketStation(bot, rung), balance);
   record(upgrade, `Replacing missing combat-fit parts for ${upgrade.resumeCombat.siteLabel || "the active anomaly"}; the original site will resume after fitting.`);
-  saveOperation(upgrade);
+  (typeof saveOperationAsyncFlush === "function" ? saveOperationAsyncFlush : saveOperation)(upgrade);
   return upgrade;
 }
 
@@ -1945,7 +2860,9 @@ function buildCombatReplenishmentOperation(combatOperation, bot, rung, marketSta
     hullTypeID: rung.hullTypeID,
     moduleTypeIDs: [...(rung.moduleTypeIDs || [])],
     droneTypeIDs: [...(rung.droneTypeIDs || [])],
+    fighterTypeIDs: [...(rung.fighterTypeIDs || [])],
     cargoTypeIDs: [...(rung.cargoTypeIDs || [])],
+    fitCargoPlan: (rung.fitCargoPlan || []).map((entry) => ({ ...entry })),
     replenishOnly: true,
     marketStationID: normalizePositiveInteger(marketStationID),
     maxSpend: Math.round(balance * 100) / 100,
@@ -2040,22 +2957,32 @@ function findUpgradeMarketStation(bot, rungOrOperation) {
 function retargetUnpurchasedUpgrade(characterID, stationID) {
   const id = normalizePositiveInteger(characterID);
   const destinationID = normalizePositiveInteger(stationID);
-  if (!id || !destinationID || runningBots.has(id)) return { success: false, reason: "action-in-progress" };
+  if (!id || !destinationID || runningBots.has(id) || interruptions.isBusy(id) ||
+      interruptions.hasPending(id)) return { success: false, reason: "action-in-progress" };
   const operation = getOperation(id);
   if (!operation || operation.kind !== "upgrade" || !ACTIVE_STATUSES.has(operation.status) ||
       operation.pending || Number(operation.spent) > 0 || Number(operation.newShipID) > 0 ||
       !["to-market", "buy"].includes(operation.stage)) return { success: false, reason: "upgrade-not-retargetable" };
   if (Number(operation.marketStationID) === destinationID) return { success: true, unchanged: true, operation };
+  const sourceStationID = normalizePositiveInteger(operation.sourceStationID);
+  if ((operation.modulesInTransit || sourceStationID > 0) && destinationID !== sourceStationID) {
+    return { success: false, reason: "upgrade-source-locked" };
+  }
   if (operation.routeTaskID) {
     const task = getTasks().getTask(operation.routeTaskID);
     if (task && task.status === "running") return { success: false, reason: "route-in-progress" };
-    if (task && ["queued", "leased"].includes(task.status)) getTasks().cancelTask(task.taskID);
+    if (task && ["queued", "leased"].includes(task.status)) {
+      const canceled = getTasks().cancelTask(task.taskID, { flush: false });
+      if (!canceled || !canceled.success) return { success: false, reason: "route-in-progress" };
+    }
   }
   operation.marketStationID = destinationID;
   operation.stage = "to-market";
   operation.routeTaskID = null;
-  record(operation, `Changed the unpurchased upgrade destination to station ${destinationID}, where market supply is available.`);
-  saveOperation(operation);
+  record(operation, sourceStationID === destinationID
+    ? `Restored confirmed hull source station ${destinationID}; the upgrade kit continues to its purchase destination.`
+    : `Changed the unpurchased upgrade destination to station ${destinationID}, where market supply is available.`);
+  (typeof saveOperationAsyncFlush === "function" ? saveOperationAsyncFlush : saveOperation)(operation);
   return { success: true, operation };
 }
 
@@ -2071,7 +2998,7 @@ function queueUpgradeForMarketCapacity(characterID, reason, retryAfterAtMs = Dat
   if (operation.routeTaskID) {
     const task = getTasks().getTask(operation.routeTaskID);
     if (task && task.status === "running") return { success: false, reason: "route-in-progress" };
-    if (task && ["queued", "leased"].includes(task.status)) getTasks().cancelTask(task.taskID);
+    if (task && ["queued", "leased"].includes(task.status)) getTasks().cancelTask(task.taskID, { flush: false });
   }
   operation.status = "stopped";
   operation.loadSheddingPaused = false;
@@ -2080,34 +3007,66 @@ function queueUpgradeForMarketCapacity(characterID, reason, retryAfterAtMs = Dat
   operation.routeTaskID = null;
   operation.marketCapacityRetryAtMs = Math.max(Date.now() + 30_000, Number(retryAfterAtMs) || 0);
   record(operation, `${reason} The purchase has not started; the pilot can resume productive work while waiting for market capacity.`);
-  saveOperation(operation);
+  (typeof saveOperationAsyncFlush === "function" ? saveOperationAsyncFlush : saveOperation)(operation);
   return { success: true, operation };
 }
 
-function hasRoleShipFit(bot, role, options = {}) {
-  const ladder = (SHIP_LADDER[role] || []).map(resolveShipLadderRung).filter(Boolean);
-  const character = getCharacterRecord(bot && bot.characterID) || {};
-  const rung = ladder.find((entry) => Number(entry.hullTypeID) === Number(character.shipTypeID));
-  if (!rung || !canUseRung(bot, rung)) return false;
-  const itemStore = require("../inventory/itemStore");
-  const fitting = require("../fitting/liveFittingState");
-  const shipID = Number(character.shipID) || 0;
-  const fitted = itemStore.listCharacterItems(bot.characterID, { locationID: shipID })
-    .filter((item) => fitting.isFittedModuleItem(item));
+async function queueUpgradeForMarketCapacityDurable(characterID, reason, retryAfterAtMs = Date.now() + 5 * 60 * 1000) {
+  beginFlushBatch();
+  try {
+    return queueUpgradeForMarketCapacity(characterID, reason, retryAfterAtMs);
+  } finally {
+    await endFlushBatchDurable();
+  }
+}
+
+function shipMatchesRungModules(fitted, fitting, rung) {
   const fittedCounts = new Map();
   for (const item of fitted) fittedCounts.set(Number(item.typeID), (fittedCounts.get(Number(item.typeID)) || 0) + 1);
   for (const typeID of rung.moduleTypeIDs || []) {
     const candidates = fitted.filter((item) => Number(item.typeID) === Number(typeID));
-    const count = fittedCounts.get(Number(typeID)) || 0;
-    if (count <= 0) return false;
+    let count = fittedCounts.get(Number(typeID)) || 0;
+    if (count <= 0) {
+      // Accept graceful T2->T1 substituted modules as well.
+      const fallbacks = (typeof fitDoctrines === "function" && fitDoctrines()?.progression?.MODULE_SUBSTITUTIONS?.[Number(typeID)]) || [];
+      const subID = fallbacks.find((altID) => (fittedCounts.get(Number(altID)) || 0) > 0);
+      if (!subID) return false;
+      const subCandidates = fitted.filter((item) => Number(item.typeID) === Number(subID));
+      count = fittedCounts.get(Number(subID)) || 0;
+      fittedCounts.set(Number(subID), count - 1);
+      const subMod = subCandidates[subCandidates.length - count];
+      if (subMod && !fitting.isEffectivelyOnlineModule(subMod)) return false;
+      continue;
+    }
     fittedCounts.set(Number(typeID), count - 1);
     const module = candidates[candidates.length - count];
     if (module && !fitting.isEffectivelyOnlineModule(module)) return false;
   }
-  const bay = itemStore.listCharacterItems(bot.characterID, {
-    locationID: shipID,
-    flagID: itemStore.ITEM_FLAGS.DRONE_BAY,
-  });
+  return true;
+}
+
+function hasRoleShipFit(bot, role, options = {}) {
+  // A fleet command ship (Orca, Rorqual) is a mining ship for every purpose.
+  if (role === "mining" && hasRoleShipFit(bot, "mining-command", options)) return true;
+  const character = getCharacterRecord(bot && bot.characterID) || {};
+  const candidateRungs = (typeof matchingRoleRungs === "function"
+    ? matchingRoleRungs(bot, role, character.shipTypeID)
+    : (SHIP_LADDER[role] || []).map(resolveShipLadderRung).filter((entry) => entry && Number(entry.hullTypeID) === Number(character.shipTypeID)))
+    .filter((entry) => canUseRung(bot, entry));
+  if (!candidateRungs.length) return false;
+  const itemStore = require("../inventory/itemStore");
+  const fitting = require("../fitting/liveFittingState");
+  const shipID = Number(character.shipID) || 0;
+  const fitted = listItemsAtLocation(itemStore, bot.characterID, shipID)
+    .filter((item) => fitting.isFittedModuleItem(item));
+  const rung = candidateRungs.find((entry) => shipMatchesRungModules(fitted, fitting, entry));
+  if (!rung) return false;
+  const bay = listItemsAtLocation(
+    itemStore,
+    bot.characterID,
+    shipID,
+    itemStore.ITEM_FLAGS.DRONE_BAY,
+  );
   // Launched drones belong to this fit too. Read the live scene rather than
   // treating a normal launch as a missing-drone casualty on the next hit.
   let entity = null;
@@ -2129,18 +3088,26 @@ function hasRoleShipFit(bot, role, options = {}) {
   for (const item of availableDrones) droneCounts.set(Number(item.typeID), (droneCounts.get(Number(item.typeID)) || 0) + getInventory().unitsOf(item));
   const requiredDrones = new Map();
   for (const typeID of rung.droneTypeIDs || []) requiredDrones.set(Number(typeID), (requiredDrones.get(Number(typeID)) || 0) + 1);
-  if (options.allowPartialDrones === true) {
+  if (options.allowPartialDrones === true && requiredDrones.size > 0) {
     if (![...requiredDrones].some(([typeID]) => (droneCounts.get(typeID) || 0) > 0)) return false;
   } else if ([...requiredDrones].some(([typeID, quantity]) => (droneCounts.get(typeID) || 0) < quantity)) return false;
-  const cargo = itemStore.listCharacterItems(bot.characterID, {
-    locationID: shipID,
-    flagID: itemStore.ITEM_FLAGS.CARGO_HOLD,
-  });
+  const cargo = listItemsAtLocation(
+    itemStore,
+    bot.characterID,
+    shipID,
+    itemStore.ITEM_FLAGS.CARGO_HOLD,
+  );
   const cargoCounts = new Map();
   for (const item of cargo) cargoCounts.set(Number(item.typeID), (cargoCounts.get(Number(item.typeID)) || 0) + getInventory().unitsOf(item));
   const requiredCargo = new Map();
   for (const typeID of rung.cargoTypeIDs || []) requiredCargo.set(Number(typeID), (requiredCargo.get(Number(typeID)) || 0) + 1);
   if ([...requiredCargo].some(([typeID, quantity]) => (cargoCounts.get(typeID) || 0) < quantity)) return false;
+  // Community fits only need some of each charge left; guns empty it as they fire.
+  const fitCharges = rung.fitCargoPlan || [];
+  if (fitCharges.length && !fitCharges.some((entry) => (cargoCounts.get(Number(entry.typeID)) || 0) > 0)) return false;
+  // Doctrine ships restock ammunition once any charge type is under a third
+  // of what they carry out (three fights' worth).
+  if (rung.doctrine && fitCharges.some((entry) => (cargoCounts.get(Number(entry.typeID)) || 0) < Number(entry.quantity) / 3)) return false;
   if (["security", "piracy"].includes(role)) {
     const requiredDroneTypes = new Map();
     for (const typeID of rung.droneTypeIDs || []) requiredDroneTypes.set(Number(typeID), (requiredDroneTypes.get(Number(typeID)) || 0) + 1);
@@ -2167,11 +3134,17 @@ function hasRoleShipFit(bot, role, options = {}) {
 
 function getRoleShipFitProfile(bot, role) {
   const character = getCharacterRecord(bot && bot.characterID) || {};
-  const rung = (SHIP_LADDER[role] || []).map(resolveShipLadderRung).filter(Boolean)
-    .find((entry) => Number(entry.hullTypeID) === Number(character.shipTypeID));
-  if (!rung) return null;
+  const candidateRungs = typeof matchingRoleRungs === "function"
+    ? matchingRoleRungs(bot, role, character.shipTypeID)
+    : (SHIP_LADDER[role] || []).map(resolveShipLadderRung).filter((entry) => entry && Number(entry.hullTypeID) === Number(character.shipTypeID));
+  if (!candidateRungs.length) return null;
   const itemStore = require("../inventory/itemStore");
+  const fitting = require("../fitting/liveFittingState");
   const shipID = Number(character.shipID) || 0;
+  const fitted = shipID
+    ? listItemsAtLocation(itemStore, bot.characterID, shipID).filter((item) => fitting.isFittedModuleItem(item))
+    : [];
+  const rung = candidateRungs.find((entry) => shipMatchesRungModules(fitted, fitting, entry)) || candidateRungs[0];
   const shipItem = itemStore.findItemById(shipID) || {};
   const entity = {
     itemID: shipID,
@@ -2191,11 +3164,31 @@ function getRoleShipFitProfile(bot, role) {
     ...rung,
     droneControlRange: fitSnapshot.success ? fitSnapshot.fit.droneControlRange : null,
     shieldResistances: fitSnapshot.success ? fitSnapshot.fit.shieldResistances : {},
+    tankResistances: fitSnapshot.success ? fitSnapshot.fit.tankResistances : {},
     requiredDroneTypes: (rung.droneTypeIDs || []).reduce((counts, typeID) => {
       counts.set(Number(typeID), (counts.get(Number(typeID)) || 0) + 1);
       return counts;
     }, new Map()),
   };
+}
+
+function maybeRaiseAutonomousUpgradeSpendCap(operation, bot, stationID, additionalNeededSpend) {
+  if (!operation || operation.kind !== "upgrade" || operation.autonomous !== true ||
+      operation.explicitMaxSpend === true || operation.warMobilizationSupportID) {
+    return;
+  }
+  const walletBalance = Number(require("../account/walletState").getCharacterWallet(bot.characterID)?.balance) || 0;
+  if (!(walletBalance >= additionalNeededSpend)) return;
+  const packageSpec = operation.replenishOnly === true && !operation.resumeCombat && Number(operation.spent) > 0
+    ? { ...operation, replenishOnly: false }
+    : operation;
+  const fairPackageCeiling = getRequiredUpgradeBalance(packageSpec, bot, stationID);
+  const verifiedCeiling = Math.max(Number(operation.maxSpend) || 0, fairPackageCeiling);
+  const maxAffordable = (Number(operation.spent) || 0) + walletBalance;
+  const targetCap = Math.round(Math.min(maxAffordable, verifiedCeiling) * 100) / 100;
+  if (targetCap > (Number(operation.maxSpend) || 0)) {
+    operation.maxSpend = targetCap;
+  }
 }
 
 async function buyUnits(operation, bot, typeID, needed, stationID = operation.marketStationID) {
@@ -2224,15 +3217,16 @@ async function buyUnits(operation, bot, typeID, needed, stationID = operation.ma
     const jitaSeedStationID = typeof economy.findBestJitaSeedStation === "function"
       ? Number(economy.findBestJitaSeedStation([{ typeID, quantity: needed }], isJitaSource ? [stationID] : [])) || 0
       : 0;
-    const jita = Number(economy.JITA_BUY_STATION_ID) || 0;
+    const verifiedSourceStationID = Number(regional.bestAsk && regional.bestAsk.stationID) || jitaSeedStationID || 0;
     return {
       unavailable: true,
-      sourceAvailable: Boolean(regional.bestAsk || jitaSeedStationID || (!isJitaSource && jita)),
-      sourceStationID: Number(regional.bestAsk && regional.bestAsk.stationID) || jitaSeedStationID || (isJitaSource ? 0 : jita),
+      sourceAvailable: Boolean(verifiedSourceStationID),
+      sourceStationID: verifiedSourceStationID,
       error: `No sell orders for ${typeID} at ${stationID}${jitaSeedStationID && isJitaSource ? `; trying stocked Jita station ${jitaSeedStationID}` : ""}.`,
     };
   }
   const price = quote.bestAsk.price;
+  if (typeof maybeRaiseAutonomousUpgradeSpendCap === "function") maybeRaiseAutonomousUpgradeSpendCap(operation, bot, stationID, price * needed);
   const remaining = operation.maxSpend - operation.spent;
   const quantity = Math.min(needed, quote.bestAsk.quantity, Math.floor((remaining + 0.0001) / price));
   if (quantity <= 0) return { error: `The ${operation.maxSpend.toFixed(2)} ISK limit does not cover ${typeID} at ${price.toFixed(2)} ISK per unit.` };
@@ -2247,7 +3241,7 @@ async function buyUnits(operation, bot, typeID, needed, stationID = operation.ma
     baselineBalance: Number(require("../account/walletState").getCharacterWallet(bot.characterID)?.balance) || 0,
     startedAt: new Date().toISOString(),
   };
-  saveOperation(operation);
+  await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
   const result = await trade.buy(bot.characterName, typeID, quantity, price);
   if (!result.success && result.outcomeUnknown) return { review: result.message };
   const spent = Number(result.spent ?? result.observedSpent) || 0;
@@ -2258,12 +3252,12 @@ async function buyUnits(operation, bot, typeID, needed, stationID = operation.ma
     // matching item appeared in inventory. Preserve the pending marker for
     // operator reconciliation; never retry or release this uncertain spend.
     operation.pending = { ...operation.pending, outcomeUnknown: true };
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { review: `The market charged ${spent.toFixed(2)} ISK for ${typeID} but no units appeared in the hangar; verify the wallet and inventory before retrying.` };
   }
   operation.pending = null;
   if (!result.success && result.sourceAvailable) {
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { unavailable: true, sourceAvailable: true, sourceStationID: Number(result.sourceStationID), error: result.message };
   }
   if (!result.success) return { error: result.message };
@@ -2285,9 +3279,14 @@ async function buyUnits(operation, bot, typeID, needed, stationID = operation.ma
       error: `The quote at ${stationID} delivered no units; use verified non-Jita stock at ${regional.bestAsk.stationID}.`,
     };
   }
+  const fallbackJitaSeedStationID = typeof economy.findBestJitaSeedStation === "function"
+    ? Number(economy.findBestJitaSeedStation([{ typeID, quantity: needed }],
+      typeof economy.isJitaStation === "function" && economy.isJitaStation(stationID) ? [stationID] : [])) || 0
+    : 0;
   return {
     unavailable: true,
-    sourceStationID: Number(stationID) === Number(jita) ? 0 : Number(jita),
+    sourceAvailable: Boolean(fallbackJitaSeedStationID),
+    sourceStationID: fallbackJitaSeedStationID,
     error: `The market quote for ${typeID} at ${stationID} was not executable and no other non-Jita sell order remains.`,
   };
 }
@@ -2429,14 +3428,19 @@ function reconcileDominixMidSlots(operation, bot, session) {
   for (const module of surplus) {
     const broker = new (require("../inventory/invBrokerService"))();
     const previous = session.currentBoundObjectID;
+    let boundID = null;
     try {
       const bound = broker.Handle_GetInventory([stationID], session, null);
-      session.currentBoundObjectID = bound.value.value[0];
+      boundID = bound && bound.value && Array.isArray(bound.value.value) ? bound.value.value[0] : null;
+      session.currentBoundObjectID = boundID;
       broker.Handle_Add([Number(module.itemID), shipID], session, { flag: itemStore.ITEM_FLAGS.HANGAR, qty: 1 });
     } catch (error) {
       return `Could not return the surplus Dominix resistance module to the hangar: ${getSpace().describeError(error)}`;
     } finally {
       session.currentBoundObjectID = previous;
+      if (boundID && typeof broker._unbindInventoryObject === "function") {
+        try { broker._unbindInventoryObject(boundID, session); } catch (_) {}
+      }
     }
     const moved = itemStore.findItemById(Number(module.itemID));
     if (!moved || Number(moved.locationID) !== stationID || Number(moved.flagID) !== itemStore.ITEM_FLAGS.HANGAR) {
@@ -2452,12 +3456,38 @@ async function advanceUpgrade(operation, bot) {
   const inventory = getInventory();
   const itemStore = require("../inventory/itemStore");
   if (operation.pending && operation.pending.action === "buy") {
-    return block(operation, "review", "A purchase was not confirmed after a restart; check the hangar and wallet before resuming the operation.");
+    return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "review", "A purchase was not confirmed after a restart; check the hangar and wallet before resuming the operation.");
   }
   migrateLegacyDominixFit(operation);
   if (operation.kind === "upgrade") {
     const slotError = upgradeSlotError(operation);
-    if (slotError) return block(operation, "blocked", slotError);
+    if (slotError) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", slotError);
+    // A purchase trip that makes no progress (same stage, same system) for an
+    // hour gives up; the hull is skipped for a while so the bot works instead.
+    const here = getCharacterRecord(bot.characterID) || {};
+    const mark = `${operation.stage}|${Number(here.solarSystemID) || 0}|${Number(here.stationID || here.structureID) || 0}`;
+    if (operation.progressMark !== mark || !Number(operation.progressAtMs)) {
+      operation.progressMark = mark;
+      operation.progressAtMs = Date.now();
+      saveOperation(operation);
+    } else if (["to-market", "buy", "collect-hull"].includes(operation.stage) &&
+        Date.now() - Number(operation.progressAtMs) > UPGRADE_STALL_MS) {
+      // With GM assistance on, a docked pilot gets the ship where it is (paid
+      // from its wallet at market prices) instead of giving up.
+      const dockedAt = Number(here.stationID || here.structureID) || 0;
+      let gm = null;
+      try { gm = require("./playerBotGmOutfitRuntime"); } catch (_) { gm = null; }
+      if (dockedAt && gm && typeof gm.enabled === "function" && gm.enabled()) {
+        const rung = { ...operation, name: String(operation.name || "ship") };
+        const role = operation.role || "security";
+        const outcome = block(operation, "blocked", `No progress in the ${operation.stage} stage for an hour; GM assistance supplies ${rung.name} at ${dockedAt}.`);
+        const later = setTimeout(() => { gm.outfit(bot, { role, rung, stationID: dockedAt, catalog: false }).catch(() => {}); }, 5_000);
+        if (later.unref) later.unref();
+        return outcome;
+      }
+      noteDoctrineMiss(bot.characterID, operation.hullTypeID);
+      return block(operation, "blocked", `No progress in the ${operation.stage} stage for an hour; giving up on ${operation.name} for now.`);
+    }
   }
   // A capsule-recovery or security upgrade can already be active when the
   // corporation receives its first-war grant. Extend its existing spend cap
@@ -2476,7 +3506,7 @@ async function advanceUpgrade(operation, bot) {
         operation.warSupportBaselineSpent = Number(operation.spent) || 0;
         operation.maxSpend = Math.round(((Number(operation.maxSpend) || 0) + reservation.reservedAmount) * 100) / 100;
         record(operation, `First-war ship stipend added ${reservation.reservedAmount.toFixed(2)} ISK to this existing combat fitting operation.`);
-        saveOperation(operation);
+        await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       }
     }
   }
@@ -2486,30 +3516,30 @@ async function advanceUpgrade(operation, bot) {
     if (operation.modulesInTransit) {
       for (const { typeID } of getUpgradePackageNeeds({ ...operation, replenishOnly: true })) {
         inventory.unloadCargo(bot, typeID);
-        if (inventory.countCargo(bot, typeID) > 0) return block(operation, "holding", `Could not unload module ${typeID} for the upgrade.`);
+        if (inventory.countCargo(bot, typeID) > 0) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `Could not unload module ${typeID} for the upgrade.`);
       }
       operation.modulesInTransit = false;
     }
     operation.stage = "buy";
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
   }
   if (["buy", "board", "fit", "fetch-parts"].includes(operation.stage) && !canUseRung(bot, operation)) {
     return operation.kind === "fit"
-      ? block(operation, "blocked", `Required skills are missing to fly or fit the saved ${operation.name} fitting; the bot keeps its previous ship.`)
+      ? await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", `Required skills are missing to fly or fit the saved ${operation.name} fitting; the bot keeps its previous ship.`)
       : deferUpgradeForSkills(operation, bot);
   }
   if (operation.kind === "upgrade" && operation.stage === "buy" && !operation.replenishOnly) {
     const session = getSpace().getActorSession(bot);
     if (Number(session.shipTypeID) === Number(operation.hullTypeID)) {
       operation.replenishOnly = true;
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     } else {
       const hull = findReusableUpgradeHull(bot, operation);
       if (hull) {
         operation.reuseShipID = Number(hull.itemID);
         operation.reuseStationID = Number(hull.locationID);
         operation.stage = "collect-hull";
-        saveOperation(operation);
+        await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       }
     }
   }
@@ -2520,16 +3550,16 @@ async function advanceUpgrade(operation, bot) {
     if (Number(session.shipID) !== operation.reuseShipID) {
       const hull = inventory.listHangar(bot, operation.reuseStationID, operation.hullTypeID)
         .find(item => Number(item.itemID) === operation.reuseShipID);
-      if (!hull) return block(operation, "blocked", "Reserved hull is no longer in the owner's station hangar.");
+      if (!hull) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", "Reserved hull is no longer in the owner's station hangar.");
       operation.previousShipID = Number(session.shipID);
       const boarded = boardShip(bot, hull);
-      if (boarded.error) return block(operation, "blocked", boarded.error);
+      if (boarded.error) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", boarded.error);
     }
     operation.targetShipID = operation.reuseShipID;
     operation.replenishOnly = true;
     operation.stage = "to-market";
     record(operation, `Reusing owned ship ${operation.targetShipID} from station ${operation.reuseStationID}.`);
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
   if (operation.stage === "buy") {
@@ -2541,7 +3571,7 @@ async function advanceUpgrade(operation, bot) {
       for (const typeID of replenishedTypes) {
         const unloaded = inventory.unloadCargo(bot, typeID);
         if (!unloaded.success || inventory.countCargo(bot, typeID) > 0) {
-          return block(operation, "holding", `Could not move carried replacement part ${typeID} into the station hangar.`);
+          return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `Could not move carried replacement part ${typeID} into the station hangar.`);
         }
       }
       const shipID = Number(getSpace().getActorSession(bot).shipID) || 0;
@@ -2584,8 +3614,8 @@ async function advanceUpgrade(operation, bot) {
       const have = inventory.countHangar(bot, station, typeID) +
         (Number(onShipCounts.get(Number(typeID))) || 0) + cargoOwned;
       if (have >= count) continue;
-      const result = await buyUnits(operation, bot, typeID, count - have);
-      if (result.review) return block(operation, "review", result.review);
+      const result = await buyUnits(operation, bot, typeID, count - have, station);
+      if (result.review) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "review", result.review);
       if ((result.unavailable || result.sourceAvailable) && Number(result.sourceStationID) > 0) {
         const sourceStationID = Number(result.sourceStationID);
         if (Number(typeID) === Number(operation.hullTypeID)) {
@@ -2597,18 +3627,26 @@ async function advanceUpgrade(operation, bot) {
           operation.fetchParts = { typeID: Number(typeID), quantity: count - have, sourceStationID };
           record(operation, `Module ${typeID} is unavailable at ${station}; fetching ${count - have} from source ${sourceStationID}.`);
         }
-        saveOperation(operation);
+        await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
         return { delayMs: STEP_DELAY_MS };
       }
-      if (result.unavailable) return block(operation, "blocked", `${result.error} The upgrade is paused and the bot can do other work.`);
-      if (result.error) return block(operation, "blocked", `${result.error} The upgrade is paused and the bot can do other work.`);
-      if (!(result.bought > 0)) return block(operation, "holding", `The market did not deliver ${typeID}; waiting before retrying.`);
+      if (result.unavailable && Number(typeID) !== Number(operation.hullTypeID)) {
+        const subID = (typeof fitDoctrines === "function" && fitDoctrines()?.trySubstituteModule(operation, typeID)) || 0;
+        if (subID > 0) {
+          record(operation, `Module ${typeID} is out of stock; substituting compatible module ${subID}.`);
+          await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
+          return { delayMs: STEP_DELAY_MS };
+        }
+      }
+      if (result.unavailable) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", `${result.error} The upgrade is paused and the bot can do other work.`);
+      if (result.error) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", `${result.error} The upgrade is paused and the bot can do other work.`);
+      if (!(result.bought > 0)) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `The market did not deliver ${typeID}; waiting before retrying.`);
       record(operation, `Bought ${result.bought}× ${typeID}; spent ${operation.spent.toFixed(2)} ISK.`);
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs: STEP_DELAY_MS };
     }
     operation.stage = "board";
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
   }
   if (operation.stage === "move-kit-to-jita") operation.sourceStationID = require("./playerBotEconomyRuntime").JITA_BUY_STATION_ID;
   if (["move-kit-to-jita", "move-kit-to-source"].includes(operation.stage)) {
@@ -2621,21 +3659,21 @@ async function advanceUpgrade(operation, bot) {
         const missing = expected - inventory.countCargo(bot, numericType);
         if (missing <= 0) break;
         const loaded = inventory.loadToCargo(bot, stack.itemID, missing);
-        if (!loaded.success) return block(operation, "holding", `Could not move part ${numericType} to source ${sourceStationID}: ${loaded.message}`);
+        if (!loaded.success) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `Could not move part ${numericType} to source ${sourceStationID}: ${loaded.message}`);
       }
-      if (inventory.countCargo(bot, numericType) < expected) return block(operation, "holding", `Could not load all units of ${numericType} for source ${sourceStationID}.`);
+      if (inventory.countCargo(bot, numericType) < expected) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `Could not load all units of ${numericType} for source ${sourceStationID}.`);
     }
     operation.marketStationID = sourceStationID;
     operation.modulesInTransit = true;
     operation.stage = "to-market";
     record(operation, `Loaded owned parts; moving the upgrade kit to ${operation.marketStationID}.`);
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
   if (operation.stage === "fetch-parts") {
     const jita = require("./playerBotEconomyRuntime").JITA_BUY_STATION_ID;
     const part = operation.fetchParts;
-    if (!part || !Number(part.typeID) || !Number(part.quantity)) return block(operation, "blocked", "Missing the type or quantity for the requested item.");
+    if (!part || !Number(part.typeID) || !Number(part.quantity)) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", "Missing the type or quantity for the requested item.");
     const sourceStationID = Number(part.sourceStationID) || jita;
     // Keep the fitted hull with the pilot while sourcing a module from another
     // station. Capsule recovery can buy the hull at the hub, then discover
@@ -2653,14 +3691,14 @@ async function advanceUpgrade(operation, bot) {
         const hubStep = await travelToStation(operation, bot, operation.marketStationID);
         if (hubStep) return hubStep;
         const availableHull = inventory.listHangar(bot, operation.marketStationID, operation.hullTypeID)[0];
-        if (!availableHull) return block(operation, "holding", `The ${operation.name || "upgrade"} hull is no longer in the hangar at ${operation.marketStationID}.`);
+        if (!availableHull) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `The ${operation.name || "upgrade"} hull is no longer in the hangar at ${operation.marketStationID}.`);
         operation.previousShipID = activeShipID || null;
         operation.targetShipID = Number(availableHull.itemID);
-        saveOperation(operation);
+        await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
         const boarded = boardShip(bot, availableHull);
-        if (boarded.error) return block(operation, "holding", `Could not board ${operation.name || "upgrade"} hull before fetching modules: ${boarded.error}.`);
+        if (boarded.error) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `Could not board ${operation.name || "upgrade"} hull before fetching modules: ${boarded.error}.`);
         record(operation, `Boarded ${operation.name || "upgrade"} hull ${operation.targetShipID} before fetching modules from ${sourceStationID}.`);
-        saveOperation(operation);
+        await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
         return { delayMs: STEP_DELAY_MS };
       }
     }
@@ -2669,11 +3707,11 @@ async function advanceUpgrade(operation, bot) {
     const owned = inventory.countHangar(bot, sourceStationID, part.typeID) + inventory.countCargo(bot, part.typeID);
     if (owned < part.quantity) {
       const result = await buyUnits(operation, bot, part.typeID, part.quantity - owned, sourceStationID);
-      if (result.review) return block(operation, "review", result.review);
+      if (result.review) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "review", result.review);
       if (result.unavailable) {
         if (result.sourceStationID && Number(result.sourceStationID) !== sourceStationID) {
           part.sourceStationID = Number(result.sourceStationID);
-          saveOperation(operation);
+          await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
           return { delayMs: STEP_DELAY_MS };
         }
         part.quantity = owned;
@@ -2681,19 +3719,19 @@ async function advanceUpgrade(operation, bot) {
         if (!owned) {
           operation.stage = "return-parts";
           record(operation, `No stock for ${part.typeID} at the selected source; returning to the hub and deferring the upgrade.`);
-          saveOperation(operation);
+          await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
           return { delayMs: STEP_DELAY_MS };
         }
       } else {
         if (result.sourceAvailable && result.sourceStationID) {
           part.sourceStationID = Number(result.sourceStationID);
-          saveOperation(operation);
+          await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
           return { delayMs: STEP_DELAY_MS };
         }
-        if (result.error) return block(operation, "blocked", `${result.error} The upgrade is paused and the bot can do other work.`);
-        if (!(result.bought > 0)) return block(operation, "holding", `The market did not deliver ${part.typeID}; waiting before retrying.`);
+        if (result.error) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", `${result.error} The upgrade is paused and the bot can do other work.`);
+        if (!(result.bought > 0)) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `The market did not deliver ${part.typeID}; waiting before retrying.`);
         record(operation, `Bought ${result.bought}× ${part.typeID} at ${sourceStationID}; spent ${operation.spent.toFixed(2)} ISK.`);
-        saveOperation(operation);
+        await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
         return { delayMs: STEP_DELAY_MS };
       }
     }
@@ -2701,26 +3739,26 @@ async function advanceUpgrade(operation, bot) {
       const missing = Number(part.quantity) - inventory.countCargo(bot, part.typeID);
       if (missing <= 0) break;
       const loaded = inventory.loadToCargo(bot, stack.itemID, missing);
-      if (!loaded.success) return block(operation, "holding", `Could not load ${part.typeID}: ${loaded.message}`);
+      if (!loaded.success) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `Could not load ${part.typeID}: ${loaded.message}`);
     }
-    if (inventory.countCargo(bot, part.typeID) < part.quantity) return block(operation, "holding", `Could not load all units of ${part.typeID}.`);
+    if (inventory.countCargo(bot, part.typeID) < part.quantity) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `Could not load all units of ${part.typeID}.`);
     operation.stage = "return-parts";
     record(operation, `Loaded ${part.typeID} for ${operation.marketStationID}.`);
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
   if (operation.stage === "return-parts") {
     const step = await travelToStation(operation, bot, operation.marketStationID);
     if (step) return step;
     const part = operation.fetchParts;
-    if (!part || !Number(part.typeID)) return block(operation, "blocked", "Missing the type for the delivered item.");
+    if (!part || !Number(part.typeID)) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", "Missing the type for the delivered item.");
     inventory.unloadCargo(bot, part.typeID);
-    if (inventory.countCargo(bot, part.typeID) > 0) return block(operation, "holding", `Could not unload ${part.typeID} at ${operation.marketStationID}.`);
+    if (inventory.countCargo(bot, part.typeID) > 0) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `Could not unload ${part.typeID} at ${operation.marketStationID}.`);
     operation.fetchParts = null;
     operation.stage = "buy";
-    if (part.deferAfterReturn) return block(operation, "blocked", `Jita has no more units of ${part.typeID}; the upgrade is deferred and the bot can do other work.`);
+    if (part.deferAfterReturn) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", `Jita has no more units of ${part.typeID}; the upgrade is deferred and the bot can do other work.`);
     record(operation, `Delivered ${part.typeID} to ${operation.marketStationID}.`);
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
   if (operation.stage === "board") {
@@ -2728,20 +3766,20 @@ async function advanceUpgrade(operation, bot) {
     if (operation.replenishOnly && Number(session.shipTypeID) === Number(operation.hullTypeID)) {
       operation.newShipID = Number(session.shipID) || null;
       operation.stage = "fit";
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs: STEP_DELAY_MS };
     }
     if (operation.targetShipID && Number(session.shipID) === Number(operation.targetShipID)) {
       operation.newShipID = Number(operation.targetShipID);
       operation.stage = "fit";
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs: STEP_DELAY_MS };
     }
     const hull = inventory.listHangar(bot, operation.marketStationID, operation.hullTypeID)[0];
-    if (!hull) return block(operation, "blocked", "The purchased ship is not in the hangar.");
+    if (!hull) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", "The purchased ship is not in the hangar.");
     operation.previousShipID = Number(session.shipID) || null;
     operation.targetShipID = Number(hull.itemID);
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     const ShipService = require("../ship/shipService");
     const ships = new ShipService();
     try {
@@ -2752,19 +3790,19 @@ async function advanceUpgrade(operation, bot) {
       const reason = getSpace().describeError(error);
       if (reason.includes("ShipHasSkillPrerequisites")) {
         return operation.kind === "fit"
-          ? block(operation, "blocked", `Required ship skills are missing for ${operation.name}; the previous ship remains available.`)
+          ? await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", `Required ship skills are missing for ${operation.name}; the previous ship remains available.`)
           : deferUpgradeForSkills(operation, bot);
       }
-      return block(operation, "holding", `The ship service could not assemble ${operation.name}: ${reason}.`);
+      return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `The ship service could not assemble ${operation.name}: ${reason}.`);
     }
     const character = getCharacterRecord(bot.characterID) || {};
     if (Number(character.shipID) !== Number(hull.itemID)) {
-      return block(operation, "holding", `${bot.characterName} did not board ${operation.name}.`);
+      return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `${bot.characterName} did not board ${operation.name}.`);
     }
     operation.newShipID = Number(character.shipID) || Number(hull.itemID);
     operation.stage = "fit";
     record(operation, `Boarded the new ${operation.name} (${operation.newShipID}).`);
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
   if (operation.stage === "fit") {
@@ -2842,12 +3880,17 @@ async function advanceUpgrade(operation, bot) {
       try {
         const broker = new (require("../inventory/invBrokerService"))();
         const previous = session.currentBoundObjectID;
-        const bound = broker.Handle_GetInventoryFromId([shipID], session, null);
-        session.currentBoundObjectID = bound.value.value[0];
+        let boundID = null;
         try {
+          const bound = broker.Handle_GetInventoryFromId([shipID], session, null);
+          boundID = bound && bound.value && Array.isArray(bound.value.value) ? bound.value.value[0] : null;
+          session.currentBoundObjectID = boundID;
           broker.Handle_Add([Number(stack.itemID), operation.marketStationID], session, { flag, qty: 1 });
         } finally {
           session.currentBoundObjectID = previous;
+          if (boundID && typeof broker._unbindInventoryObject === "function") {
+            try { broker._unbindInventoryObject(boundID, session); } catch (_) {}
+          }
         }
         const installed = itemStore.listCharacterItems(bot.characterID, { locationID: shipID })
           .some((item) => fitting.isFittedModuleItem(item) && Number(item.typeID) === Number(typeID) && Number(item.flagID) === flag);
@@ -2860,7 +3903,7 @@ async function advanceUpgrade(operation, bot) {
         const reason = getSpace().describeError(error);
         if (reason.includes("FittingHasSkillPrerequisites")) {
           return operation.kind === "fit"
-            ? block(operation, "blocked", `Required skills changed while fitting ${operation.name}; the previous ship remains available.`)
+            ? await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", `Required skills changed while fitting ${operation.name}; the previous ship remains available.`)
             : deferUpgradeForSkills(operation, bot);
         }
         return failFit("holding", `Fitting module ${typeID} was rejected: ${reason}.`);
@@ -2949,8 +3992,16 @@ async function advanceUpgrade(operation, bot) {
         if (!loaded.success) return failFit("holding", `Could not load required cargo ${typeID}: ${loaded.message}`);
         missing -= Number(loaded.moved) || 0;
       }
-      if (inventory.countCargo(bot, typeID) < count) {
-        return failFit("holding", `The ship has ${inventory.countCargo(bot, typeID)}/${count} units of required cargo ${typeID}.`);
+      const have = inventory.countCargo(bot, typeID);
+      if (have < count) {
+        // Short of charges or spares: a pilot flies with a partial load
+        // (a quarter of the plan or more) instead of waiting on the market
+        // forever; below that it holds and the next step buys again.
+        if (have >= Math.max(1, Math.ceil(count * 0.25))) {
+          record(operation, `Flying with ${have}/${count} of cargo ${typeID}; the rest was not on the market.`);
+          continue;
+        }
+        return failFit("holding", `The ship has ${have}/${count} units of required cargo ${typeID}.`);
       }
     }
     const finalFittedItems = itemStore.listCharacterItems(bot.characterID, { locationID: shipID })
@@ -2963,7 +4014,35 @@ async function advanceUpgrade(operation, bot) {
         try {
           dogmaService.Handle_SetModuleOnline([shipID, Number(module.itemID)], session);
         } catch (error) {
-          return failFit("holding", `Could not online required module ${typeID}: ${getSpace().describeError(error)}.`);
+          // Out of CPU or powergrid: with GM assistance, plug in the fitting
+          // implants and try once more.
+          const implants = require("./playerBotImplantRuntime");
+          const shortage = implants.shortageOf(error);
+          const here = getCharacterRecord(bot.characterID) || {};
+          let retried = false;
+          if (shortage && implants.fitImplants(bot, shortage, Number(here.stationID || here.structureID) || 0) > 0) {
+            try {
+              dogmaService.Handle_SetModuleOnline([shipID, Number(module.itemID)], session);
+              retried = true;
+              record(operation, `GM assistance plugged in ${shortage === "cpu" ? "CPU" : "powergrid"} implants; module ${typeID} is online.`);
+            } catch (_) {
+              // The implants may only count once the pilot's attributes are
+              // read again: try on the next step before retiring the fit.
+              return failFit("holding", `GM assistance plugged in ${shortage === "cpu" ? "CPU" : "powergrid"} implants; module ${typeID} is tried again next step.`);
+            }
+          }
+          if (!retried && shortage) {
+            // Too much for the hull even with every skill (and implants with
+            // GM assistance): this fit is never used again, and the pilot
+            // picks another.
+            try {
+              const catalog = require("./playerBotFitCatalogRuntime");
+              catalog.rejectFit(operation.hullTypeID, operation.moduleTypeIDs, `${shortage} short on module ${typeID}`);
+              catalog.forget(bot, operation.hullTypeID);
+            } catch (_) { /* not a catalog fit */ }
+            return failFit("blocked", `Could not online required module ${typeID} (${shortage} short); this fit is retired and the pilot will pick another.`);
+          }
+          if (!retried) return failFit("holding", `Could not online required module ${typeID}: ${getSpace().describeError(error)}.`);
         }
       }
     }
@@ -2973,20 +4052,62 @@ async function advanceUpgrade(operation, bot) {
     if (finalOnlineFailures.length) {
       return failFit("holding", `${finalOnlineFailures.length} combat fit module(s) remain offline.`);
     }
+    // Load the guns and launchers from the cargo, as a pilot does before undocking.
+    try { require("./playerBotCombatRangeRuntime").loadEmptyWeapons(bot, session, shipID); } catch (_) { /* loaded in space instead */ }
+    try { if (typeof fitDoctrines === "function") fitDoctrines()?.prepareDockedAfterFit(bot, session, shipID); } catch (_) {}
     const resumed = prepareResumedCombat(operation);
     if (resumed) {
       record(resumed, `Combat fit replenished at ${operation.marketStationID}; returning to ${resumed.siteLabel || "the same anomaly"} to finish it.`);
-      saveOperation(resumed);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(resumed);
       return { delayMs: STEP_DELAY_MS, resumedCombat: true };
     }
     const droneCount = (operation.droneTypeIDs || []).length;
     if (operation.kind === "fit") {
       const fighterCount = (operation.fighterTypeIDs || []).length;
-      return finish(operation, `Fit completed: ${bot.characterName} is flying ${operation.name} (${operation.hullTypeID}) with ${operation.moduleTypeIDs.length} fitted module(s), ${droneCount} drone(s), and ${fighterCount} fighter(s); spent ${operation.spent.toFixed(2)} ISK.`);
+      return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, `Fit completed: ${bot.characterName} is flying ${operation.name} (${operation.hullTypeID}) with ${operation.moduleTypeIDs.length} fitted module(s), ${droneCount} drone(s), and ${fighterCount} fighter(s); spent ${operation.spent.toFixed(2)} ISK.`);
     }
-    return finish(operation, `Upgrade completed: ${bot.characterName} is flying ${operation.name} with ${operation.moduleTypeIDs.length} module(s) and ${droneCount} drone(s) (${fittedNow} modules newly fitted); spent ${operation.spent.toFixed(2)} ISK.`);
+    return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, `Upgrade completed: ${bot.characterName} is flying ${operation.name} with ${operation.moduleTypeIDs.length} module(s) and ${droneCount} drone(s) (${fittedNow} modules newly fitted); spent ${operation.spent.toFixed(2)} ISK.`);
   }
-  return block(operation, "blocked", `Unknown upgrade stage ${operation.stage}.`);
+  return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", `Unknown upgrade stage ${operation.stage}.`);
+}
+
+// World seed: the next ship on a role's ladder, with its parts already in the
+// pilot's hangar at stationID, so nothing is bought. Returns the rung, or null.
+function planSeededShipUpgrade(botQuery, role) {
+  const bot = getPlayerBots().resolveBot(botQuery);
+  if (!bot || !SHIP_LADDER[role]) return null;
+  return nextShipUpgrade(bot, role) || null;
+}
+
+// Starts that upgrade at the boarding step: board the hull, fit the modules.
+function startSeededShipUpgrade(botQuery, role, rung, stationID, options = {}) {
+  const bot = getPlayerBots().resolveBot(botQuery);
+  const refusal = assertCanStart(bot);
+  if (refusal) return { success: false, message: refusal };
+  const operation = baseOperation("upgrade", bot, {
+    stage: "board",
+    role,
+    name: rung.name,
+    hullTypeID: rung.hullTypeID,
+    moduleTypeIDs: [...(rung.moduleTypeIDs || [])],
+    droneTypeIDs: [...(rung.droneTypeIDs || [])],
+    fighterTypeIDs: [...(rung.fighterTypeIDs || [])],
+    cargoTypeIDs: [...(rung.cargoTypeIDs || [])],
+    ...(Array.isArray(rung.fitSlotPlan) ? { fitSlotPlan: rung.fitSlotPlan.map((entry) => ({ ...entry })) } : {}),
+    ...(Array.isArray(rung.fitCargoPlan) ? { fitCargoPlan: rung.fitCargoPlan.map((entry) => ({ ...entry })) } : {}),
+    ...(Array.isArray(rung.fighterTypeIDs) && rung.fighterTypeIDs.length ? { fighterTypeIDs: [...rung.fighterTypeIDs] } : {}),
+    replenishOnly: options.replenishOnly === true,
+    marketStationID: normalizePositiveInteger(stationID),
+    maxSpend: 0,
+    spent: 0,
+    pending: null,
+    newShipID: null,
+    autonomous: true,
+    worldSeed: true,
+  });
+  record(operation, `World seed: ${rung.name} and its parts were placed in the hangar at ${operation.marketStationID}; boarding and fitting.`);
+  saveOperation(operation);
+  return { success: true, operation };
 }
 
 function startShipUpgrade(botQuery, role = "mining", options = {}) {
@@ -2995,12 +4116,29 @@ function startShipUpgrade(botQuery, role = "mining", options = {}) {
     allowIndependentIndustryReview: options.autonomous === true && options.industryReviewFallback === true,
   });
   if (refusal) return { success: false, message: refusal };
-  const rung = nextShipUpgrade(bot, role);
+  const rung = options.rung || nextShipUpgrade(bot, role);
   if (!rung) return { success: false, message: `${bot.characterName} already flies the best ship on the ${role} upgrade ladder.` };
+  if (rung.doctrine && !rung.replenishOnly) {
+    const issued = issueCorpShipFunds(bot, Number(rung.minBalance) || 0);
+    if (issued) require("../../utils/logger").info(`[PlayerBots] ${bot.characterName}'s corporation issued ${issued.toLocaleString("en-US")} ISK toward ${rung.name}.`);
+  }
+  if (rung.doctrine && !rung.replenishOnly) {
+    try { require("./playerBotFitCatalogRuntime").remember(bot, role, rung); } catch (_) { /* recognised after the next GM pass */ }
+  }
+  if (rung.catalogIndex !== undefined && rung.replenishOnly) {
+    const id = Number(bot.characterID);
+    catalogRestocks.set(id, [...(catalogRestocks.get(id) || []).filter((at) => Date.now() - at < 6 * 3_600_000), Date.now()]);
+  }
   const balance = Number(require("../account/walletState").getCharacterWallet(bot.characterID)?.balance) || 0;
-  const maxSpend = Math.min(balance, Number(options.maxSpend) || rung.minBalance);
-  if (balance < rung.minBalance && !options.force) {
-    return { success: false, message: `${bot.characterName} needs ${rung.minBalance.toLocaleString("en-US")} ISK for a ${rung.name}; current balance is ${balance.toFixed(2)} ISK.` };
+  const targetMarketStationID = normalizePositiveInteger(options.marketStationID) || findUpgradeMarketStation(bot, rung);
+  const requiredBalance = getRequiredUpgradeBalance(rung, bot, targetMarketStationID);
+  const explicitMaxSpend = Number(options.maxSpend) > 0 && options.capsuleRecovery !== true;
+  const requestedSpend = Number(options.maxSpend) > 0
+    ? (options.capsuleRecovery === true ? Math.max(Number(options.maxSpend), requiredBalance) : Number(options.maxSpend))
+    : requiredBalance;
+  const maxSpend = Math.min(balance, requestedSpend);
+  if (balance < requiredBalance && !options.force && !(explicitMaxSpend && balance >= Number(options.maxSpend))) {
+    return { success: false, message: `${bot.characterName} needs ${requiredBalance.toLocaleString("en-US")} ISK for a ${rung.name}; current balance is ${balance.toFixed(2)} ISK.` };
   }
   const operation = baseOperation("upgrade", bot, {
     stage: "to-market",
@@ -3009,10 +4147,15 @@ function startShipUpgrade(botQuery, role = "mining", options = {}) {
     hullTypeID: rung.hullTypeID,
     moduleTypeIDs: [...(rung.moduleTypeIDs || [])],
     droneTypeIDs: [...(rung.droneTypeIDs || [])],
+    fighterTypeIDs: [...(rung.fighterTypeIDs || [])],
     cargoTypeIDs: [...(rung.cargoTypeIDs || [])],
+    ...(Array.isArray(rung.fitSlotPlan) ? { fitSlotPlan: rung.fitSlotPlan.map((entry) => ({ ...entry })) } : {}),
+    ...(Array.isArray(rung.fitCargoPlan) ? { fitCargoPlan: rung.fitCargoPlan.map((entry) => ({ ...entry })) } : {}),
+    ...(Array.isArray(rung.fighterTypeIDs) && rung.fighterTypeIDs.length ? { fighterTypeIDs: [...rung.fighterTypeIDs] } : {}),
     replenishOnly: rung.replenishOnly === true,
-    marketStationID: normalizePositiveInteger(options.marketStationID) || findUpgradeMarketStation(bot, rung),
+    marketStationID: targetMarketStationID,
     maxSpend: Math.round(maxSpend * 100) / 100,
+    explicitMaxSpend,
     spent: 0,
     pending: null,
     newShipID: null,
@@ -3124,15 +4267,14 @@ async function advanceSell(operation, bot) {
     const registry = require("../inventory/itemTypeRegistry");
     let loaded = 0;
     for (const stack of getInventory().listHangar(bot, operation.originStationID)) {
-      const categoryID = Number((registry.resolveItemByTypeID(Number(stack.typeID)) || {}).categoryID);
-      if (!SELLABLE_CATEGORIES.has(categoryID)) continue;
+      if (!isSellableHangarItem(registry, stack, bot && bot.characterID, operation.originStationID)) continue;
       const result = getInventory().loadToCargo(bot, stack.itemID);
       loaded += Number(result.moved) || 0;
       if (!result.success) break;
     }
     operation.stage = "to-market";
     record(operation, `Loaded ${loaded} units at ${operation.originStationID} to sell at ${operation.marketStationID}.`);
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
   if (operation.depositOnly === true) {
@@ -3144,10 +4286,10 @@ async function advanceSell(operation, bot) {
       operation.collectAgain = false;
       operation.stage = "return-to-source";
       record(operation, "PI cargo was delivered to the corporation headquarters; returning to the same launch container for the remaining stacks.");
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs: TRAVEL_DELAY_MS };
     }
-    return finish(operation, "PI cargo delivered to the corporation headquarters.");
+    return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, "PI cargo delivered to the corporation headquarters.");
   }
   const step = await travelToStation(operation, bot, operation.marketStationID);
   if (step) return step;
@@ -3159,21 +4301,65 @@ async function advanceSell(operation, bot) {
     operation.collectAgain = false;
     operation.stage = "return-to-source";
     record(operation, "PI cargo was delivered; returning to the same launch container for the remaining stacks.");
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: TRAVEL_DELAY_MS };
   }
-  return finish(operation, `Sale completed: ${Number(operation.unitsSold || 0)} units for ${Number(operation.proceeds || 0).toFixed(2)} ISK; listed ${Number(operation.unitsListed || 0)} units.`);
+  return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, `Sale completed: ${Number(operation.unitsSold || 0)} units for ${Number(operation.proceeds || 0).toFixed(2)} ISK; listed ${Number(operation.unitsListed || 0)} units.`);
 }
 
 // Ore, minerals, manufactured charges and planetary commodities a bot sells.
 const SELLABLE_CATEGORIES = new Set([4, 7, 8, 25, 43]);
+const UNSELLABLE_STOCK_COOLDOWN_MS = 30 * 60 * 1000;
+const MAX_UNSELLABLE_STOCK_KEYS = 8192;
+const unsellableStockCooldownUntil = new Map();
+
+function markUnsellableStock(characterID, stationID, typeID, now = Date.now()) {
+  const cID = Math.trunc(Number(characterID) || 0);
+  const sID = Math.trunc(Number(stationID) || 0);
+  const tID = Math.trunc(Number(typeID) || 0);
+  if (cID <= 0 || sID <= 0 || tID <= 0) return false;
+  const key = `${cID}:${sID}:${tID}`;
+  unsellableStockCooldownUntil.delete(key);
+  if (unsellableStockCooldownUntil.size >= MAX_UNSELLABLE_STOCK_KEYS) {
+    unsellableStockCooldownUntil.delete(unsellableStockCooldownUntil.keys().next().value);
+  }
+  unsellableStockCooldownUntil.set(key, now + UNSELLABLE_STOCK_COOLDOWN_MS);
+  return true;
+}
+
+function clearUnsellableStock(characterID, stationID, typeID) {
+  const cID = Math.trunc(Number(characterID) || 0);
+  const sID = Math.trunc(Number(stationID) || 0);
+  const tID = Math.trunc(Number(typeID) || 0);
+  if (cID <= 0 || sID <= 0 || tID <= 0) return false;
+  return unsellableStockCooldownUntil.delete(`${cID}:${sID}:${tID}`);
+}
+
+function isSellableHangarItem(registry, item, characterID = 0, stationID = 0, now = Date.now()) {
+  const typeID = Number(item && item.typeID) || 0;
+  if (typeID <= 0) return false;
+  const itemType = registry.resolveItemByTypeID(typeID) || {};
+  if (itemType.published === false) return false;
+  if (!SELLABLE_CATEGORIES.has(Number(itemType.categoryID))) return false;
+  if (Object.prototype.hasOwnProperty.call(itemType, "marketGroupID") &&
+      !(Number(itemType.marketGroupID) > 0)) {
+    return false;
+  }
+  const cID = Math.trunc(Number(characterID) || 0);
+  const sID = Math.trunc(Number(stationID) || 0);
+  if (cID > 0 && sID > 0) {
+    const key = `${cID}:${sID}:${typeID}`;
+    const until = unsellableStockCooldownUntil.get(key);
+    if (until > now) return false;
+    if (until !== undefined) unsellableStockCooldownUntil.delete(key);
+  }
+  return true;
+}
 
 function hasSellableGoods(bot, stationID) {
   const registry = require("../inventory/itemTypeRegistry");
-  return getInventory().listHangar(bot, stationID).some((item) => {
-    const categoryID = Number((registry.resolveItemByTypeID(Number(item.typeID)) || {}).categoryID);
-    return SELLABLE_CATEGORIES.has(categoryID);
-  });
+  return getInventory().listHangar(bot, stationID).some((item) =>
+    isSellableHangarItem(registry, item, bot && bot.characterID, stationID));
 }
 
 // Market orders return unfilled stock to the exact source hangar when they
@@ -3191,10 +4377,9 @@ function findSellableGoodsStation(bot) {
   const stockByStation = new Map();
   const systemByStation = new Map();
   for (const item of items) {
-    const categoryID = Number((registry.resolveItemByTypeID(Number(item.typeID)) || {}).categoryID);
-    if (!SELLABLE_CATEGORIES.has(categoryID)) continue;
     const stationID = normalizePositiveInteger(item.locationID);
     if (!stationID) continue;
+    if (!isSellableHangarItem(registry, item, characterID, stationID)) continue;
     let station = worldData.getStationByID(stationID);
     if (!station && typeof worldData.getStructureByID === "function") {
       try { station = worldData.getStructureByID(stationID); } catch (_) { station = null; }
@@ -3239,8 +4424,7 @@ async function findBestRegionalSaleStation(bot, stationID, options = {}) {
   const minimumUnitPrice = Math.max(0, Number(options.minimumUnitPrice) || 0);
   const stacks = inventory.listHangar(bot, stationID).filter((item) => {
     if (onlyTypeID && Number(item.typeID) !== onlyTypeID) return false;
-    const categoryID = Number((registry.resolveItemByTypeID(Number(item.typeID)) || {}).categoryID);
-    return SELLABLE_CATEGORIES.has(categoryID);
+    return isSellableHangarItem(registry, item, bot && bot.characterID, stationID);
   });
   const expectedByStation = new Map();
   for (const stack of stacks) {
@@ -3290,7 +4474,7 @@ async function maybeBeginRegionalSaleRoute(operation, bot, sourceStationID, retu
   operation.saleRouteAttempted = true;
   const destination = await findBestRegionalSaleStation(bot, sourceStationID);
   if (!destination || Number(destination.stationID) === Number(sourceStationID)) {
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return null;
   }
   operation.saleRoute = {
@@ -3302,7 +4486,7 @@ async function maybeBeginRegionalSaleRoute(operation, bot, sourceStationID, retu
   };
   operation.stage = "sale-route";
   record(operation, `Regional buyer selected at ${destination.stationID} (${destination.expectedProceeds.toFixed(2)} ISK estimated); routing goods there instead of listing without a local bid.`);
-  saveOperation(operation);
+  await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
   return { delayMs: STEP_DELAY_MS };
 }
 
@@ -3310,7 +4494,7 @@ async function advanceRegionalSaleRoute(operation, bot) {
   const route = operation.saleRoute || {};
   const destinationStationID = normalizePositiveInteger(route.destinationStationID);
   if (!destinationStationID || require("./playerBotEconomyRuntime").isJitaStation(destinationStationID)) {
-    return block(operation, "blocked", "Regional sale route has no valid non-Jita destination.");
+    return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", "Regional sale route has no valid non-Jita destination.");
   }
   if (route.phase !== "travel") {
     const inventory = getInventory();
@@ -3328,11 +4512,11 @@ async function advanceRegionalSaleRoute(operation, bot) {
       return SELLABLE_CATEGORIES.has(Number(type.categoryID));
     });
     if (!loaded && !cargoHasSaleableGoods) {
-      return block(operation, "holding", "No saleable stock could be loaded for the selected regional buyer.");
+      return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", "No saleable stock could be loaded for the selected regional buyer.");
     }
     operation.saleRoute.phase = "travel";
     record(operation, `Loaded ${loaded} units for regional buyer station ${destinationStationID}.`);
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
   const step = await travelToStation(operation, bot, destinationStationID);
@@ -3342,13 +4526,15 @@ async function advanceRegionalSaleRoute(operation, bot) {
   operation.stage = String(route.returnStage || "market-sell");
   operation.saleRoute = null;
   record(operation, `Arrived at regional buyer station ${destinationStationID}; unloading goods for sale.`);
-  saveOperation(operation);
+  await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
   return { delayMs: STEP_DELAY_MS };
 }
 
 function startRelocation(botQuery, destinationStationID, options = {}) {
   const bot = getPlayerBots().resolveBot(botQuery);
-  const refusal = assertCanStart(bot);
+  const refusal = assertCanStart(bot, {
+    allowIndependentIndustryReview: options.autonomous === true && options.industryReviewFallback === true,
+  });
   if (refusal) return { success: false, message: refusal };
   const stationID = normalizePositiveInteger(destinationStationID);
   const home = options.home === true;
@@ -3383,7 +4569,9 @@ function startRelocation(botQuery, destinationStationID, options = {}) {
 
 function startSell(botQuery, stationID = null, originStationID = null, options = {}) {
   const bot = getPlayerBots().resolveBot(botQuery);
-  const refusal = assertCanStart(bot);
+  const refusal = assertCanStart(bot, {
+    allowIndependentIndustryReview: options.autonomous === true && options.industryReviewFallback === true,
+  });
   if (refusal) return { success: false, message: refusal };
   const station = normalizePositiveInteger(stationID) ||
     normalizePositiveInteger((getCharacterRecord(bot.characterID) || {}).stationID);
@@ -3414,12 +4602,12 @@ async function advanceFulfill(operation, bot) {
   const inventory = getInventory();
   const order = economy.getOpenOrder(operation.orderID);
   if ((!order || order.state !== "open" || Number(order.vol_remaining) <= 0) && operation.stage !== "sell") {
-    return finish(operation, `Order ${operation.orderID} is no longer open; delivery canceled.`);
+    return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, `Order ${operation.orderID} is no longer open; delivery canceled.`);
   }
   if (operation.stage === "choose-source") {
     const previousSourceStationID = Number(operation.sourceStationID) || 0;
     const regional = await trade.readBestAskOutsideJita(bot.characterName, operation.typeID, 1, previousSourceStationID);
-    if (!regional.success) return block(operation, "holding", `Could not verify regional supply for type ${operation.typeID}; purchase paused safely.`);
+    if (!regional.success) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `Could not verify regional supply for type ${operation.typeID}; purchase paused safely.`);
     const jitaSourceStationID = !regional.bestAsk && typeof economy.findBestJitaSeedStation === "function"
       ? Number(economy.findBestJitaSeedStation([{ typeID: operation.typeID, quantity: 1 }],
         operation.checkedJitaStationIDs || [])) || 0
@@ -3430,7 +4618,7 @@ async function advanceFulfill(operation, bot) {
     record(operation, regional.bestAsk
       ? `Selected regional source ${operation.sourceStationID} for order ${operation.orderID}.`
       : `No non-Jita stock for order ${operation.orderID}; using seeded Jita station ${operation.sourceStationID}.`);
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
   }
   if (operation.stage === "to-jita") operation.stage = "to-source";
   const sourceStationID = Number(operation.sourceStationID) || economy.JITA_BUY_STATION_ID;
@@ -3438,7 +4626,7 @@ async function advanceFulfill(operation, bot) {
     const step = await travelToStation(operation, bot, sourceStationID);
     if (step) return step;
     operation.stage = "buy";
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
   }
   if (operation.stage === "buy") {
     const have = inventory.countHangar(bot, sourceStationID, operation.typeID);
@@ -3449,7 +4637,7 @@ async function advanceFulfill(operation, bot) {
     let wanted = Math.min(Number(order.vol_remaining), operation.quantity, fits) - have;
     if (wanted > 0) {
       const quote = await trade.readQuote(bot.characterName, operation.typeID);
-      if (!quote.success) return block(operation, "holding", quote.message || `Could not query type ${operation.typeID} at ${sourceStationID}.`);
+      if (!quote.success) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", quote.message || `Could not query type ${operation.typeID} at ${sourceStationID}.`);
       if (!quote.bestAsk) {
         if (have > 0) {
           // Deliver what this station did supply rather than stranding a
@@ -3458,12 +4646,12 @@ async function advanceFulfill(operation, bot) {
           record(operation, `Station ${sourceStationID} has no more type ${operation.typeID}; delivering the ${have} units already acquired.`);
         } else if (typeof economy.isJitaStation === "function" && economy.isJitaStation(sourceStationID)) {
           const regional = await trade.readBestAskOutsideJita(bot.characterName, operation.typeID, 1, sourceStationID);
-          if (!regional.success) return block(operation, "holding", `Could not verify non-Jita supply for type ${operation.typeID}; no Jita purchase was attempted.`);
+          if (!regional.success) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `Could not verify non-Jita supply for type ${operation.typeID}; no Jita purchase was attempted.`);
           if (regional.bestAsk) {
             operation.sourceStationID = Number(regional.bestAsk.stationID);
             operation.stage = "to-source";
             record(operation, `Found non-Jita supply at ${operation.sourceStationID}; using it before another Jita station.`);
-            saveOperation(operation);
+            await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
             return { delayMs: STEP_DELAY_MS };
           }
           const checked = [...new Set([...(operation.checkedJitaStationIDs || []).map(Number), sourceStationID])];
@@ -3475,14 +4663,14 @@ async function advanceFulfill(operation, bot) {
             operation.sourceStationID = nextSeedStationID;
             operation.stage = "to-source";
             record(operation, `Jita station ${sourceStationID} is out of type ${operation.typeID}; routing to stocked Jita station ${nextSeedStationID}.`);
-            saveOperation(operation);
+            await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
             return { delayMs: STEP_DELAY_MS };
           }
-          return block(operation, "holding", `No Jita seed station has a sell order for type ${operation.typeID}; the order will be retried later.`);
+          return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `No Jita seed station has a sell order for type ${operation.typeID}; the order will be retried later.`);
         } else {
           operation.stage = "choose-source";
           record(operation, `Selected source ${sourceStationID} has run out of type ${operation.typeID}; checking regional supply again.`);
-          saveOperation(operation);
+          await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
           return { delayMs: STEP_DELAY_MS };
         }
       }
@@ -3491,7 +4679,7 @@ async function advanceFulfill(operation, bot) {
           wanted = 0;
           record(operation, `Remaining stock at ${sourceStationID} is above the order price; delivering the ${have} affordable units already acquired.`);
         } else {
-          return finish(operation, `Station ${sourceStationID} sells type ${operation.typeID} for ${quote.bestAsk.price.toFixed(2)} ISK, above the order price (${Number(order.price).toFixed(2)}); delivery is not worthwhile.`);
+          return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, `Station ${sourceStationID} sells type ${operation.typeID} for ${quote.bestAsk.price.toFixed(2)} ISK, above the order price (${Number(order.price).toFixed(2)}); delivery is not worthwhile.`);
         }
       }
       if (wanted > 0) {
@@ -3500,13 +4688,13 @@ async function advanceFulfill(operation, bot) {
           operation.sourceStationID = Number(result.sourceStationID);
           operation.stage = "to-source";
           record(operation, `Non-Jita supply appeared at ${operation.sourceStationID}; sourcing there instead of Jita.`);
-          saveOperation(operation);
+          await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
           return { delayMs: STEP_DELAY_MS };
         }
-        if (!result.success) return block(operation, result.outcomeUnknown ? "review" : "holding", result.message);
+        if (!result.success) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, result.outcomeUnknown ? "review" : "holding", result.message);
         operation.spent = Math.round(((Number(operation.spent) || 0) + Number(result.spent || 0)) * 100) / 100;
         record(operation, `Bought at ${sourceStationID}: ${result.bought}× ${operation.typeID} for ${Number(result.spent || 0).toFixed(2)} ISK.`);
-        saveOperation(operation);
+        await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
         return { delayMs: STEP_DELAY_MS };
       }
     }
@@ -3515,7 +4703,7 @@ async function advanceFulfill(operation, bot) {
       if (!result.success) break;
     }
     operation.stage = "to-order";
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
   if (operation.stage === "to-order") {
@@ -3523,7 +4711,7 @@ async function advanceFulfill(operation, bot) {
     if (step) return step;
     inventory.unloadCargo(bot);
     operation.stage = "sell";
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
   }
   if (operation.stage === "sell") {
     let sold = 0;
@@ -3539,9 +4727,9 @@ async function advanceFulfill(operation, bot) {
     }
     operation.unitsDelivered = (Number(operation.unitsDelivered) || 0) + sold;
     operation.proceeds = Math.round(((Number(operation.proceeds) || 0) + credited) * 100) / 100;
-    return finish(operation, `Order ${operation.orderID}: delivered ${sold} units at ${operation.orderStationID} for ${credited.toFixed(2)} ISK (source cost ${Number(operation.spent || 0).toFixed(2)} ISK).`);
+    return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, `Order ${operation.orderID}: delivered ${sold} units at ${operation.orderStationID} for ${credited.toFixed(2)} ISK (source cost ${Number(operation.spent || 0).toFixed(2)} ISK).`);
   }
-  return block(operation, "blocked", `Unknown delivery stage ${operation.stage}.`);
+  return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", `Unknown delivery stage ${operation.stage}.`);
 }
 
 function startFulfill(botQuery, order) {
@@ -3611,7 +4799,13 @@ function startColony(botQuery) {
 // Collect an already launched PI container using normal movement and inventory services.
 function nextPlanetaryLaunch(bot) {
   const items = require("../inventory/itemStore");
-  return require("../planet/planetRuntimeStore").listLaunchesForCharacter(bot.characterID)
+  const planetRuntime = require("../planet/planetRuntimeStore");
+  // The director asks this for every candidate pilot. The planning view is
+  // indexed by owner; the item checks below confirm each launch is still there.
+  const list = typeof planetRuntime.listLaunchesForCharacterForPlanning === "function"
+    ? planetRuntime.listLaunchesForCharacterForPlanning
+    : planetRuntime.listLaunchesForCharacter;
+  return list(bot.characterID)
     .filter((launch) => Number(launch.itemID) > 0 && Number(launch.itemID) !== Number(launch.launchID))
     .filter((launch) => items.findItemById(Number(launch.itemID)) &&
       items.listCharacterItems(bot.characterID, { locationID: Number(launch.itemID) }).length > 0)
@@ -3846,7 +5040,7 @@ async function reconcileLegacyPIExportReviews() {
       summary.skipped += 1;
       continue;
     }
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     summary.recovered += 1;
     summary.refundedISK = Math.round((summary.refundedISK + result.amount) * 100) / 100;
     try {
@@ -3864,7 +5058,7 @@ async function advancePIExportLaunch(operation, bot, state, inventory) {
   const planetary = require("./playerBotPlanetaryRuntime");
   const itemStore = require("../inventory/itemStore");
   if (Number(state.systemID) !== Number(request.solarSystemID)) {
-    return block(operation, "holding", "PI collection ship is in system " + (state.systemID || "?") +
+    return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", "PI collection ship is in system " + (state.systemID || "?") +
       ", not colony system " + request.solarSystemID + ". No launch was created.");
   }
 
@@ -3886,7 +5080,7 @@ async function advancePIExportLaunch(operation, bot, state, inventory) {
         commodities: attempt.commodities,
       });
       if (replay.status === "conflict" || replay.status === "missing-launch") {
-        return block(operation, "review", `PI launch receipt for operation ${operationKey} is ${replay.status}; no second launch will be attempted.`);
+        return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "review", `PI launch receipt for operation ${operationKey} is ${replay.status}; no second launch will be attempted.`);
       }
       if (replay.status === "replay") {
         const launch = replay.launch;
@@ -3897,14 +5091,14 @@ async function advancePIExportLaunch(operation, bot, state, inventory) {
               Number(quantity),
           );
           if (!cargoHasLaunch) {
-            return block(operation, "review", `PI launch ${launch.launchID} for operation ${operationKey} was already removed but its cargo is not aboard; the bot will not duplicate the export.`);
+            return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "review", `PI launch ${launch.launchID} for operation ${operationKey} was already removed but its cargo is not aboard; the bot will not duplicate the export.`);
           }
           operation.launchID = null;
           operation.containerID = null;
           operation.exportAttempt = null;
           operation.stage = "to-market";
           record(operation, `Recovered PI launch ${launch.launchID} from its durable receipt; its cargo is already aboard and is going to market.`);
-          saveOperation(operation);
+          await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
           return { delayMs: TRAVEL_DELAY_MS };
         }
 
@@ -3921,7 +5115,7 @@ async function advancePIExportLaunch(operation, bot, state, inventory) {
             : null;
         }
         if (!container || Number(container.locationID) !== Number(request.solarSystemID)) {
-          return block(operation, "review", `PI launch ${launch.launchID} for operation ${operationKey} is committed but its physical container is unavailable; no duplicate will be launched.`);
+          return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "review", `PI launch ${launch.launchID} for operation ${operationKey} is committed but its physical container is unavailable; no duplicate will be launched.`);
         }
         operation.launchID = Number(recoveredLaunch.launchID);
         operation.containerID = Number(recoveredLaunch.itemID);
@@ -3930,7 +5124,7 @@ async function advancePIExportLaunch(operation, bot, state, inventory) {
         operation.exportAttempt = null;
         operation.lastError = null;
         record(operation, `Recovered PI launch ${operation.launchID} from its durable operation receipt; collection will continue from container ${operation.containerID}.`);
-        saveOperation(operation);
+        await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
         return { delayMs: TRAVEL_DELAY_MS, launched: true };
       }
 
@@ -3954,7 +5148,7 @@ async function advancePIExportLaunch(operation, bot, state, inventory) {
             (Number(refund && refund.result && refund.result.delta) || 0);
         const paidTax = Number(attempt.expectedTax) || 0;
         if (!unchanged) {
-          return block(operation, "review", `PI launch ${operationKey} has no durable launch receipt and its source stock changed; no second export will be attempted.`);
+          return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "review", `PI launch ${operationKey} has no durable launch receipt and its source stock changed; no second export will be attempted.`);
         }
         if (Math.abs(netTax) < 0.01) {
           operation.exportAttemptSequence = Math.max(
@@ -3963,13 +5157,13 @@ async function advancePIExportLaunch(operation, bot, state, inventory) {
           );
           operation.exportAttempt = null;
           record(operation, `PI launch ${operationKey} had no committed effect and its tax was fully refunded; preparing a fresh attempt.`);
-          saveOperation(operation);
+          await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
           attempt = null;
         } else if (Math.abs(netTax + paidTax) < 0.01) {
           // The PI handler charged this attempt but did not commit a launch.
           // Retry the same key so the existing tax debit is not repeated.
         } else {
-          return block(operation, "review", `PI launch ${operationKey} has no commit receipt and wallet tax delta ${netTax.toFixed(2)} ISK cannot be reconciled; no second export will be attempted.`);
+          return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "review", `PI launch ${operationKey} has no commit receipt and wallet tax delta ${netTax.toFixed(2)} ISK cannot be reconciled; no second export will be attempted.`);
         }
       }
     }
@@ -3994,7 +5188,7 @@ async function advancePIExportLaunch(operation, bot, state, inventory) {
       operation.lastError = null;
       record(operation, "Recovered PI launch " + operation.launchID +
         "; this operation will collect container " + operation.containerID + ".");
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs: TRAVEL_DELAY_MS, launched: true };
     }
     const unchanged = currentState.commandPin &&
@@ -4003,7 +5197,7 @@ async function advancePIExportLaunch(operation, bot, state, inventory) {
         Number(currentState.contents[typeID] || 0),
       ) && Math.abs(Number(attempt.baselineBalance) - currentBalance) < 0.01;
     if (!unchanged) {
-      return block(operation, "review", "PI launch result for planet " + request.planetID +
+      return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "review", "PI launch result for planet " + request.planetID +
         " is ambiguous; no second launch will be attempted and the bot will not be assigned away.");
     }
     operation.exportAttempt = null;
@@ -4016,11 +5210,11 @@ async function advancePIExportLaunch(operation, bot, state, inventory) {
   const policyResult = planetary.getAutoExportPolicy(bot.characterName, request.planetID);
   if (!commandPin || !policyResult.success || !policyResult.policy ||
       Number(policyResult.policy.version) !== Number(request.policyVersion)) {
-    return finish(operation, "PI export on planet " + request.planetID +
+    return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, "PI export on planet " + request.planetID +
       " was disabled or changed before launch; no container was created.");
   }
   if (Number(commandPin.pinID) !== Number(request.commandPinID)) {
-    return finish(operation, "PI Command Center changed on planet " + request.planetID +
+    return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, "PI Command Center changed on planet " + request.planetID +
       "; no container was created.");
   }
   const stock = Object.fromEntries(Object.keys(request.commodities || {}).map((typeID) =>
@@ -4030,7 +5224,7 @@ async function advancePIExportLaunch(operation, bot, state, inventory) {
     Number(stock[typeID]) >= Number(quantity),
   );
   if (!currentState.commandPin || !hasStock) {
-    return finish(operation, "PI export stock on planet " + request.planetID +
+    return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, "PI export stock on planet " + request.planetID +
       " changed before launch; no container was created.");
   }
   const preview = planetRuntime.previewLaunchCommodities({
@@ -4042,7 +5236,7 @@ async function advancePIExportLaunch(operation, bot, state, inventory) {
     commodities: request.commodities,
   });
   if (!preview.success) {
-    return finish(operation, "PI export preflight on planet " + request.planetID +
+    return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, "PI export preflight on planet " + request.planetID +
       " was rejected (" + preview.errorMsg + "); no container was created.");
   }
   const commodities = preview.commoditiesToLaunch || request.commodities;
@@ -4051,7 +5245,7 @@ async function advancePIExportLaunch(operation, bot, state, inventory) {
   );
   const freeCargo = inventory.getCargoBayFree(bot);
   if (!(volume > 0) || volume > freeCargo + 1e-6) {
-    return block(operation, "holding", "PI container not launched: the ship needs " +
+    return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", "PI container not launched: the ship needs " +
       volume.toFixed(2) + " m³ of free cargo but has " + freeCargo.toFixed(2) + " m³.");
   }
   const planetCosts = require("../planet/planetCostCalculator");
@@ -4060,7 +5254,7 @@ async function advancePIExportLaunch(operation, bot, state, inventory) {
   );
   const balance = Number(require("../account/walletState").getCharacterWallet(bot.characterID)?.balance) || 0;
   if (tax > Number(request.maxTaxPerCycle) + 0.0001 || balance + 0.0001 < tax) {
-    return block(operation, "holding", "PI container not launched: export tax " +
+    return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", "PI container not launched: export tax " +
       Number(tax).toFixed(2) + " ISK exceeds the current policy or wallet limit.");
   }
 
@@ -4094,16 +5288,93 @@ async function advancePIExportLaunch(operation, bot, state, inventory) {
   };
   record(operation, "Launching " + countCommodityUnits(commodities) +
     " PI units from planet " + request.planetID + " after confirming " + volume.toFixed(2) + " m³ of free cargo.");
-  saveOperation(operation);
+  await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
   try {
     await planetary.invokeNormalPlanetLaunch(
       bot, request.planetID, request.commandPinID, commodities, operationKey,
     );
   } catch (error) {
-    return block(operation, "holding", "PI launch attempt will be reconciled before any retry: " +
+    return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", "PI launch attempt will be reconciled before any retry: " +
       String(error && error.message || error).slice(0, 180) + ".");
   }
   return { delayMs: TRAVEL_DELAY_MS, launched: false };
+}
+
+// PI launch container out of sight: the pilot stays docked for the trip and
+// the container's goods are moved into its cargo; the empty container is
+// removed as on a live collection.
+async function simulatePiCollect(operation, bot, inventory) {
+  const containerID = Number(operation.containerID) || 0;
+  if (!containerID) return null;
+  const character = getCharacterRecord(bot.characterID) || {};
+  if (!Number(character.stationID || character.structureID)) return null;
+  const itemStore = require("../inventory/itemStore");
+  const container = itemStore.findItemById(containerID);
+  const systemID = Number(container && container.locationID) || 0;
+  if (!container || systemID !== Number(character.solarSystemID)) return null;
+  let simulate = false;
+  try { simulate = require("./playerBotFidelityRuntime").shouldSimulate(systemID, { characterID: bot.characterID }); } catch (_) { simulate = false; }
+  if (!simulate) {
+    if (operation.simCollect) { delete operation.simCollect; saveOperation(operation); }
+    return null;
+  }
+  const sim = require("./playerBotSimJobRuntime");
+  const now = Date.now();
+  if (!operation.simCollect) {
+    const trip = sim.plan("pi-collect", systemID);
+    operation.simCollect = { startedAt: now, endsAt: now + trip.durationMs, lost: trip.lost, durationMs: trip.durationMs };
+    record(operation, `Out of sight: collecting PI container ${containerID} on paper (${Math.round(trip.durationMs / 60_000)} min).`);
+    saveOperation(operation);
+    return { delayMs: Math.min(trip.durationMs, 60_000) };
+  }
+  if (now < Number(operation.simCollect.endsAt)) return { delayMs: Math.min(Number(operation.simCollect.endsAt) - now, 60_000) };
+  const trip = operation.simCollect;
+  delete operation.simCollect;
+  sim.noteSimulated("pi-collect", systemID, { durationMs: trip.durationMs, lost: trip.lost });
+  if (trip.lost) {
+    await sim.paperLoss(bot, { systemID, reason: "PI collection" });
+    record(operation, "Lost the ship on the way to the PI container (simulated); the corporation's replacement is in the hangar. Trying again.");
+    saveOperation(operation);
+    return { delayMs: STEP_DELAY_MS };
+  }
+  const shipID = Number(character.shipID) || 0;
+  let moved = 0;
+  for (const stack of itemStore.listContainerItems(null, containerID)) {
+    const volume = inventory.getUnitVolume(stack);
+    const free = inventory.getCargoBayFree(bot);
+    const units = Math.max(0, Number(stack.stacksize ?? stack.quantity) || 0);
+    const quantity = Math.min(units, volume > 0 ? Math.floor((free + 1e-9) / volume) : units);
+    if (quantity <= 0) break;
+    const result = itemStore.moveItemToLocation(Number(stack.itemID), shipID, inventory.FLAG_CARGO, quantity);
+    if (result && result.success === false) break;
+    moved += quantity;
+  }
+  operation.unitsCollected = (Number(operation.unitsCollected) || 0) + moved;
+  if (itemStore.listContainerItems(null, containerID).length) {
+    operation.collectAgain = true;
+    operation.stage = "to-market";
+    record(operation, `Collected ${moved} PI units (simulated); more remain and the pilot returns for them after selling.`);
+    saveOperation(operation);
+    return { delayMs: STEP_DELAY_MS };
+  }
+  let removed = null;
+  try {
+    removed = require("../../space/runtime").destroyDynamicInventoryEntity(systemID, containerID, {
+      actor: Number(bot.characterID), idempotencyKey: `playerbot-pi-collection:${operation.launchID}:${containerID}`,
+    });
+  } catch (error) { removed = { success: false, errorMsg: error.message }; }
+  if (!removed || removed.success === false) {
+    try { itemStore.removeInventoryItem(containerID); } catch (_) { /* cleared on a live visit */ }
+  }
+  require("../planet/planetRuntimeStore").deleteLaunch(Number(operation.launchID), Number(bot.characterID));
+  operation.containerID = null;
+  operation.launchID = null;
+  operation.exportAttempt = null;
+  operation.collectAgain = false;
+  operation.stage = "to-market";
+  record(operation, `Collected all PI cargo (${moved} units, simulated) and removed the empty launch container.`);
+  saveOperation(operation);
+  return { delayMs: STEP_DELAY_MS };
 }
 
 async function advancePlanetaryCollection(operation, bot) {
@@ -4114,22 +5385,25 @@ async function advancePlanetaryCollection(operation, bot) {
     const step = await travelToStation(operation, bot, operation.sourceStationID);
     if (step) return step;
     operation.stage = "collect";
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
   }
   if (operation.stage === "return-to-source") {
     const step = await travelToStation(operation, bot, operation.sourceStationID);
     if (step) return step;
     operation.stage = "collect";
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: STEP_DELAY_MS };
   }
   if (operation.stage === "collect") {
+    const simulated = await simulatePiCollect(operation, bot, inventory);
+    if (simulated) return simulated;
     const state = space.getSpaceState(bot);
     if (state.docked) {
+      if (!operation.collectStartedAt) operation.collectStartedAt = Date.now();
       const result = space.undock(bot, { allowOverCapacityDeparture: true });
       if (!result.success) return result.capacityQueued
         ? { delayMs: TRAVEL_DELAY_MS, capacityQueued: true, capacityReason: result.message }
-        : block(operation, "holding", result.message);
+        : await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", result.message);
       return { delayMs: TRAVEL_DELAY_MS };
     }
     if (!state.inSpace || state.busy) return { delayMs: TRAVEL_DELAY_MS };
@@ -4146,17 +5420,17 @@ async function advancePlanetaryCollection(operation, bot) {
       if (container && contents.length > 0) {
         if (Number(container.locationID) !== Number(state.systemID)) {
           const station = (worldData.getStationsForSystem(Number(container.locationID)) || [])[0];
-          if (!station) return block(operation, "holding", `PI container ${operation.containerID} still has cargo in system ${container.locationID}, which has no station for a safe collection route.`);
+          if (!station) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `PI container ${operation.containerID} still has cargo in system ${container.locationID}, which has no station for a safe collection route.`);
           clearRouteTask(operation);
           operation.sourceStationID = Number(station.stationID);
           operation.stage = "return-to-source";
           record(operation, `PI container ${operation.containerID} is in system ${container.locationID}; routing back to collect it.`);
-          saveOperation(operation);
+          await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
           return { delayMs: TRAVEL_DELAY_MS };
         }
         const spawned = require("../../space/runtime").spawnDynamicInventoryEntity(Number(state.systemID), Number(operation.containerID));
         if (!spawned || !spawned.success) {
-          return block(operation, "holding", `PI container ${operation.containerID} still has cargo but could not be restored in space: ${(spawned && spawned.errorMsg) || "UNKNOWN"}.`);
+          return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `PI container ${operation.containerID} still has cargo but could not be restored in space: ${(spawned && spawned.errorMsg) || "UNKNOWN"}.`);
         }
         return { delayMs: TRAVEL_DELAY_MS };
       }
@@ -4170,46 +5444,46 @@ async function advancePlanetaryCollection(operation, bot) {
         operation.launchID = null;
         operation.stage = "to-market";
         record(operation, "The PI launch container no longer exists and the ship has no PI cargo; cleared the stale launch record.");
-        saveOperation(operation);
+        await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
         return { delayMs: STEP_DELAY_MS };
       }
       if (container && contents.length === 0) {
         if (Number(container.locationID) !== Number(state.systemID)) {
           const station = (worldData.getStationsForSystem(Number(container.locationID)) || [])[0];
-          if (!station) return block(operation, "holding", `Empty PI container ${operation.containerID} remains in system ${container.locationID}, which has no station for a safe cleanup route.`);
+          if (!station) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `Empty PI container ${operation.containerID} remains in system ${container.locationID}, which has no station for a safe cleanup route.`);
           clearRouteTask(operation);
           operation.sourceStationID = Number(station.stationID);
           operation.stage = "return-to-source";
           record(operation, `Empty PI container ${operation.containerID} is in system ${container.locationID}; routing back to remove it.`);
-          saveOperation(operation);
+          await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
           return { delayMs: TRAVEL_DELAY_MS };
         }
         const runtime = require("../../space/runtime");
         const spawned = runtime.spawnDynamicInventoryEntity(Number(state.systemID), Number(operation.containerID));
         if (!spawned || !spawned.success) {
-          return block(operation, "holding", `Empty PI container ${operation.containerID} could not be restored for cleanup: ${(spawned && spawned.errorMsg) || "UNKNOWN"}.`);
+          return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", `Empty PI container ${operation.containerID} could not be restored for cleanup: ${(spawned && spawned.errorMsg) || "UNKNOWN"}.`);
         }
         return { delayMs: TRAVEL_DELAY_MS };
       }
       operation.stage = "to-market";
       operation.collectAgain = false;
       record(operation, "The container is no longer available; taking the existing PI cargo to market.");
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs: STEP_DELAY_MS };
     }
     if (distance > DOCK_WARP_RANGE_METERS) {
       const result = space.warp(bot, operation.containerID);
-      if (!result.success) return block(operation, "holding", result.message);
+      if (!result.success) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", result.message);
       return { delayMs: TRAVEL_DELAY_MS };
     }
     if (distance > 2000) {
       const result = space.approach(bot, operation.containerID);
-      if (!result.success) return block(operation, "holding", result.message);
+      if (!result.success) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", result.message);
       return { delayMs: TRAVEL_DELAY_MS };
     }
     const loaded = inventory.loadFromContainer(bot, operation.containerID);
     if (!loaded.moved && loaded.remaining > 0 && !hasPlanetaryCargo()) {
-      return block(operation, "holding", "Could not load the PI container; check cargo capacity and access.");
+      return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", "Could not load the PI container; check cargo capacity and access.");
     }
     operation.unitsCollected = (Number(operation.unitsCollected) || 0) + Number(loaded.moved || 0);
     if (loaded.remaining > 0) {
@@ -4217,7 +5491,7 @@ async function advancePlanetaryCollection(operation, bot) {
       operation.stage = "to-market";
       record(operation, "Collected " + loaded.moved + " PI units; " + loaded.remaining +
         " stack(s) remain. The bot will unload and return to this same container before ending the operation.");
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs: STEP_DELAY_MS };
     }
     const destroyed = require("../../space/runtime").destroyDynamicInventoryEntity(
@@ -4227,10 +5501,14 @@ async function advancePlanetaryCollection(operation, bot) {
       },
     );
     if (!destroyed || !destroyed.success) {
-      return block(operation, "holding", "Collected PI but could not remove empty space container " +
+      return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", "Collected PI but could not remove empty space container " +
         operation.containerID + ": " + (destroyed && destroyed.errorMsg || "UNKNOWN") + ".");
     }
     require("../planet/planetRuntimeStore").deleteLaunch(Number(operation.launchID), Number(bot.characterID));
+    if (operation.collectStartedAt) {
+      try { require("./playerBotSimJobRuntime").observeLive("pi-collect", Number(state.systemID), { seconds: (Date.now() - Number(operation.collectStartedAt)) / 1000 }); } catch (_) { /* learning only */ }
+      delete operation.collectStartedAt;
+    }
     operation.containerID = null;
     operation.launchID = null;
     operation.exportAttempt = null;
@@ -4238,7 +5516,7 @@ async function advancePlanetaryCollection(operation, bot) {
     operation.stage = "to-market";
     record(operation, "Collected all PI cargo and removed its empty launch container; " +
       loaded.moved + " units are going to market.");
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
   }
   return advanceSell(operation, bot);
 }
@@ -4246,7 +5524,7 @@ async function advancePlanetaryCollection(operation, bot) {
 async function advanceRelocation(operation, bot) {
   const step = await travelToStation(operation, bot, Number(operation.destinationStationID));
   if (step) return step;
-  return finish(operation, operation.returningHome
+  return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, operation.returningHome
     ? "Home: docked at corporation headquarters " + operation.destinationStationID + "."
     : "Relocation complete: arrived at station " + operation.destinationStationID +
       " in system " + stationSystemID(operation.destinationStationID) +
@@ -4260,9 +5538,9 @@ async function advanceFleetFollow(operation, bot, dependencies = {}) {
   const space = dependencies.space || getSpace();
   const mapData = dependencies.worldData || worldData;
   const readCharacter = dependencies.getCharacterRecord || getCharacterRecord;
-  const save = dependencies.save || saveOperation;
+  const save = dependencies.save || (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation);
   const recordAction = dependencies.record || record;
-  const complete = dependencies.finish || finish;
+  const complete = dependencies.finish || (typeof finishDurable === "function" ? finishDurable : finish);
   const routeToSystem = dependencies.travelToSystem || travelToSystem;
   const routeToStation = dependencies.travelToStation || travelToStation;
   const clearRoute = dependencies.clearRouteTask || clearRouteTask;
@@ -4276,14 +5554,14 @@ async function advanceFleetFollow(operation, bot, dependencies = {}) {
   const targetID = positive(operation && operation.followTargetCharacterID);
   const fleetID = positive(operation && operation.fleetID);
   if (!botID || !targetID || !fleetID) {
-    return finishFollow("Fleet follow stopped because its target or fleet record is missing.");
+    return await finishFollow("Fleet follow stopped because its target or fleet record is missing.");
   }
 
   const botFleet = fleetRuntime.getMemberFleetForCharacter(botID);
   const targetFleet = fleetRuntime.getMemberFleetForCharacter(targetID);
   if (!botFleet || !targetFleet || Number(botFleet.fleetID) !== fleetID ||
       Number(targetFleet.fleetID) !== fleetID || !botFleet.members.has(targetID)) {
-    return finishFollow("Fleet follow ended because the pilot and target are no longer together in the commanded fleet.");
+    return await finishFollow("Fleet follow ended because the pilot and target are no longer together in the commanded fleet.");
   }
 
   // Check fleet members against the roster index instead of rebuilding the
@@ -4293,7 +5571,7 @@ async function advanceFleetFollow(operation, bot, dependencies = {}) {
     : ((ids) => (id) => ids.has(id))(new Set(playerBots.listBots()
       .map((entry) => positive(entry && entry.characterID)).filter(Boolean)));
   if (![...botFleet.members.keys()].some((memberID) => !isBot(positive(memberID)))) {
-    return finishFollow("Fleet follow ended because no human pilot remains in the fleet.");
+    return await finishFollow("Fleet follow ended because no human pilot remains in the fleet.");
   }
 
   const targetSession = sessionRegistry.findSessionByCharacterID(targetID);
@@ -4316,7 +5594,7 @@ async function advanceFleetFollow(operation, bot, dependencies = {}) {
     }
     if (destinationChanged) {
       operation.routeDestinationSystemID = targetSystemID;
-      save(operation);
+      await save(operation);
     }
     const step = await routeToSystem(operation, bot, targetSystemID);
     return step || { delayMs: pauseMs };
@@ -4337,7 +5615,7 @@ async function advanceFleetFollow(operation, bot, dependencies = {}) {
     const undocked = space.undock(bot, { allowOverCapacityDeparture: true });
     if (!undocked.success) return { delayMs: undocked.capacityQueued ? pauseMs : 30_000 };
     recordAction(operation, `Undocked to follow fleet member ${targetID} in system ${targetSystemID}.`);
-    save(operation);
+    await save(operation);
     return { delayMs: pauseMs };
   }
   if (state.busy) return { delayMs: pauseMs };
@@ -4365,7 +5643,7 @@ async function advanceFleetFollow(operation, bot, dependencies = {}) {
     if (operation.lastFollowError !== reason) {
       operation.lastFollowError = reason;
       recordAction(operation, reason);
-      save(operation);
+      await save(operation);
     }
     return { delayMs: pauseMs };
   }
@@ -4375,7 +5653,7 @@ async function advanceFleetFollow(operation, bot, dependencies = {}) {
   recordAction(operation, distance > 150_000
     ? `Warping to fleet member ${targetID}'s ship ${targetShipID} in system ${targetSystemID}.`
     : `Following fleet member ${targetID}'s ship ${targetShipID} at ${range} m in system ${targetSystemID}.`);
-  save(operation);
+  await save(operation);
   return { delayMs: pauseMs };
 }
 
@@ -4401,21 +5679,64 @@ const HANDLERS = {
     travelToSystem: (current, actor, systemID) => travelToSystem(current, actor, systemID),
     travelToStation: (current, actor, stationID) => travelToStation(current, actor, stationID),
     record,
-    save: saveOperation,
-    block,
-    finish,
+    save: saveOperationDurable,
+    block: blockDurable,
+    finish: finishDurable,
   }),
   "fleet-duty": (operation, bot) => require("./playerBotFleetCommandRuntime").advanceFleetDuty(operation, bot, {
     travelToSystem: (current, actor, systemID) => travelToSystem(current, actor, systemID),
     travelToStation: (current, actor, stationID) => travelToStation(current, actor, stationID),
-    clearRouteTask,
+    clearRouteTask: (current) => clearRouteTask(current, { flush: false }),
     record,
     save: saveOperation,
+    saveDurable: saveOperationDurable,
     finish,
+    finishDurable,
   }),
   "pi-collect": advancePlanetaryCollection,
   colony: (operation, bot) => require("./playerBotColonyRuntime").advanceColony(operation, bot, COLONY_KIT),
   fulfill: advanceFulfill,
+  "industry-chain": (operation, bot) => require("./playerBotIndustryChainRuntime").advance(operation, bot, {
+    travelToStation: (current, actor, stationID) => travelToStation(current, actor, stationID),
+    record,
+    save: saveOperation,
+    block,
+    finish,
+  }),
+  capital: (operation, bot) => require("./playerBotCapitalRuntime").advanceCapital(operation, bot, {
+    travelToSystem: (current, actor, systemID) => travelToSystem(current, actor, systemID),
+    record,
+    save: saveOperation,
+    finish,
+  }),
+  cyno: (operation, bot) => require("./playerBotCapitalRuntime").advanceCyno(operation, bot, {
+    travelToSystem: (current, actor, systemID) => travelToSystem(current, actor, systemID),
+    record,
+    save: saveOperation,
+    finish,
+  }),
+  gang: (operation, bot) => require("./playerBotGangRuntime").advance(operation, bot, {
+    travelToSystem: (current, actor, systemID) => travelToSystem(current, actor, systemID),
+    record,
+    save: saveOperation,
+    finish,
+  }),
+  hunt: (operation, bot) => require("./playerBotFightBackRuntime").advanceHunt(operation, bot, {
+    travelToSystem: (current, actor, systemID) => travelToSystem(current, actor, systemID),
+    record,
+    save: saveOperation,
+    finish,
+  }),
+  gather: (operation, bot) => require("./playerBotGatheringRuntime").advance(operation, bot, {
+    space: getSpace(),
+    inventory: getInventory(),
+    travelToStation: (current, actor, stationID) => travelToStation(current, actor, stationID),
+    travelToSystem: (current, actor, systemID) => travelToSystem(current, actor, systemID),
+    record,
+    save: saveOperation,
+    block,
+    finish,
+  }),
   "trade-run": (operation, bot) => require("./playerBotTradeRunRuntime").advance(operation, bot, {
     travelToStation: (current, actor, stationID) => travelToStation(current, actor, stationID),
     record,
@@ -4440,7 +5761,10 @@ const HANDLERS = {
       ownsSession: (id, session) => require("../chat/sessionRegistry").findSessionByCharacterID(id) === session,
       warpMission: missions.warpMission,
       payCorpShare: require("./playerBotCorpEconomyRuntime").payCorpShare,
-      travelToStation, travelToSystem, getMiningModules, record, save: saveOperation, block, finish,
+      travelToStation, travelToSystem, getMiningModules, record,
+      save: saveOperation, saveDurable: saveOperationDurable,
+      block, blockDurable,
+      finish, finishDurable,
     });
   },
   upgrade: advanceUpgrade,
@@ -4449,13 +5773,34 @@ const HANDLERS = {
     space: getSpace(),
     inventory: getInventory(),
     travelToStation: (current, actor, stationID) => travelToStation(current, actor, stationID),
-    travelToSystem: (current, actor, systemID) => travelToSystem(current, actor, systemID),
+    travelToSystem: (current, actor, systemID, customStore) => travelToSystem(current, actor, systemID, customStore),
     maybeBeginRegionalSaleRoute,
     sellMiningOutput,
     record,
     save: saveOperation,
+    saveDurable: saveOperationDurable,
+    saveNoFlush: (entity) => prepareSaveOperation(entity, { flush: false }),
+    blockNoFlush: (entity, status, reason) => {
+      prepareBlockOperation(entity, status, reason);
+      const saved = prepareSaveOperation(entity, { flush: false });
+      return {
+        result: { done: status !== "holding", delayMs: WAIT_DELAY_MS },
+        historyDirty: Boolean(saved && saved.historyDirty),
+      };
+    },
+    finishNoFlush: (entity, message) => {
+      prepareFinishOperation(entity, message);
+      const saved = prepareSaveOperation(entity, { flush: false });
+      return {
+        result: { done: true },
+        historyDirty: Boolean(saved && saved.historyDirty),
+      };
+    },
+    flushDurable: flushPreparedOperationDurable,
     block,
+    blockDurable,
     finish,
+    finishDurable,
     startCombatReplenishment: (current, actor) => startCombatReplenishment(current, actor),
   }),
   sovereignty: (operation, bot) => require("./playerBotSovereigntyRuntime").advanceSovereignty(operation, bot, {
@@ -4526,7 +5871,7 @@ const HANDLERS = {
 
 function canRunIndependentWorkAlongsideIndustryReview(cycle, requested) {
   return requested === true && Boolean(cycle) &&
-    String(cycle.status || "").toLowerCase() === "review" &&
+    ["review", "blocked"].includes(String(cycle.status || "").toLowerCase()) &&
     !cycle.pending && !Number(cycle.jobID);
 }
 
@@ -4571,8 +5916,11 @@ function corpDepositKit() {
     inventory: getInventory(),
     record,
     save: saveOperation,
+    saveDurable: saveOperationDurable,
     finish,
+    finishDurable,
     block,
+    blockDurable,
     travelToStation: (operation, bot, stationID) => travelToStation(operation, bot, stationID),
     getCharacterRecord,
     STEP_DELAY_MS,
@@ -4706,10 +6054,19 @@ function startFleetDuty(botQuery, commanderCharacterID, options = {}) {
     stopReason: "",
   });
   record(operation, `${bot.characterName} reported for ${operation.fleetType || "fleet"} duty with fleet commander ${commanderID}.`);
-  saveOperation(operation);
+  (typeof saveOperationAsyncFlush === "function" ? saveOperationAsyncFlush : saveOperation)(operation);
   require("./playerBotAutonomyRuntime").wakeIndustryCycleStep(bot.characterID).catch((error) =>
     require("../../utils/logger").warn(`[PlayerBots] Could not wake fleet duty char=${bot.characterID}: ${error.message}`));
   return { success: true, operation, message: `${bot.characterName} is on fleet duty.` };
+}
+
+async function startFleetDutyDurable(botQuery, commanderCharacterID, options = {}) {
+  beginFlushBatch();
+  try {
+    return startFleetDuty(botQuery, commanderCharacterID, options);
+  } finally {
+    await endFlushBatchDurable();
+  }
 }
 
 function startFleetAttack(botQuery, target = {}) {
@@ -5000,6 +6357,82 @@ function startTradeRun(botQuery, plan = null) {
   return { success: true, operation, message: `${bot.characterName} will run goods from ${operation.sourceStationID} to its hub ${operation.hubStationID} (operation ${operation.operationID}).` };
 }
 
+// A builder shift on its corporation's industry plan (playerBotIndustryChainRuntime).
+function startIndustryChain(botQuery) {
+  const bot = getPlayerBots().resolveBot(botQuery);
+  const refusal = assertCanStart(bot);
+  if (refusal) return { success: false, message: refusal };
+  const operation = baseOperation("industry-chain", bot, { stage: "to-hub", jobsDone: 0, autonomous: true });
+  record(operation, "Industry shift: working the corporation's production plan at headquarters.");
+  saveOperation(operation);
+  return { success: true, operation, message: `${bot.characterName} is working its corporation's production plan (operation ${operation.operationID}).` };
+}
+
+// Gathering raw materials for the corporation's plan (playerBotGatheringRuntime).
+function startGathering(botQuery, plan) {
+  const bot = getPlayerBots().resolveBot(botQuery);
+  const refusal = assertCanStart(bot);
+  if (refusal) return { success: false, message: refusal };
+  if (!plan || !plan.kind) return { success: false, message: "No gathering plan." };
+  const operation = baseOperation("gather", bot, { stage: "start", gatherKind: plan.kind, ...plan.fields, autonomous: true });
+  record(operation, `Gathering ${plan.kind} for the corporation's industry plan.`);
+  saveOperation(operation);
+  return { success: true, operation, message: `${bot.characterName} is gathering ${plan.kind} (operation ${operation.operationID}).` };
+}
+
+// Capitals (playerBotCapitalRuntime): buy one with corp money, fly it to a
+// fight, or light a cyno for it.
+function startCapitalPurchase(botQuery, rung) {
+  const cost = (() => { try { return Number(require("./playerBotGmOutfitRuntime").costOf(rung)) || 0; } catch (_) { return 0; } })();
+  return startShipUpgrade(botQuery, "security", { rung: { ...rung, minBalance: Math.ceil(cost * 1.05) }, autonomous: true });
+}
+
+function startCapital(botQuery, systemID, purpose, capitalKind) {
+  const bot = getPlayerBots().resolveBot(botQuery);
+  const refusal = assertCanStart(bot);
+  if (refusal) return { success: false, message: refusal };
+  const operation = baseOperation("capital", bot, { stage: "capital", targetSystemID: normalizePositiveInteger(systemID),
+    purpose: String(purpose || "defense"), capitalKind: String(capitalKind || ""), autonomous: true });
+  record(operation, `Capital ${capitalKind} committed to ${purpose} in ${systemID}.`);
+  saveOperation(operation);
+  return { success: true, operation };
+}
+
+function startCyno(botQuery, systemID) {
+  const bot = getPlayerBots().resolveBot(botQuery);
+  const refusal = assertCanStart(bot);
+  if (refusal) return { success: false, message: refusal };
+  const operation = baseOperation("cyno", bot, { stage: "cyno", targetSystemID: normalizePositiveInteger(systemID), autonomous: true });
+  record(operation, `Lighting a cyno in ${systemID}.`);
+  saveOperation(operation);
+  return { success: true, operation };
+}
+
+// A corp gang member (playerBotGangRuntime).
+function startGang(botQuery, gangID) {
+  const bot = getPlayerBots().resolveBot(botQuery);
+  const refusal = assertCanStart(bot);
+  if (refusal) return { success: false, message: refusal };
+  const operation = baseOperation("gang", bot, { stage: "gang", gangID: normalizePositiveInteger(gangID), autonomous: true });
+  record(operation, `Joined corp gang ${gangID}.`);
+  saveOperation(operation);
+  return { success: true, operation, message: `${bot.characterName} joined gang ${gangID}.` };
+}
+
+// Grudge hunt: fly after a pilot who killed one of the corporation's ships.
+function startHunt(botQuery, targetCharacterID, targetSystemID) {
+  const bot = getPlayerBots().resolveBot(botQuery);
+  const refusal = assertCanStart(bot);
+  if (refusal) return { success: false, message: refusal };
+  const target = normalizePositiveInteger(targetCharacterID);
+  const systemID = normalizePositiveInteger(targetSystemID);
+  if (!target || !systemID) return { success: false, message: "Hunt needs a target and a system." };
+  const operation = baseOperation("hunt", bot, { stage: "to-system", targetCharacterID: target, targetSystemID: systemID, follows: 0, autonomous: true });
+  record(operation, `Hunting pilot ${target}, last seen in system ${systemID}.`);
+  saveOperation(operation);
+  return { success: true, operation, message: `${bot.characterName} is hunting pilot ${target}.` };
+}
+
 function startAllianceCourier(botQuery, contractID, options = {}) {
   const numericContractID = normalizePositiveInteger(contractID);
   if (!numericContractID) return { success: false, message: "Contract ID must be a positive integer." };
@@ -5047,9 +6480,11 @@ function startAllianceFounding(botQuery, options = {}) {
   });
 }
 
-function startAgentMission(botQuery, plan) {
+function startAgentMission(botQuery, plan, options = {}) {
   const bot = getPlayerBots().resolveBot(botQuery);
-  const refusal = assertCanStart(bot);
+  const refusal = assertCanStart(bot, {
+    allowIndependentIndustryReview: options.autonomous === true && options.industryReviewFallback === true,
+  });
   if (refusal) return { success: false, message: refusal };
   if (!plan?.agentID || !plan.stationID || !["security", "mining", "transport"].includes(plan.kind)) {
     return { success: false, message: "No supported agent mission is available for this pilot." };
@@ -5059,11 +6494,12 @@ function startAgentMission(botQuery, plan) {
     stage: "agent",
     agentID: plan.agentID,
     missionKind: plan.kind,
+    agentLevel: Math.max(1, Math.min(4, Number(plan.level) || 1)),
     homeStationID: plan.stationID,
     controlRange: Number(fit?.droneControlRange),
     autonomous: true,
   });
-  record(operation, `Preparing for a level 1 ${plan.kind} mission from agent ${plan.agentID}.`);
+  record(operation, `Preparing for a level ${operation.agentLevel} ${plan.kind} mission from agent ${plan.agentID}.`);
   saveOperation(operation);
   return { success: true, operation, message: operation.lastAction };
 }
@@ -5196,6 +6632,19 @@ function startCombat(botQuery, mode = "security", options = {}) {
     return { success: false, message: "War patrol requires an active war; declarations still in the waiting period only allow preparation." };
   }
   const shipRole = ["war", "nullsec-conflict", "gate-camp"].includes(normalizedMode) ? "security" : normalizedMode;
+  // Job first: board a hangar hull of the size this job wants (a frigate to
+  // camp a gate, a cruiser to roam) before checking the fit.
+  if (!normalizePositiveInteger(options.miningEscortForCharacterID) && !normalizePositiveInteger(options.defensiveTargetID)) {
+    try {
+      const swapped = require("./playerBotJobHullRuntime").prepare(bot, normalizedMode, {
+        board: (hullItem) => boardShip(bot, hullItem),
+        usable: () => hasRoleShipFit(bot, shipRole),
+      });
+      if (swapped) {
+        require("../../utils/logger").info(`[PlayerBots] ${bot.characterName} boarded ship ${swapped.to} for a ${normalizedMode} job (was ${swapped.from}).`);
+      }
+    } catch (_) { /* flies what it has */ }
+  }
   const hasCombatFit = hasRoleShipFit(bot, shipRole);
   // The war director deliberately mobilizes any cross-trained pilot whose
   // security fit can participate. Keep specialty-specific patrols restricted
@@ -5252,7 +6701,26 @@ function startCombat(botQuery, mode = "security", options = {}) {
     ? priorOperation.failedAnomalySites
     : []).filter((entry) => Number(entry && entry.failedAtMs) > Date.now() - 60 * 60 * 1000);
   const defensiveTargetID = normalizePositiveInteger(options.defensiveTargetID);
-  const anomalyTarget = !defensiveTargetID && !miningEscortTarget && normalizedMode === "security"
+  // Territory Map dispatch: patrol a chosen system, based at a station there.
+  const patrolSystemID = !defensiveTargetID && !miningEscortTarget ? normalizePositiveInteger(options.patrolSystemID) : 0;
+  let patrolTarget = null;
+  if (patrolSystemID) {
+    const route = getSpace().previewSystemRoute(bot, patrolSystemID);
+    if (!route || route.success !== true) {
+      return { success: false, message: route && route.message || `No route is available to system ${patrolSystemID}.` };
+    }
+    patrolTarget = { success: true, stationID: normalizePositiveInteger(options.patrolStationID), systemID: patrolSystemID,
+      hops: route.hops, risk: route.risk, mode: "belt" };
+    if (normalizedMode === "gate-camp") {
+      // Camp one of the system's stargates, spread across pilots.
+      const gates = (worldData.getStargatesForSystem(patrolSystemID) || [])
+        .map((gate) => normalizePositiveInteger(gate.itemID || gate.stargateID)).filter(Boolean).sort((a, b) => a - b);
+      if (!gates.length) return { success: false, message: `System ${patrolSystemID} has no stargates to camp.` };
+      patrolTarget = { ...patrolTarget, mode: "gate-camp", patrolEntityID: gates[Number(bot.characterID) % gates.length] };
+    }
+    if (!patrolTarget.stationID) return { success: false, message: "A station in the patrol system is required." };
+  }
+  const anomalyTarget = !defensiveTargetID && !miningEscortTarget && !patrolSystemID && normalizedMode === "security"
     ? combat.findNearestCombatAnomalyBase(bot, fitProfile, 20, {
       // Ratters look for sites around home first.
       originSystemID: homeCombatOrigin(bot),
@@ -5273,6 +6741,7 @@ function startCombat(botQuery, mode = "security", options = {}) {
       ? { success: true, stationID, systemID: currentSystemID, hops: 0, risk: null, mode: "defensive-response" }
       : { success: false, message: "Could not determine a safe station for the defensive response." };
   } else if (miningEscortTarget) target = miningEscortTarget;
+  else if (patrolTarget) target = patrolTarget;
   else if (normalizedMode === "nullsec-conflict") target = conflictTarget;
   else if (normalizedMode === "piracy") target = combat.findNearestPirateBase(bot);
   else if (normalizedMode === "gate-camp") target = require("./playerBotHomeBaseRuntime").gateCampBase(bot);
@@ -5471,7 +6940,7 @@ function requestSafeOperationStop(operation, bot, reason, forCapacity = false) {
   if (!bot || !operation) return { success: false, reason: "bot-or-operation-missing" };
   if (operation.routeTaskID) {
     const task = getTasks().getTask(operation.routeTaskID);
-    if (task && ["queued", "leased"].includes(task.status)) getTasks().cancelTask(task.taskID);
+    if (task && ["queued", "leased"].includes(task.status)) getTasks().cancelTask(task.taskID, { flush: false });
     operation.routeTaskID = null;
   }
   if (operation.kind === "combat") {
@@ -5508,7 +6977,7 @@ function requestSafeOperationStop(operation, bot, reason, forCapacity = false) {
     operation.operatorStopRequested = true;
     record(operation, `${reason} The ship will return through the normal game authorities before the operation ends.`);
   }
-  saveOperation(operation);
+  (typeof saveOperationAsyncFlush === "function" ? saveOperationAsyncFlush : saveOperation)(operation);
   require("./playerBotAutonomyRuntime").wakeIndustryCycleStep(bot.characterID).catch((error) =>
     require("../../utils/logger").warn(`[PlayerBots] Could not wake safe withdrawal for ${operation.operationID}: ${error.message}`));
   return { success: true, operation, graceful: true };
@@ -5547,12 +7016,12 @@ async function advanceThreatRetreat(operation, bot) {
     const resumeStatus = operation.threatRetreat.resumeStatus;
     delete operation.threatRetreat;
     if (operation.kind === "threat-retreat") {
-      return finish(operation, `Evacuated to station ${dockedStationID} after incoming aggression from ${targetID || "an unknown attacker"}.`);
+      return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, `Evacuated to station ${dockedStationID} after incoming aggression from ${targetID || "an unknown attacker"}.`);
     }
     operation.routeTaskID = null;
     if (resumeStatus) operation.status = resumeStatus;
     record(operation, `Reached station ${dockedStationID} to get clear of an incoming attacker; the interrupted operation is safely resuming.`);
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: 1_000 };
   }
   if (!normalizePositiveInteger(operation.threatRetreat.destinationStationID)) {
@@ -5560,12 +7029,12 @@ async function advanceThreatRetreat(operation, bot) {
     if (!operation.threatRetreat.destinationStationID) {
       operation.threatRetreat.retryAtMs = Date.now() + 5_000;
       record(operation, "Incoming aggression detected; no reachable station is available yet, retrying the evacuation route shortly.");
-      saveOperation(operation);
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs: 5_000 };
     }
     operation.routeTaskID = null;
     record(operation, `Incoming aggression detected; abandoning the current route and evacuating to station ${operation.threatRetreat.destinationStationID}.`);
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
   }
   if (Number(operation.threatRetreat.retryAtMs) > Date.now()) {
     return { delayMs: Math.min(5_000, Number(operation.threatRetreat.retryAtMs) - Date.now()) };
@@ -5583,7 +7052,7 @@ function setDefensiveCombatTarget(characterID, attackerEntityID, reason = "incom
   const operation = getOperation(characterID);
   const id = normalizePositiveInteger(attackerEntityID);
   if (!operation || operation.kind !== "combat" || !ACTIVE_STATUSES.has(operation.status) || !id) return false;
-  clearRouteTask(operation);
+  clearRouteTask(operation, { flush: false });
   operation.defensiveTargetID = id;
   operation.targetID = null;
   operation.pendingCombatAction = null;
@@ -5593,9 +7062,18 @@ function setDefensiveCombatTarget(characterID, attackerEntityID, reason = "incom
     operation.stage = operation.siteInstanceID ? "site-engage" : "engage";
   }
   record(operation, `Incoming aggression from ${id}; checking live Crimewatch, fit strength, range and ship reserves for an immediate defensive response (${reason}).`);
-  saveOperation(operation);
+  (typeof saveOperationAsyncFlush === "function" ? saveOperationAsyncFlush : saveOperation)(operation);
   wakeThreatenedBot(characterID, "combat");
   return true;
+}
+
+async function setDefensiveCombatTargetDurable(characterID, attackerEntityID, reason = "incoming aggression") {
+  beginFlushBatch();
+  try {
+    return setDefensiveCombatTarget(characterID, attackerEntityID, reason);
+  } finally {
+    await endFlushBatchDurable();
+  }
 }
 
 function setMiningIncomingThreat(characterID, attackerEntityID, details = {}) {
@@ -5603,14 +7081,14 @@ function setMiningIncomingThreat(characterID, attackerEntityID, details = {}) {
   const operation = getOperation(characterID);
   const id = normalizePositiveInteger(attackerEntityID);
   if (!operation || operation.kind !== "mine" || !ACTIVE_STATUSES.has(operation.status) || !id) return false;
-  clearRouteTask(operation);
+  clearRouteTask(operation, { flush: false });
   operation.incomingThreat = {
     attackerEntityID: id,
     attackerCharacterID: normalizePositiveInteger(details.attackerCharacterID) || null,
     attackerName: String(details.attackerName || "").slice(0, 80),
     escortCharacterID: normalizePositiveInteger(details.escortCharacterID) || null,
     receivedAtMs: Number(details.receivedAtMs) || Date.now(),
-    action: details.action === "escort" ? "escort" : "retreat",
+    action: ["escort", "defend"].includes(details.action) ? details.action : "retreat",
   };
   const bot = resolveBotByID(characterID);
   if (bot) getSpace().stopMining(bot);
@@ -5621,8 +7099,10 @@ function setMiningIncomingThreat(characterID, attackerEntityID, details = {}) {
   }
   record(operation, operation.incomingThreat.action === "escort"
     ? `Incoming hostile ship ${id}; mining lasers paused while security escort ${operation.incomingThreat.escortCharacterID} responds.`
-    : `Incoming hostile ship ${id}; no capable escort is available, so mining lasers stop and the ship returns to station.`);
-  saveOperation(operation);
+    : operation.incomingThreat.action === "defend"
+      ? `Attacked by ${operation.incomingThreat.attackerName || id}; lasers off, combat drones out, calling for help.`
+      : `Incoming hostile ship ${id}; nothing to fight with or tank too low, so mining lasers stop and the ship returns to station.`);
+  (typeof saveOperationAsyncFlush === "function" ? saveOperationAsyncFlush : saveOperation)(operation);
   wakeThreatenedBot(characterID, "mining");
   return true;
 }
@@ -5636,7 +7116,7 @@ function requestThreatRetreat(characterID, attackerEntityID, reason = "the ship 
   }
   let operation = getOperation(id);
   if (operation && operation.kind === "combat" && ACTIVE_STATUSES.has(operation.status)) {
-    clearRouteTask(operation);
+    clearRouteTask(operation, { flush: false });
     operation.emergencyRetreat = true;
     operation.emergencyDepartureOrderedAt = null;
     const safeStationID = findThreatEvacuationStation(bot);
@@ -5647,7 +7127,7 @@ function requestThreatRetreat(characterID, attackerEntityID, reason = "the ship 
     }
     require("./playerBotCombatRuntime").requestSafeRetreat(operation, bot,
       `Incoming aggression from ${attackerEntityID || "an unknown attacker"}; ${reason}.`);
-    saveOperation(operation);
+    (typeof saveOperationAsyncFlush === "function" ? saveOperationAsyncFlush : saveOperation)(operation);
   } else if (operation && operation.kind === "mine" && ACTIVE_STATUSES.has(operation.status)) {
     return setMiningIncomingThreat(id, attackerEntityID, { action: "retreat", receivedAtMs: Date.now() });
   } else {
@@ -5657,7 +7137,7 @@ function requestThreatRetreat(characterID, attackerEntityID, reason = "the ship 
     }
     if (operation.routeTaskID) {
       const task = getTasks().getTask(operation.routeTaskID);
-      if (task && ["queued", "leased"].includes(task.status)) getTasks().cancelTask(task.taskID);
+      if (task && ["queued", "leased"].includes(task.status)) getTasks().cancelTask(task.taskID, { flush: false });
       operation.routeTaskID = null;
     }
     operation.threatRetreat = {
@@ -5671,10 +7151,19 @@ function requestThreatRetreat(characterID, attackerEntityID, reason = "the ship 
     };
     operation.status = "active";
     record(operation, `Incoming aggression from ${attackerEntityID || "an unknown attacker"}; ${reason}. Evacuating through normal navigation and docking authorities.`);
-    saveOperation(operation);
+    (typeof saveOperationAsyncFlush === "function" ? saveOperationAsyncFlush : saveOperation)(operation);
   }
   wakeThreatenedBot(id, "evacuation");
   return { success: true, operation, message: `${bot.characterName} is evacuating from the hostile grid.` };
+}
+
+async function requestThreatRetreatDurable(characterID, attackerEntityID, reason = "the ship cannot safely fight") {
+  beginFlushBatch();
+  try {
+    return requestThreatRetreat(characterID, attackerEntityID, reason);
+  } finally {
+    await endFlushBatchDurable();
+  }
 }
 
 function stopOperation(botQuery) {
@@ -5735,7 +7224,7 @@ function stopOperation(botQuery) {
     operation.stopRequested = true;
     operation.stopReason = operation.stopReason || "Stopped by an operator.";
     record(operation, `${operation.stopReason} Recalling drones before leaving the fleet's work.`);
-    saveOperation(operation);
+    (typeof saveOperationAsyncFlush === "function" ? saveOperationAsyncFlush : saveOperation)(operation);
     require("./playerBotAutonomyRuntime").wakeIndustryCycleStep(bot.characterID).catch((error) =>
       require("../../utils/logger").warn(`[PlayerBots] Could not wake fleet duty stop char=${bot.characterID}: ${error.message}`));
     return {
@@ -5758,7 +7247,7 @@ function stopOperation(botQuery) {
     const task = getTasks().getTask(operation.routeTaskID);
     if (task && (task.status === "queued" ||
         operation.kind === "fleet-follow" && task.status === "leased")) {
-      getTasks().cancelTask(task.taskID);
+      getTasks().cancelTask(task.taskID, { flush: false });
     }
   }
   try {
@@ -5771,7 +7260,7 @@ function stopOperation(botQuery) {
   delete operation.loadSheddingPausedAtMs;
   delete operation.loadSheddingPauseReason;
   record(operation, "Operation stopped by an operator. Cargo and inventory are preserved.");
-  saveOperation(operation);
+  (typeof saveOperationAsyncFlush === "function" ? saveOperationAsyncFlush : saveOperation)(operation);
   try {
     require("./playerBotAutonomyRuntime").wakeDirectorThinkStep(bot.characterID).catch((error) =>
       require("../../utils/logger").warn(
@@ -5827,9 +7316,10 @@ function startCapsuleRecovery(botQuery, options = {}) {
       message: `${bot.characterName} has no skill-eligible replacement hull on the ${role} ladder.` };
   }
   const balance = Number(require("../account/walletState").getCharacterWallet(bot.characterID)?.balance) || 0;
-  if (balance < Number(rung.minBalance)) {
+  const requiredRecoveryBalance = getRequiredUpgradeBalance(rung, bot);
+  if (balance < requiredRecoveryBalance) {
     return { success: false, deferred: true,
-      message: `${bot.characterName} needs ${Number(rung.minBalance).toLocaleString("en-US")} ISK for capsule recovery; wallet has ${balance.toFixed(2)} ISK.` };
+      message: `${bot.characterName} needs ${requiredRecoveryBalance.toLocaleString("en-US")} ISK for capsule recovery; wallet has ${balance.toFixed(2)} ISK.` };
   }
 
   if (current && ["active", "holding", "review", "blocked"].includes(current.status)) {
@@ -5858,8 +7348,9 @@ function startCapsuleRecovery(botQuery, options = {}) {
   }
   const recovery = startShipUpgrade(bot.characterName, role, {
     autonomous: options.autonomous === true,
+    capsuleRecovery: true,
     marketStationID,
-    maxSpend: Number(rung.minBalance),
+    maxSpend: requiredRecoveryBalance,
   });
   if (recovery.success) {
     recovery.operation.capsuleRecovery = true;
@@ -5887,7 +7378,7 @@ function pauseForCapacity(characterID, reason = "Playerbot work is queued to pro
   }
   if (operation.routeTaskID) {
     const task = getTasks().getTask(operation.routeTaskID);
-    if (task && ["queued", "leased"].includes(task.status)) getTasks().cancelTask(task.taskID);
+    if (task && ["queued", "leased"].includes(task.status)) getTasks().cancelTask(task.taskID, { flush: false });
   }
   if (operation.kind === "mine" && bot) {
     try {
@@ -5902,8 +7393,17 @@ function pauseForCapacity(characterID, reason = "Playerbot work is queued to pro
   operation.loadSheddingPauseReason = String(reason).slice(0, 200);
   operation.routeTaskID = null;
   record(operation, `Paused for server capacity at ${operation.stage}; cargo and operation progress are preserved.`);
-  saveOperation(operation);
+  (typeof saveOperationAsyncFlush === "function" ? saveOperationAsyncFlush : saveOperation)(operation);
   return { success: true, operation };
+}
+
+async function pauseForCapacityDurable(characterID, reason = "Playerbot work is queued to protect the game server.") {
+  beginFlushBatch();
+  try {
+    return pauseForCapacity(characterID, reason);
+  } finally {
+    await endFlushBatchDurable();
+  }
 }
 
 function queueColonySetupForDirector(characterID, reason = "Planetary setup is waiting for a free setup slot.") {
@@ -5920,7 +7420,7 @@ function queueColonySetupForDirector(characterID, reason = "Planetary setup is w
   }
   if (operation.routeTaskID) {
     const task = getTasks().getTask(operation.routeTaskID);
-    if (task && ["queued", "leased"].includes(task.status)) getTasks().cancelTask(task.taskID);
+    if (task && ["queued", "leased"].includes(task.status)) getTasks().cancelTask(task.taskID, { flush: false });
   }
   operation.status = "stopped";
   operation.loadSheddingPaused = false;
@@ -5930,7 +7430,7 @@ function queueColonySetupForDirector(characterID, reason = "Planetary setup is w
   operation.queuedForColonySetup = true;
   operation.queuedForColonySetupAtMs = Date.now();
   record(operation, `${reason} PI progress is preserved; this pilot can take other work until a setup slot opens.`);
-  saveOperation(operation);
+  (typeof saveOperationAsyncFlush === "function" ? saveOperationAsyncFlush : saveOperation)(operation);
   return { success: true, operation };
 }
 
@@ -6158,17 +7658,18 @@ async function advanceOperation(characterID) {
   const id = normalizePositiveInteger(characterID);
   if (require("./playerBotLocalDefenseAdapter").hasLease(id)) return { delayMs: 1000, busy: true };
   if (runningBots.has(id) || interruptions.isBusy(id)) return { delayMs: 1000, busy: true };
-  drainInterruptions(id);
+  if (typeof drainInterruptionsDurable === "function") await drainInterruptionsDurable(id);
+  else drainInterruptions(id);
   if (interruptions.hasPending(id)) return { delayMs: 1000, interrupted: true };
   const operation = getOperation(id);
   if (!operation || !ACTIVE_STATUSES.has(operation.status)) return { done: true };
   const bot = resolveBotByID(id);
-  if (!bot) return block(operation, "blocked", "The bot is no longer in the roster.");
+  if (!bot) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", "The bot is no longer in the roster.");
   if (bot.status === "paused" || bot.autonomyPaused === true) return { delayMs: WAIT_DELAY_MS };
   const handler = operation.threatRetreat && operation.kind !== "combat" && operation.kind !== "mine"
     ? advanceThreatRetreat
     : HANDLERS[operation.kind];
-  if (!handler) return block(operation, "blocked", `Unknown operation type ${operation.kind}.`);
+  if (!handler) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", `Unknown operation type ${operation.kind}.`);
   if (operation.status === "holding") operation.status = "active";
   const owner = interruptions.acquire(id, "operation", operation.operationID);
   if (!owner) return { delayMs: 1000, busy: true };
@@ -6187,7 +7688,7 @@ async function advanceOperation(characterID) {
     } else {
       const latest = getOperation(id) || operation;
       handlerFailed = true;
-      result = block(latest, "holding", `Error during ${latest.stage}: ${String(error && error.message || error).slice(0, 200)}`);
+      result = await (typeof blockDurable === "function" ? blockDurable : block)(latest, "holding", `Error during ${latest.stage}: ${String(error && error.message || error).slice(0, 200)}`);
     }
   } finally {
     runningBots.delete(id);
@@ -6195,14 +7696,20 @@ async function advanceOperation(characterID) {
     interruptions.release(owner);
     // Transaction handlers have completed their own durable result accounting.
     // No old handler may write after the mailbox is applied at this safe point.
-    interrupted = drainInterruptions(id);
+    interrupted = typeof drainInterruptionsDurable === "function"
+      ? await drainInterruptionsDurable(id)
+      : drainInterruptions(id);
   }
   if (interrupted) return { delayMs: 1000, interrupted: true };
   if (handlerFailed) return result;
   if (result && result.done === true && operation.status === "completed") {
     try {
       const corpDeposit = require("./playerBotCorpDepositRuntime");
-      if (corpDeposit.shouldDeposit(operation)) return corpDeposit.begin(operation, corpDepositKit());
+      if (corpDeposit.shouldDeposit(operation)) {
+        return typeof corpDeposit.beginDurable === "function"
+          ? await corpDeposit.beginDurable(operation, corpDepositKit())
+          : corpDeposit.begin(operation, corpDepositKit());
+      }
     } catch (error) {
       require("../../utils/logger").warn(`[PlayerBots] Corporation deposit could not start for ${operation.operationID}: ${error.message}`);
     }
@@ -6215,10 +7722,12 @@ async function advanceOperation(characterID) {
   if (["active", "completed"].includes(operation.status) && operation.lastError) {
     operation.lastError = null;
     record(operation, `Recovered from a transient error and continued at ${describeOperationStage(operation)}.`);
-    saveOperation(operation);
+    await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
   }
   if (capacityReason) {
-    const queued = pauseForCapacity(id, capacityReason);
+    const queued = typeof pauseForCapacityDurable === "function"
+      ? await pauseForCapacityDurable(id, capacityReason)
+      : pauseForCapacity(id, capacityReason);
     return queued.success
       ? { done: true, capacityQueued: true }
       : { delayMs: WAIT_DELAY_MS, capacityQueued: true };
@@ -6519,7 +8028,14 @@ function fleetCommanderShouldWait(characterID, phase) {
 
 module.exports = {
   retireOperationForRemovedPilot,
+  _testingUnsellableStock: {
+    markUnsellableStock,
+    clearUnsellableStock,
+    isSellableHangarItem,
+    reset: () => unsellableStockCooldownUntil.clear(),
+  },
   _testing: {
+    canUseRung,
     advanceMining,
     sellMiningOutput,
     pickBelt,
@@ -6533,6 +8049,7 @@ module.exports = {
     canRunIndependentWorkAlongsideIndustryReview,
     assertCanStart,
     saveOperation,
+    saveOperationDurable,
     deferUnavailableUpgradeWaiters,
     reconcilePendingUpgradePurchases,
     reconcileLegacyPIExportAttempt,
@@ -6554,6 +8071,7 @@ module.exports = {
   drainInterruptions,
   setDefensiveCombatTarget,
   setMiningIncomingThreat,
+  appearAtWorkSite,
   requestThreatRetreat,
   travelToStation,
   travelToSystem,
@@ -6570,8 +8088,23 @@ module.exports = {
   formatOperation,
   formatOperationsSummary,
   getOperation,
+  peekOperation,
+  saveOperation,
   getOperationStatus,
   hasActiveOperation,
+  getRequiredUpgradeBalance,
+  saveOperationAsyncFlush,
+  saveOperationDurable,
+  drainInterruptionsDurable,
+  setDefensiveCombatTargetDurable,
+  requestThreatRetreatDurable,
+  queueUpgradeForMarketCapacityDurable,
+  startFleetDutyDurable,
+  pauseForCapacityDurable,
+  beginFlushBatch,
+  endFlushBatch,
+  endFlushBatchDurable,
+  endFlushBatchBackground,
   pauseForCapacity,
   queueColonySetupForDirector,
   listActiveOperations,
@@ -6583,6 +8116,10 @@ module.exports = {
   refreshDashboardIndustryCyclePageIndex,
   getDashboardOperationDetails,
   archiveOperationRecord: archiveOperation,
+  pruneOperationHistory: () => {
+    const retention = getOperationHistoryRetention();
+    return retention ? retention.prune() : Promise.resolve({ removed: 0 });
+  },
   archiveSupersededOperationRecord: archiveSupersededOperation,
   getDashboardOperationsForCharacters,
   boardShip,
@@ -6593,6 +8130,7 @@ module.exports = {
   hasRoleShipFit,
   getRoleShipFitProfile,
   requiredSkillsForType,
+  simulateLocalHop,
   getCombatShipSkillRequirements,
   getShipRungSkillRequirements,
   getTradeLadderSkillRequirements,
@@ -6600,6 +8138,8 @@ module.exports = {
   resumeOperation,
   reconcileLegacyPIExportReviews,
   startShipUpgrade,
+  planSeededShipUpgrade,
+  startSeededShipUpgrade,
   startCapsuleRecovery,
   startSavedFitting,
   startHaul,
@@ -6607,6 +8147,15 @@ module.exports = {
   startAllianceCourier,
   startAllianceFounding,
   startMining,
+  roleLadder,
+  requiredSkillsForType,
+  startIndustryChain,
+  startCapital,
+  startCapitalPurchase,
+  startCyno,
+  startGang,
+  startGathering,
+  startHunt,
   startAgentMission,
   startCombat,
   startSovereignty,

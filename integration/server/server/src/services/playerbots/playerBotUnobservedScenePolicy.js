@@ -26,8 +26,12 @@ function configuredIntervalMs(env = process.env) {
   return Math.min(MAX_INTERVAL_MS, numeric);
 }
 
+let unobservedCapacityRuntimeRef = null;
+let unobservedSessionRegistryRef = null;
+
 function isBotSession(session) {
-  return require("./playerBotCapacityRuntime").isPlayerBotSession(session);
+  const capacity = unobservedCapacityRuntimeRef || (unobservedCapacityRuntimeRef = require("./playerBotCapacityRuntime"));
+  return capacity.isPlayerBotSession(session);
 }
 
 function humanSystemIDs(sessions) {
@@ -69,7 +73,7 @@ function beginSiteTickPass(options = {}) {
   }
   let observed = null;
   try {
-    observed = humanSystemIDs(options.sessions || require("../chat/sessionRegistry").getSessions());
+    observed = humanSystemIDs(options.sessions || (unobservedSessionRegistryRef || (unobservedSessionRegistryRef = require("../chat/sessionRegistry"))).getSessions());
   } catch (_error) {
     // Without a session list every scene keeps the normal cadence.
     return { intervalMs: 0, shouldTick() { stats.observedTicks += 1; return true; } };

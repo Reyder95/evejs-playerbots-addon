@@ -7,6 +7,7 @@ const rotatingLog = require(path.join(__dirname, "../utils/rotatingLog"));
 const syncLedger = require(path.join(__dirname, "../network/syncLedger"));
 const spatialTrace = require(path.join(__dirname, "../network/spatialTrace"));
 const tickProfiler = require(path.join(__dirname, "tickProfiler"));
+const database = require("../gameStore");
 const starbaseDefenseRuntime = require("../services/starbase/starbaseDefenseRuntime");
 const persistenceRoles = require(path.join(
   __dirname,
@@ -1054,7 +1055,14 @@ class SpaceRuntime {
     this._tickHandle = tickScheduler.createTickScheduler({
       intervalMs: this._tickIntervalMs,
       mode: tickScheduler.configuredMode(),
-      onTick: () => this.tick(),
+      onTick: () => {
+        if (database.isShutdownInProgress()) return;
+        try {
+          this.tick();
+        } catch (error) {
+          if (!database.isPersistenceOwnerFailure(error)) throw error;
+        }
+      },
       onError: (error) => log.error(`[SpaceRuntime] Tick failed: ${error.stack || error.message}`),
     }).unref().start();
     require("../services/playerbots/playerBotTickStallWatch").getTickStallWatch().attachScheduler(this._tickHandle);

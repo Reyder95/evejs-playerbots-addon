@@ -30,6 +30,14 @@ let directorAssignmentBatchPromise = null;
 let directorAssignmentBatchStartedAtMs = 0;
 const DIRECTOR_ASSIGNMENT_BATCH_MIN_INTERVAL_MS = 15_000;
 
+// How late step jobs start right now (moving average): a docked pilot whose
+// step will really run 30 s or more from now naps until then.
+let stepLatenessMs = 0;
+function noteStepLateness(ms) {
+  const value = Math.max(0, Math.min(3_600_000, Number(ms) || 0));
+  stepLatenessMs = stepLatenessMs ? stepLatenessMs * 0.9 + value * 0.1 : value;
+}
+
 // Report handler duration and deadline lateness per job type. Telemetry must
 // never change a job's outcome, so every probe is best effort.
 function measuredJobHandler(handler) {
@@ -41,6 +49,7 @@ function measuredJobHandler(handler) {
       telemetry = require("./playerBotPerformanceTelemetry").getTelemetry();
       const dueAtMs = Number(job && job.dueAtMs) || 0;
       if (dueAtMs > 0 && job.type) telemetry.recordLateness(job.type, Date.now() - dueAtMs);
+      if (dueAtMs > 0 && job.type === INDUSTRY_CYCLE_JOB_TYPE) noteStepLateness(Date.now() - dueAtMs);
     } catch (_) {
       telemetry = null;
     }
@@ -138,7 +147,8 @@ async function ensurePendingDirectorThinkJobs(bots = null) {
   if (!durableScheduler) throw new Error("PLAYERBOT_SCHEDULER_NOT_BOUND");
   const roster = Array.isArray(bots) ? bots : getPlayerBotRuntime().listBots();
   const space = require("./playerBotSpaceRuntime");
-  const eligibleIDs = new Set(space.getConnectionPlan(roster).characterIDs);
+  // The director process gives out jobs: per-pilot think jobs are retired.
+  const eligibleIDs = directorProcessOwnsWork() ? new Set() : new Set(space.getConnectionPlan(roster).characterIDs);
   const jobs = await durableScheduler.list({ type: DIRECTOR_THINK_JOB_TYPE, states: ["scheduled", "running"] });
   const pending = new Set();
   const sequences = new Map();
@@ -190,6 +200,11 @@ async function runIdleRosterDirectorBatch(roster, options = {}) {
   if (!connectedBots.length) return null;
 
   const director = options.director || require("./playerBotDirectorRuntime");
+  // Intruders and hostile pilots near armed bots (playerBotFightBackRuntime).
+  if (!options.director) {
+    try { require("./playerBotFightBackRuntime").scanIntruders(nowMs); } catch (_) { /* never blocks the director */ }
+    try { require("./playerBotBrainBridge").start(); } catch (_) { /* the brain is optional */ }
+  }
   directorAssignmentBatchStartedAtMs = nowMs;
   const batch = Promise.resolve().then(() => director.runDirector(connectedBots, {
     allBots: knownBots,
@@ -278,16 +293,34 @@ async function scheduleNextCycle(dueAtMs = Date.now() + configuredCycleIntervalM
   return durableScheduler.schedule(createCycleJob(normalizedDueAtMs));
 }
 
+function setShortRouteAttemptAtMs(taskID, nextAttemptAtMs) {
+  const key = String(taskID || "").trim().toUpperCase();
+  if (!key || !repo || typeof repo.read !== "function" || typeof repo.write !== "function") return false;
+  const recordPath = `/_taskRecords/${key}`;
+  const existing = repo.read(TABLE, recordPath);
+  if (existing && existing.success && existing.data && existing.data.status === "queued") {
+    repo.write(TABLE, recordPath, { ...existing.data, nextAttemptAtMs });
+    return true;
+  }
+  return false;
+}
+
 async function scheduleNavigationTask(taskID, dueAtMs = Date.now() + 1000) {
   if (!durableScheduler) throw new Error("PLAYERBOT_SCHEDULER_NOT_BOUND");
   const normalizedTaskID = String(taskID || "").trim().toUpperCase();
   if (!normalizedTaskID) throw new Error("PLAYERBOT_NAVIGATION_TASK_ID_REQUIRED");
   const normalizedDueAtMs = Math.max(Date.now() + 1, Math.trunc(Number(dueAtMs)));
+  const payload = { taskID: normalizedTaskID };
+  try {
+    const task = require("./playerBotTaskRuntime").getTask(normalizedTaskID) || {};
+    const pilotID = Math.trunc(Number(task.characterID || (task.payload && task.payload.characterID) || (task.provider && task.provider.characterID)) || 0);
+    if (pilotID > 0 && urgentPilot(pilotID)) payload.urgent = true;
+  } catch (_) { /* not urgent */ }
   return durableScheduler.schedule({
     jobID: `playerbots:navigation:${normalizedTaskID}:${normalizedDueAtMs}`,
     type: NAVIGATION_JOB_TYPE,
     dueAtMs: normalizedDueAtMs,
-    payload: { taskID: normalizedTaskID },
+    payload,
   });
 }
 
@@ -312,14 +345,19 @@ async function ensureNavigationTask(taskID, dueAtMs = null) {
   if (pending) return { scheduled: false, jobID: pending.jobID };
   const requestedDueAtMs = Number(dueAtMs);
   const nextAttemptAtMs = Number(task.nextAttemptAtMs) || 0;
-  const due = Math.max(Date.now() + 1000, requestedDueAtMs > 0 ? requestedDueAtMs : 0, nextAttemptAtMs);
+  const minLeadMs = task.progress && task.progress.stage === "gate-traffic-control" ? 100 : 1000;
+  const due = Math.max(Date.now() + minLeadMs, requestedDueAtMs > 0 ? requestedDueAtMs : 0, nextAttemptAtMs);
   const job = await scheduleNavigationTask(normalizedTaskID, due);
   return { scheduled: true, jobID: job.jobID };
 }
 
 async function ensurePendingNavigationTasks() {
-  const tasks = require("./playerBotTaskRuntime").listTasks({ status: "queued", limit: 100 })
-    .filter((task) => task.kind === "playerbot.space.route");
+  // All queued routes, not just the first 100: after a restart a route left
+  // without a wake-up job would otherwise never move again.
+  const taskRuntime = require("./playerBotTaskRuntime");
+  const tasks = typeof taskRuntime.listQueuedTasksOfKind === "function"
+    ? taskRuntime.listQueuedTasksOfKind("playerbot.space.route")
+    : taskRuntime.listTasks({ status: "queued", limit: 100 }).filter((task) => task.kind === "playerbot.space.route");
   const jobs = await durableScheduler.list({ type: NAVIGATION_JOB_TYPE, states: ["scheduled", "running"] });
   const pending = new Set(jobs
     .filter((job) => job && job.type === NAVIGATION_JOB_TYPE && ["scheduled", "running"].includes(job.state))
@@ -328,7 +366,8 @@ async function ensurePendingNavigationTasks() {
   for (const task of tasks) {
     const taskID = String(task.taskID || "").toUpperCase();
     if (!taskID || pending.has(taskID)) continue;
-    const dueAtMs = Math.max(Date.now() + 1000, Number(task.nextAttemptAtMs) || 0);
+    const minLeadMs = task.progress && task.progress.stage === "gate-traffic-control" ? 100 : 1000;
+    const dueAtMs = Math.max(Date.now() + minLeadMs, Number(task.nextAttemptAtMs) || 0);
     await scheduleNavigationTask(taskID, dueAtMs);
     pending.add(taskID);
     scheduled += 1;
@@ -350,11 +389,68 @@ function commanderWaitsForFleet(characterID) {
   }
 }
 
+// A route whose task has not changed (no jump, no undock, no lease) for this
+// long is stuck: the navigation step below re-queues itself silently whenever
+// the pilot looks busy (a pending interruption, another task, a local-defense
+// lease or no provider), and nothing else ever ends the route. Stop the
+// pilot's operation, as the dashboard's Stop does, so the director can give
+// it new work, and log why the route could not move.
+const ROUTE_STALL_MS = 60 * 60 * 1000;
+
+function routeStallBlockers(characterID) {
+  const id = Number(characterID);
+  const blockers = [];
+  try {
+    const interruptions = require("./playerBotInterruptRuntime");
+    if (interruptions.hasPending(id)) blockers.push(`pending interruption ${interruptions.pending(id)?.pending?.kind || ""}`.trim());
+    if (interruptions.isBusy(id)) blockers.push("interruption in progress");
+  } catch (_) { /* unavailable */ }
+  try { if (require("./playerBotLocalDefenseAdapter").hasLease(id)) blockers.push("local-defense lease"); } catch (_) { /* unavailable */ }
+  try {
+    const bot = getPlayerBotRuntime().getBotByCharacterID(id);
+    if (!bot) blockers.push("pilot not in roster");
+    else {
+      if (bot.currentTask) blockers.push(`busy with task ${bot.currentTask}`);
+      if (bot.status === "paused" || bot.autonomyPaused === true) blockers.push("paused");
+    }
+  } catch (_) { /* unavailable */ }
+  return blockers.length ? blockers.join(", ") : "none found";
+}
+
+function releaseStalledRoute(task) {
+  const updatedAtMs = Date.parse(task && (task.updatedAt || task.createdAt) || "");
+  if (!task || task.kind !== "playerbot.space.route" || task.status !== "queued" ||
+      !Number.isFinite(updatedAtMs) || Date.now() - updatedAtMs < ROUTE_STALL_MS) return null;
+  const characterID = Number(task.resourceOwnerCharacterID) || 0;
+  const minutes = Math.round((Date.now() - updatedAtMs) / 60000);
+  const blockers = routeStallBlockers(characterID);
+  const bot = characterID ? getPlayerBotRuntime().getBotByCharacterID(characterID) : null;
+  let stopped = null;
+  try {
+    const operation = bot ? require("./playerBotOperationRuntime").getOperation(characterID) : null;
+    if (operation && String(operation.routeTaskID || "").toUpperCase() === String(task.taskID).toUpperCase()) {
+      stopped = require("./playerBotOperationRuntime").stopOperation(bot.characterName);
+    }
+  } catch (error) {
+    stopped = { success: false, message: error.message };
+  }
+  const tasks = require("./playerBotTaskRuntime");
+  if (tasks.getTask(task.taskID)?.status === "queued") tasks.cancelTask(task.taskID);
+  require("../../utils/logger").warn(
+    `[PlayerBots] Route ${task.taskID} char=${characterID} made no progress for ${minutes} min ` +
+      `(stage ${task.progress && task.progress.stage || "none"}; blockers: ${blockers}); ` +
+      `${stopped ? `stopped its operation: ${String(stopped.message || "").slice(0, 120)}` : "cancelled the route"}.`,
+  );
+  return { processed: true, stalled: true, taskID: task.taskID, blockers };
+}
+
 async function handleNavigationJob(job = {}) {
   const taskID = String(job && job.payload && job.payload.taskID || "").trim().toUpperCase();
   if (!taskID) return { processed: false, reason: "missing-task-id" };
   const tasks = require("./playerBotTaskRuntime");
   const queuedTask = tasks.getTask(taskID);
+  const stalled = await releaseStalledRouteDurable(queuedTask);
+  if (stalled) return stalled;
   const interruptions = require("./playerBotInterruptRuntime");
   if (queuedTask && (interruptions.isBusy(queuedTask.resourceOwnerCharacterID) || interruptions.hasPending(queuedTask.resourceOwnerCharacterID))) {
     await scheduleNavigationTask(taskID, Date.now() + 1000);
@@ -369,16 +465,22 @@ async function handleNavigationJob(job = {}) {
     await scheduleNavigationTask(taskID, Date.now() + FLEET_WAIT_RETRY_MS);
     return { processed: false, reason: "waiting-for-fleet" };
   }
-  const assignment = tasks.claimNextTask({
+  const claimOptions = {
     supportedKinds: ["playerbot.space.route"],
     taskID,
-  });
+  };
+  const assignment = typeof tasks.claimNextTaskDurable === "function"
+    ? await tasks.claimNextTaskDurable(claimOptions)
+    : tasks.claimNextTask(claimOptions);
   if (!assignment) {
     const owner = getPlayerBotRuntime().listBots().find((bot) =>
       Number(bot.characterID) === Number(queuedTask.resourceOwnerCharacterID),
     );
     if (owner && owner.status !== "paused" && owner.autonomyPaused !== true) {
-      await scheduleNavigationTask(taskID, Date.now() + NAVIGATION_RETRY_DELAY_MS);
+      const retryDueAtMs = Number(queuedTask.nextAttemptAtMs) > Date.now()
+        ? Math.min(Date.now() + NAVIGATION_RETRY_DELAY_MS, Number(queuedTask.nextAttemptAtMs))
+        : Date.now() + NAVIGATION_RETRY_DELAY_MS;
+      await scheduleNavigationTask(taskID, retryDueAtMs);
     }
     return { processed: false, reason: owner ? "provider-unavailable" : "provider-missing" };
   }
@@ -388,13 +490,22 @@ async function handleNavigationJob(job = {}) {
     if (Number(task.resourceOwnerCharacterID) !== Number(provider.characterID)) {
       throw new Error("PLAYERBOT_ROUTE_OWNER_MISMATCH");
     }
-    const result = require("./playerBotSpaceRuntime").advanceSystemRoute(
-      provider,
-      task.payload && task.payload.destinationSystemID,
-    );
+    // Quiet travel: no real player on or near the route, so the bot stays
+    // docked for the trip time and is then moved, docked, near the destination.
+    let result = null;
+    try { result = require("./playerBotQuietTravelRuntime").step(provider, task); } catch (error) {
+      require("../../utils/logger").warn(`[PlayerBots] Quiet travel skipped task=${taskID}: ${String(error && error.message || error).slice(0, 160)}`);
+      result = null;
+    }
+    if (!result) {
+      result = require("./playerBotSpaceRuntime").advanceSystemRoute(
+        provider,
+        task.payload && task.payload.destinationSystemID,
+      );
+    }
     if (!result || result.success !== true) throw new Error(result && result.message || "PLAYERBOT_ROUTE_STEP_FAILED");
     if (result.completed === true) {
-      const completion = tasks.completeTask(task.taskID, task.leaseToken, {
+      const completionPayload = {
         ...(result.result && typeof result.result === "object" ? result.result : {}),
         destinationSystemID: Number(task.payload.destinationSystemID),
         systemIDs: Array.isArray(task.payload.plannedSystemIDs)
@@ -402,19 +513,41 @@ async function handleNavigationJob(job = {}) {
           : result.result && result.result.systemIDs || [],
         hops: Number(task.payload.plannedHopCount) || Number(result.result && result.result.hops) || 0,
         routeRisk: task.payload.routeRisk || null,
-      });
+      };
+      const completion = typeof tasks.completeTaskDurable === "function"
+        ? await tasks.completeTaskDurable(task.taskID, task.leaseToken, completionPayload)
+        : tasks.completeTask(task.taskID, task.leaseToken, completionPayload);
       return { processed: completion.success, completed: completion.success, taskID };
     }
-    const deferred = tasks.deferTask(task.taskID, task.leaseToken, {
-      delayMs: result.delayMs,
+    const isGateTrafficControl = Boolean(result.progress && result.progress.stage === "gate-traffic-control");
+    const requestedDelayMs = Math.trunc(Number(result.delayMs) || 0);
+    const shortDelayMs = Math.max(150, Math.min(300, requestedDelayMs || 150));
+    const deferOptions = {
+      delayMs: isGateTrafficControl ? shortDelayMs : result.delayMs,
       progress: result.progress,
-    });
+    };
+    const shortDueAtMs = isGateTrafficControl ? Date.now() + shortDelayMs : 0;
+    const deferPending = typeof tasks.deferTaskDurable === "function"
+      ? tasks.deferTaskDurable(task.taskID, task.leaseToken, deferOptions)
+      : tasks.deferTask(task.taskID, task.leaseToken, deferOptions);
+    if (isGateTrafficControl && typeof setShortRouteAttemptAtMs === "function") {
+      setShortRouteAttemptAtMs(task.taskID, shortDueAtMs);
+    }
+    const deferred = await deferPending;
     if (deferred.success) {
-      await scheduleNavigationTask(task.taskID, deferred.task.nextAttemptAtMs);
+      if (isGateTrafficControl && typeof setShortRouteAttemptAtMs === "function") {
+        setShortRouteAttemptAtMs(task.taskID, shortDueAtMs);
+      }
+      const nextDueAtMs = isGateTrafficControl
+        ? shortDueAtMs
+        : deferred.task.nextAttemptAtMs;
+      await scheduleNavigationTask(task.taskID, nextDueAtMs);
     }
     return { processed: deferred.success, deferred: deferred.success, taskID, message: result.message };
   } catch (error) {
-    const failure = tasks.failTask(task.taskID, task.leaseToken, error);
+    const failure = typeof tasks.failTaskDurable === "function"
+      ? await tasks.failTaskDurable(task.taskID, task.leaseToken, error)
+      : tasks.failTask(task.taskID, task.leaseToken, error);
     if (failure.success && failure.task && failure.task.status === "queued") {
       await scheduleNavigationTask(taskID, Date.now() + NAVIGATION_RETRY_DELAY_MS);
     }
@@ -427,15 +560,31 @@ async function handleNavigationJob(job = {}) {
   }
 }
 
+// A pilot in a system a player can see: its steps jump the scheduler queue
+// (payload.urgent), so it reacts in seconds, not behind out-of-sight work.
+function urgentPilot(characterID) {
+  try {
+    const record = require("../character/characterState").getCharacterRecord(characterID) || {};
+    const systemID = Math.trunc(Number(record.solarSystemID) || 0);
+    if (!systemID) return false;
+    const watched = require("./playerBotQuietTravelRuntime").playerSystems();
+    return watched.has(systemID);
+  } catch (_) {
+    return false;
+  }
+}
+
 function createIndustryCycleStepJob(characterID, dueAtMs = Date.now() + 1000) {
   const normalizedID = Math.trunc(Number(characterID));
   if (!Number.isSafeInteger(normalizedID) || normalizedID <= 0) throw new Error("PLAYERBOT_INDUSTRY_CYCLE_BOT_REQUIRED");
   const normalizedDueAtMs = Math.max(Date.now() + 1, Math.trunc(Number(dueAtMs)));
+  const payload = { characterID: normalizedID };
+  if (urgentPilot(normalizedID)) payload.urgent = true;
   return {
     jobID: `playerbots:industry-cycle:${normalizedID}:${normalizedDueAtMs}`,
     type: INDUSTRY_CYCLE_JOB_TYPE,
     dueAtMs: normalizedDueAtMs,
-    payload: { characterID: normalizedID },
+    payload,
   };
 }
 
@@ -478,7 +627,7 @@ async function wakeIndustryCycleStep(characterID, options = {}) {
     const current=jobs.filter(j=>j&&j.type===INDUSTRY_CYCLE_JOB_TYPE&&Number(j.payload?.characterID)===id&&
       ["scheduled","running"].includes(j.state)).sort((a,b)=>a.dueAtMs-b.dueAtMs)[0];
     if(current){
-      const result=await durableScheduler.wakeEarlier(current.jobID,dueAtMs);
+      const result=await durableScheduler.wakeEarlier(current.jobID,dueAtMs,{urgent:options.immediate===true||urgentPilot(id)});
       if(result&&["scheduled","running"].includes(result.state))return result;
     }
     return ensureIndustryCycleStep(id,dueAtMs);
@@ -562,7 +711,23 @@ async function handleIndustryCycleJob(job = {}) {
   const connectionSpace = require("./playerBotSpaceRuntime");
   // Cleanup must also run outside the connection window; otherwise a disconnected
   // responder retains its durable lease until its next scheduled login.
-  const connectedForWork = connectionSpace.isBotConnectedForWork(characterID, roster);
+  // A nap lasts until the step runs, however late; a real sleep (sim trip,
+  // build, hold) is checked below and still reschedules to its wake time.
+  try { require("./playerBotDormancyRuntime").clearNap(characterID); } catch (_) { /* naps are optional */ }
+  let connectedForWork = connectionSpace.isBotConnectedForWork(characterID, roster);
+  if (!connectedForWork && directorProcessOwnsWork()) {
+    // Work sleeping between steps (playerBotDormancyRuntime) waits offline
+    // until it wakes; then the pilot connects for the step.
+    const sleep = sleepingWork(characterID);
+    if (sleep && sleep.wakeAtMs > Date.now() + 1_000) {
+      const next = await scheduleIndustryCycleStep(characterID, sleep.wakeAtMs);
+      return { processed: false, dormant: true, nextAttemptAtMs: next.dueAtMs };
+    }
+    if (hasRunningWork(characterID)) {
+      connectionSpace.admitForWork([characterID]);
+      connectedForWork = connectionSpace.isBotConnectedForWork(characterID, roster);
+    }
+  }
   const rescueStep = await require("./playerBotLocalDefenseAdapter").advance(characterID, { unavailable: !connectedForWork });
   if (!connectedForWork) {
     const dueAtMs = connectionSpace.nextBotConnectionAtMs(characterID, roster) || Date.now() + 60_000;
@@ -572,15 +737,31 @@ async function handleIndustryCycleJob(job = {}) {
   // One step job per bot drives whichever durable operation it is running:
   // a generic operation (haul, mining) or the industry production cycle.
   const operations = require("./playerBotOperationRuntime");
-  const result = rescueStep || (operations.hasActiveOperation(characterID)
+  // Timed by job kind and stage for the performance record.
+  const stepStartedAt = require("node:perf_hooks").performance.now();
+  const isOperation = !rescueStep && operations.hasActiveOperation(characterID);
+  let stepLabel = rescueStep ? { kind: "local-defense", stage: "rescue" } : null;
+  if (!stepLabel) {
+    try {
+      const peek = isOperation ? operations.peekOperation(characterID) : require("./playerBotIndustryCycleRuntime").peekCycle(characterID);
+      stepLabel = { kind: isOperation ? (peek && peek.kind) : "industry", stage: peek && peek.stage };
+    } catch (_) { stepLabel = { kind: "?", stage: "?" }; }
+  }
+  const result = rescueStep || (isOperation
     ? await operations.advanceOperation(characterID)
     : await require("./playerBotIndustryCycleRuntime").advanceCycle(characterID));
+  try {
+    require("./playerBotPerfLogRuntime").noteStep(stepLabel.kind, stepLabel.stage,
+      require("node:perf_hooks").performance.now() - stepStartedAt, { characterID });
+  } catch (_) { /* record only */ }
   if (result && result.done) {
     // Chain straight into the next job instead of idling until the next
     // five-minute autonomy cycle.
     try {
       const bot = playerBots.getBotByCharacterID(characterID);
-      if (bot) {
+      if (bot && directorProcessOwnsWork()) {
+        require("./playerBotDirectorProcessRuntime").noteIdle(characterID);
+      } else if (bot) {
         await require("./playerBotDirectorRuntime").runDirector([bot], {
           allBots: roster,
           skipGlobalMaintenance: true,
@@ -600,11 +781,64 @@ async function handleIndustryCycleJob(job = {}) {
   }
   const delayMs = Math.max(1000, Math.trunc(Number(result && result.delayMs) || 5000));
   const staggerMs = botStepJitterMs(characterID, delayMs);
+  // The work sleeps now: the pilot logs off until it wakes. A docked step
+  // that will really start 30 s or more from now (its delay plus how late
+  // steps start at the moment) is a nap (playerBotDormancyRuntime).
+  if (directorProcessOwnsWork() && !rescueStep) {
+    try { require("./playerBotDormancyRuntime").nap(characterID, delayMs + staggerMs + stepLatenessMs); } catch (_) { /* naps are optional */ }
+  }
+  const sleep = directorProcessOwnsWork() && !rescueStep ? sleepingWork(characterID) : null;
+  if (sleep) {
+    connectionSpace.releaseAdmission(characterID);
+    // A nap keeps the step's own time (it runs when the scheduler gets to
+    // it); a sleep moves the step to its wake time.
+    const dueAtMs = sleep.napOnly
+      ? Date.now() + delayMs + staggerMs
+      : require("./playerBotDormancyRuntime").nextStepAtMs(sleep, Date.now(), delayMs) + staggerMs;
+    await scheduleIndustryCycleStep(characterID, dueAtMs);
+    return { processed: true, delayMs: dueAtMs - Date.now(), sleeping: true };
+  }
   await scheduleIndustryCycleStep(characterID, Date.now() + delayMs + staggerMs);
   return { processed: true, delayMs, staggerMs };
 }
 
+// Work sleeping offline where a player just arrived: its next step runs now
+// instead of at its wake time, so the job is flown live from where it is.
+async function wakeStep(characterID) {
+  const result = await wakeIndustryCycleStep(characterID);
+  return Boolean(result);
+}
+
+function activeWorkOf(characterID) {
+  const operation = require("./playerBotOperationRuntime").getOperation(characterID);
+  const cycle = require("./playerBotIndustryCycleRuntime").getCycle(characterID);
+  return {
+    operation: operation && ["active", "holding"].includes(operation.status) ? operation : null,
+    cycle: cycle && ["active", "holding"].includes(cycle.status) ? cycle : null,
+  };
+}
+
+function hasRunningWork(characterID) {
+  const work = activeWorkOf(characterID);
+  return Boolean(work.operation || work.cycle);
+}
+
+// The pilot's work, if it can sleep offline until its next step.
+function sleepingWork(characterID) {
+  try {
+    if (require("./playerBotLocalDefenseAdapter").hasLease(characterID)) return null;
+    const work = activeWorkOf(characterID);
+    if (!work.operation && !work.cycle) return null;
+    return require("./playerBotDormancyRuntime").check(characterID, work);
+  } catch (_) { return null; }
+}
+
+function directorProcessOwnsWork() {
+  try { return require("./playerBotDirectorProcessRuntime").enabled(); } catch (_) { return false; }
+}
+
 async function handleDirectorThinkJob(job = {}) {
+  if (directorProcessOwnsWork()) return { processed: true, skipped: true, reason: "director-process" };
   const characterID = Math.trunc(Number(job && job.payload && job.payload.characterID) || 0);
   const sequence = Math.max(0, Math.trunc(Number(job && job.payload && job.payload.sequence) || 0));
   if (!characterID) return { processed: false, reason: "missing-character-id" };
@@ -672,8 +906,55 @@ function summarizeSpecialties(bots, piSummary, tradeSummary, industrySummary) {
   return summary;
 }
 
+const PENDING_CYCLES_CHECK_MS = 30 * 60_000;
+let lastPendingCyclesCheckAt = 0;
+
+
+async function releaseStalledRouteDurable(task) {
+  const updatedAtMs = Date.parse(task && (task.updatedAt || task.createdAt) || "");
+  if (!task || task.kind !== "playerbot.space.route" || task.status !== "queued" ||
+      !Number.isFinite(updatedAtMs) || Date.now() - updatedAtMs < ROUTE_STALL_MS) return null;
+  const characterID = Number(task.resourceOwnerCharacterID) || 0;
+  const minutes = Math.round((Date.now() - updatedAtMs) / 60000);
+  const blockers = routeStallBlockers(characterID);
+  const bot = characterID ? getPlayerBotRuntime().getBotByCharacterID(characterID) : null;
+  let stopped = null;
+  try {
+    const opRuntime = require("./playerBotOperationRuntime");
+    const operation = bot
+      ? (typeof opRuntime.peekOperation === "function" ? opRuntime.peekOperation(characterID) : opRuntime.getOperation(characterID))
+      : null;
+    if (operation && String(operation.routeTaskID || "").toUpperCase() === String(task.taskID).toUpperCase()) {
+      stopped = opRuntime.stopOperation(bot.characterName);
+    }
+  } catch (error) {
+    stopped = { success: false, message: error.message };
+  }
+  const tasks = require("./playerBotTaskRuntime");
+  if (tasks.getTask(task.taskID)?.status === "queued") {
+    if (typeof tasks.cancelTaskDurable === "function") await tasks.cancelTaskDurable(task.taskID);
+    else tasks.cancelTask(task.taskID);
+  }
+  require("../../utils/logger").warn(
+    `[PlayerBots] Route ${task.taskID} char=${characterID} made no progress for ${minutes} min ` +
+      `(stage ${task.progress && task.progress.stage || "none"}; blockers: ${blockers}); ` +
+      `${stopped ? `stopped its operation: ${String(stopped.message || "").slice(0, 120)}` : "cancelled the route"}.`,
+  );
+  return { processed: true, stalled: true, taskID: task.taskID, blockers };
+}
 async function runAutonomyCycle(options = {}) {
+  const { yieldToEventLoop } = require("./playerBotWorkBudget");
   const cycleStartedAt = process.hrtime.bigint();
+  // Time each part of the step for the performance record.
+  const perfLog = require("./playerBotPerfLogRuntime");
+  const clock = require("node:perf_hooks").performance;
+  let partStartedAt = clock.now();
+  const partPrefix = options.addonChunk === true && options.includeGlobalMaintenance !== true ? "pilot" : "global";
+  const mark = (part) => {
+    const nowMs = clock.now();
+    try { perfLog.noteUpkeep(`${partPrefix}.${part}`, nowMs - partStartedAt); } catch (_) { /* record only */ }
+    partStartedAt = nowMs;
+  };
   const roster = Array.isArray(options.roster)
     ? options.roster
     : getPlayerBotRuntime().listBots();
@@ -764,6 +1045,7 @@ async function runAutonomyCycle(options = {}) {
     skippedReplay: false,
   };
 
+  mark("setup");
   if (!addonChunk || options.includeGlobalMaintenance === true) {
     try {
       require("./playerBotRecruitmentRuntime").reconcileHumanCeos();
@@ -771,7 +1053,9 @@ async function runAutonomyCycle(options = {}) {
       industrySummary.failedCount += 1;
       industrySummary.lastError = String(error && error.message || error).slice(0, 240);
     }
+    await yieldToEventLoop();
   }
+  mark("human-ceos");
   let corpEconomySummary = null;
   if (globalBots.length) {
     try {
@@ -780,13 +1064,17 @@ async function runAutonomyCycle(options = {}) {
       industrySummary.failedCount += 1;
       industrySummary.lastError = String(error && error.message || error).slice(0, 240);
     }
+  mark("provisioning");
+    await yieldToEventLoop();
     try {
       corpEconomySummary = await require("./playerBotCorpEconomyRuntime").fundMembers(globalBots);
     } catch (error) {
       industrySummary.failedCount += 1;
       industrySummary.lastError = String(error && error.message || error).slice(0, 240);
     }
+    await yieldToEventLoop();
   }
+  mark("fund-members");
   let directorSummary = null;
   let directorError = null;
   let directorThinkSummary = null;
@@ -807,7 +1095,8 @@ async function runAutonomyCycle(options = {}) {
       );
     }
     try {
-      directorThinkSummary = await ensurePendingDirectorThinkJobs(roster);
+      // The director process gives out the work: no per-pilot think jobs.
+      directorThinkSummary = directorProcessOwnsWork() ? { skipped: "director-process" } : await ensurePendingDirectorThinkJobs(roster);
     } catch (error) {
       industrySummary.failedCount += 1;
       directorError = directorError || String(error && error.message || error).slice(0, 240);
@@ -817,21 +1106,33 @@ async function runAutonomyCycle(options = {}) {
       );
     }
   }
-  if (!addonChunk || options.includeGlobalMaintenance === true) {
+  mark("director-maintenance");
+  // The check for running work with no step job lists every scheduled job
+  // across processes: at most every 30 minutes (and on the first cycle).
+  if ((!addonChunk || options.includeGlobalMaintenance === true) &&
+      Date.now() - lastPendingCyclesCheckAt >= PENDING_CYCLES_CHECK_MS) {
+    lastPendingCyclesCheckAt = Date.now();
     try {
       await ensurePendingIndustryCycles();
     } catch (error) {
       industrySummary.failedCount += 1;
       industrySummary.lastError = String(error && error.message || error).slice(0, 240);
     }
+    await yieldToEventLoop();
   }
 
+  mark("pending-industry-cycles");
   if (!addonChunk || options.includeGlobalMaintenance === true) {
-    const reconciliation = tasks.reconcileLeases();
+    const reconciliation = typeof tasks.reconcileLeasesDurable === "function"
+      ? await tasks.reconcileLeasesDurable()
+      : tasks.reconcileLeases();
     piSummary.leasesRecovered = reconciliation.recovered;
   }
+  mark("task-leases");
   const maintenanceBots = addonChunk ? globalBots : bots;
-  const enqueued = tasks.requestExtractorMaintenanceBatch(maintenanceBots);
+  const enqueued = typeof tasks.requestExtractorMaintenanceBatchDurable === "function"
+    ? await tasks.requestExtractorMaintenanceBatchDurable(maintenanceBots)
+    : tasks.requestExtractorMaintenanceBatch(maintenanceBots);
   piSummary.colonyCount = enqueued.colonyCount;
   piSummary.tasksQueued = enqueued.tasks.filter((entry) => entry.created).length;
   const botsByID = new Map((maintenanceBots.length ? maintenanceBots : bots)
@@ -842,13 +1143,18 @@ async function runAutonomyCycle(options = {}) {
     piSummary.coloniesBySpecialty[bot.specialty] =
       (Number(piSummary.coloniesBySpecialty[bot.specialty]) || 0) + colonyCount;
   }
+  await yieldToEventLoop();
 
+  mark("extractor-batch");
   for (let processed = 0; processed < bots.length; processed += 1) {
-    const assignment = tasks.claimNextTask({
+    const piClaimOptions = {
       supportedKinds: [taskKind],
       ...(addonChunk ? { providerCharacterIDSet } : {}),
       skipReconcile: true,
-    });
+    };
+    const assignment = typeof tasks.claimNextTaskDurable === "function"
+      ? await tasks.claimNextTaskDurable(piClaimOptions)
+      : tasks.claimNextTask(piClaimOptions);
     if (!assignment) break;
     const { task, provider } = assignment;
     piSummary.botsVisited += 1;
@@ -870,17 +1176,24 @@ async function runAutonomyCycle(options = {}) {
           (Number(piSummary.extractorsRestartedBySpecialty[ownerBot.specialty]) || 0) + (Number(result.restartedCount) || 0);
       }
       piSummary.failedCount += Number(result.failedCount) || 0;
-      const completion = tasks.completeTask(task.taskID, task.leaseToken, {
+      const piCompletionPayload = {
         colonyCount: Number(result.colonyCount) || 0,
         restartedCount: Number(result.restartedCount) || 0,
         failedCount: Number(result.failedCount) || 0,
-      });
+      };
+      const completion = typeof tasks.completeTaskDurable === "function"
+        ? await tasks.completeTaskDurable(task.taskID, task.leaseToken, piCompletionPayload)
+        : tasks.completeTask(task.taskID, task.leaseToken, piCompletionPayload);
       if (completion.success) piSummary.tasksCompleted += 1;
       else piSummary.failedCount += 1;
     } catch (error) {
       piSummary.failedCount += 1;
       piSummary.lastError = String(error && error.message || error).slice(0, 240);
-      tasks.failTask(task.taskID, task.leaseToken, error);
+      if (typeof tasks.failTaskDurable === "function") {
+        await tasks.failTaskDurable(task.taskID, task.leaseToken, error);
+      } else {
+        tasks.failTask(task.taskID, task.leaseToken, error);
+      }
     }
     // PI recovery may have dozens of expired colonies at once. The work is
     // durable per colony, so yield between owners and let Destiny ticks and
@@ -888,6 +1201,7 @@ async function runAutonomyCycle(options = {}) {
     await new Promise((resolve) => setImmediate(resolve));
   }
 
+  mark("extractor-restarts");
   try {
     if (globalBots.length) {
       const reconciliation = planetaryExportRuntime.reconcileAutoExportPolicies(globalBots);
@@ -903,7 +1217,9 @@ async function runAutonomyCycle(options = {}) {
     planetaryExportSummary.failedCount += 1;
     planetaryExportSummary.lastError = String(error && error.message || error).slice(0, 240);
   }
+  await yieldToEventLoop();
 
+  mark("pi-export-schedule");
   try {
     const tradeCycle = await tradeRuntime.scheduleTradeTasks(
       bots,
@@ -918,12 +1234,13 @@ async function runAutonomyCycle(options = {}) {
     tradeSummary.failedCount += 1;
     tradeSummary.lastError = String(error && error.message || error).slice(0, 240);
   }
+  await yieldToEventLoop();
 
+  mark("trade-schedule");
   try {
-    const industryCycle = industryRuntime.scheduleAutoManufacturingTasks(
-      bots,
-      taskCycleID,
-    );
+    const industryCycle = typeof industryRuntime.scheduleAutoManufacturingTasksDurable === "function"
+      ? await industryRuntime.scheduleAutoManufacturingTasksDurable(bots, taskCycleID)
+      : industryRuntime.scheduleAutoManufacturingTasks(bots, taskCycleID);
     industrySummary.activePolicies = industryCycle.activePolicies;
     industrySummary.manufactureTasksQueued = industryCycle.manufactureTasksQueued;
     industrySummary.deliveryTasksQueued = industryCycle.deliveryTasksQueued;
@@ -934,13 +1251,18 @@ async function runAutonomyCycle(options = {}) {
     industrySummary.failedCount += 1;
     industrySummary.lastError = String(error && error.message || error).slice(0, 240);
   }
+  await yieldToEventLoop();
 
+  mark("industry-schedule");
   for (let processed = 0; processed < bots.length; processed += 1) {
-    const assignment = tasks.claimNextTask({
+    const sellClaimOptions = {
       supportedKinds: ["playerbot.trade.autosell"],
       ...(addonChunk ? { providerCharacterIDSet } : {}),
       skipReconcile: true,
-    });
+    };
+    const assignment = typeof tasks.claimNextTaskDurable === "function"
+      ? await tasks.claimNextTaskDurable(sellClaimOptions)
+      : tasks.claimNextTask(sellClaimOptions);
     if (!assignment) break;
     const { task, provider } = assignment;
     try {
@@ -949,22 +1271,33 @@ async function runAutonomyCycle(options = {}) {
       tradeSummary.unitsListed += Number(result && result.listed) || 0;
       tradeSummary.netProceeds += Number(result && result.netProceeds) || 0;
       if (result && result.requiresReview === true) tradeSummary.uncertainSales += 1;
-      const completion = tasks.completeTask(task.taskID, task.leaseToken, result);
+      const completion = typeof tasks.completeTaskDurable === "function"
+        ? await tasks.completeTaskDurable(task.taskID, task.leaseToken, result)
+        : tasks.completeTask(task.taskID, task.leaseToken, result);
       if (completion.success) tradeSummary.tasksCompleted += 1;
       else tradeSummary.failedCount += 1;
     } catch (error) {
       tradeSummary.failedCount += 1;
       tradeSummary.lastError = String(error && error.message || error).slice(0, 240);
-      tasks.failTask(task.taskID, task.leaseToken, error);
+      if (typeof tasks.failTaskDurable === "function") {
+        await tasks.failTaskDurable(task.taskID, task.leaseToken, error);
+      } else {
+        tasks.failTask(task.taskID, task.leaseToken, error);
+      }
     }
+    await yieldToEventLoop();
   }
 
+  mark("autosell");
   for (let processed = 0; processed < bots.length; processed += 1) {
-    const assignment = tasks.claimNextTask({
+    const buyClaimOptions = {
       supportedKinds: ["playerbot.trade.autobuy"],
       ...(addonChunk ? { providerCharacterIDSet } : {}),
       skipReconcile: true,
-    });
+    };
+    const assignment = typeof tasks.claimNextTaskDurable === "function"
+      ? await tasks.claimNextTaskDurable(buyClaimOptions)
+      : tasks.claimNextTask(buyClaimOptions);
     if (!assignment) break;
     const { task, provider } = assignment;
     try {
@@ -972,21 +1305,32 @@ async function runAutonomyCycle(options = {}) {
       tradeSummary.unitsBought += Number(result && result.bought) || 0;
       tradeSummary.purchaseSpend += Number(result && result.spent) || 0;
       if (result && result.outcomeUnknown === true) tradeSummary.uncertainPurchases += 1;
-      const completion = tasks.completeTask(task.taskID, task.leaseToken, result);
+      const completion = typeof tasks.completeTaskDurable === "function"
+        ? await tasks.completeTaskDurable(task.taskID, task.leaseToken, result)
+        : tasks.completeTask(task.taskID, task.leaseToken, result);
       if (completion.success) tradeSummary.tasksCompleted += 1;
       else tradeSummary.failedCount += 1;
     } catch (error) {
       tradeSummary.failedCount += 1;
       tradeSummary.lastError = String(error && error.message || error).slice(0, 240);
-      tasks.failTask(task.taskID, task.leaseToken, error);
+      if (typeof tasks.failTaskDurable === "function") {
+        await tasks.failTaskDurable(task.taskID, task.leaseToken, error);
+      } else {
+        tasks.failTask(task.taskID, task.leaseToken, error);
+      }
     }
+    await yieldToEventLoop();
   }
+  mark("autobuy");
   for (let processed = 0; processed < bots.length; processed += 1) {
-    const assignment = tasks.claimNextTask({
+    const exportClaimOptions = {
       supportedKinds: [planetaryExportRuntime.TASK_KIND],
       ...(addonChunk ? { providerCharacterIDSet } : {}),
       skipReconcile: true,
-    });
+    };
+    const assignment = typeof tasks.claimNextTaskDurable === "function"
+      ? await tasks.claimNextTaskDurable(exportClaimOptions)
+      : tasks.claimNextTask(exportClaimOptions);
     if (!assignment) break;
     const { task, provider } = assignment;
     try {
@@ -998,29 +1342,42 @@ async function runAutonomyCycle(options = {}) {
       }
       planetaryExportSummary.taxSpent += Number(result && result.taxSpent) || 0;
       if (result && result.outcomeUnknown === true) planetaryExportSummary.uncertainLaunches += 1;
-      const completion = tasks.completeTask(task.taskID, task.leaseToken, result);
+      const completion = typeof tasks.completeTaskDurable === "function"
+        ? await tasks.completeTaskDurable(task.taskID, task.leaseToken, result)
+        : tasks.completeTask(task.taskID, task.leaseToken, result);
       if (completion.success) planetaryExportSummary.tasksCompleted += 1;
       else planetaryExportSummary.failedCount += 1;
     } catch (error) {
       planetaryExportSummary.failedCount += 1;
       planetaryExportSummary.lastError = String(error && error.message || error).slice(0, 240);
-      tasks.failTask(task.taskID, task.leaseToken, error);
+      if (typeof tasks.failTaskDurable === "function") {
+        await tasks.failTaskDurable(task.taskID, task.leaseToken, error);
+      } else {
+        tasks.failTask(task.taskID, task.leaseToken, error);
+      }
     }
+    await yieldToEventLoop();
   }
+  mark("pi-export-run");
   const industryTasksProcessed = new Set();
   for (let processed = 0; processed < bots.length; processed += 1) {
-    const assignment = tasks.claimNextTask({
+    const mfgClaimOptions = {
       supportedKinds: [industryRuntime.MANUFACTURE_TASK_KIND],
       excludeTaskIDs: [...industryTasksProcessed],
       ...(addonChunk ? { providerCharacterIDSet } : {}),
       skipReconcile: true,
-    });
+    };
+    const assignment = typeof tasks.claimNextTaskDurable === "function"
+      ? await tasks.claimNextTaskDurable(mfgClaimOptions)
+      : tasks.claimNextTask(mfgClaimOptions);
     if (!assignment) break;
     const { task, provider } = assignment;
     industryTasksProcessed.add(task.taskID);
     try {
       const result = await industryRuntime.executeManufacturingTask(task, provider);
-      const completion = tasks.completeTask(task.taskID, task.leaseToken, result);
+      const completion = typeof tasks.completeTaskDurable === "function"
+        ? await tasks.completeTaskDurable(task.taskID, task.leaseToken, result)
+        : tasks.completeTask(task.taskID, task.leaseToken, result);
       if (completion.success) {
         industrySummary.tasksCompleted += 1;
         if (result && result.jobID && !result.recovered) {
@@ -1034,23 +1391,34 @@ async function runAutonomyCycle(options = {}) {
     } catch (error) {
       industrySummary.failedCount += 1;
       industrySummary.lastError = String(error && error.message || error).slice(0, 240);
-      tasks.failTask(task.taskID, task.leaseToken, error);
+      if (typeof tasks.failTaskDurable === "function") {
+        await tasks.failTaskDurable(task.taskID, task.leaseToken, error);
+      } else {
+        tasks.failTask(task.taskID, task.leaseToken, error);
+      }
     }
+    await yieldToEventLoop();
   }
+  mark("industry-manufacture");
   industryTasksProcessed.clear();
   for (let processed = 0; processed < bots.length; processed += 1) {
-    const assignment = tasks.claimNextTask({
+    const deliverClaimOptions = {
       supportedKinds: [industryRuntime.DELIVER_TASK_KIND],
       excludeTaskIDs: [...industryTasksProcessed],
       ...(addonChunk ? { providerCharacterIDSet } : {}),
       skipReconcile: true,
-    });
+    };
+    const assignment = typeof tasks.claimNextTaskDurable === "function"
+      ? await tasks.claimNextTaskDurable(deliverClaimOptions)
+      : tasks.claimNextTask(deliverClaimOptions);
     if (!assignment) break;
     const { task, provider } = assignment;
     industryTasksProcessed.add(task.taskID);
     try {
       const result = industryRuntime.executeDeliveryTask(task, provider);
-      const completion = tasks.completeTask(task.taskID, task.leaseToken, result);
+      const completion = typeof tasks.completeTaskDurable === "function"
+        ? await tasks.completeTaskDurable(task.taskID, task.leaseToken, result)
+        : tasks.completeTask(task.taskID, task.leaseToken, result);
       if (completion.success) {
         industrySummary.tasksCompleted += 1;
         if (result && result.jobID && Number(result.status) >= 100 && !result.recovered) {
@@ -1062,9 +1430,15 @@ async function runAutonomyCycle(options = {}) {
     } catch (error) {
       industrySummary.failedCount += 1;
       industrySummary.lastError = String(error && error.message || error).slice(0, 240);
-      tasks.failTask(task.taskID, task.leaseToken, error);
+      if (typeof tasks.failTaskDurable === "function") {
+        await tasks.failTaskDurable(task.taskID, task.leaseToken, error);
+      } else {
+        tasks.failTask(task.taskID, task.leaseToken, error);
+      }
     }
+    await yieldToEventLoop();
   }
+  mark("industry-deliver");
   const queuedTasks = !addonChunk || options.includeGlobalMaintenance === true
     ? tasks.listTasks({ status: "queued", limit: 100 })
     : null;
@@ -1097,6 +1471,7 @@ async function runAutonomyCycle(options = {}) {
   }
   tradeSummary.marketMaking = marketMakingSummary;
 
+  mark("market-making");
   let profitShareSummary = { eligibleBots: 0, contributions: 0, amount: 0, failures: 0 };
   if (globalBots.length) {
     try {
@@ -1109,6 +1484,7 @@ async function runAutonomyCycle(options = {}) {
   corpEconomySummary = { ...(corpEconomySummary || {}), profitShare: profitShareSummary };
 
   const now = new Date().toISOString();
+  mark("profit-share");
   const cycleDurationMs = Number(process.hrtime.bigint() - cycleStartedAt) / 1e6;
   const snapshot = {
     cycleID,
@@ -1129,7 +1505,9 @@ async function runAutonomyCycle(options = {}) {
   };
   if (!addonChunk) saveAutonomySnapshot(snapshot);
   const log = require("../../utils/logger");
-  log.info(
+  // Add-on steps run per pilot, hundreds a minute; log them only when slow.
+  const level = addonChunk && cycleDurationMs < 250 ? "debug" : "info";
+  log[level](
     `[PlayerBots] ${addonChunk ? "Addon step" : "Autonomy cycle"} bots=${bots.length} durationMs=${cycleDurationMs.toFixed(1)} ` +
       `PI colonies=${piSummary.colonyCount} extractorsRestarted=${piSummary.restartedCount} ` +
       `tasksCreated=${piSummary.tasksQueued} tasksCompleted=${piSummary.tasksCompleted} ` +
@@ -1286,9 +1664,14 @@ async function runAutonomyChunk(characterID, cycleID, includeGlobalMaintenance =
     return { skipped: true, reason: "this pilot's autonomy step is already running" };
   }
   const cycleRunner = typeof options._runCycle === "function" ? options._runCycle : runAutonomyCycle;
+  // A step may run a group of pilots (the add-on cycle groups them); the
+  // first is the one named in the request.
+  const memberIDs = Array.isArray(options.memberIDs) && options.memberIDs.length
+    ? [...new Set(options.memberIDs.map((id) => Math.trunc(Number(id) || 0)).filter((id) => id > 0))]
+    : [normalizedID];
   const run = cycleRunner({
     addonChunk: true,
-    characterIDs: [normalizedID],
+    characterIDs: memberIDs,
     cycleID,
     includeGlobalMaintenance: includeGlobalMaintenance === true,
     roster: availableBots,
@@ -1350,7 +1733,9 @@ async function reconcile() {
     types: [...playerBotJobTypes],
     states: ["scheduled", "running"],
   });
-  const recoveredLeases = tasks.reconcileLeases({ force: true }).recovered;
+  const recoveredLeases = (typeof tasks.reconcileLeasesDurable === "function"
+    ? await tasks.reconcileLeasesDurable({ force: true })
+    : tasks.reconcileLeases({ force: true })).recovered;
   const recoveredOperations = require("./playerBotOperationRuntime").reconcileTransientOperations();
   const stalePlayerBotJobs = jobs.filter((job) =>
     job && playerBotJobTypes.has(job.type) && ["scheduled", "running"].includes(job.state),
@@ -1368,7 +1753,9 @@ async function reconcile() {
   // replaying thousands of obsolete scheduler leases after restart.
   const navigation = await ensurePendingNavigationTasks();
   const industry = await ensurePendingIndustryCycles();
-  const directorThink = await ensurePendingDirectorThinkJobs(getPlayerBotRuntime().listBots());
+  lastPendingCyclesCheckAt = Date.now();
+  const directorThink = directorProcessOwnsWork()
+    ? { skipped: "director-process" } : await ensurePendingDirectorThinkJobs(getPlayerBotRuntime().listBots());
   const job = isExternalAddonMode()
     ? null
     : await scheduleNextCycle(Date.now() + 30_000);
@@ -1549,6 +1936,9 @@ function formatAutonomyStatus(options = {}) {
 }
 
 module.exports = {
+  stepLatenessMs: () => stepLatenessMs,
+  ensureActiveBotStep,
+  wakeStep,
   _testing: {
     ensureActiveBotStep,
     runIdleRosterDirectorBatch,
@@ -1569,6 +1959,7 @@ module.exports = {
   ensureNavigationTask,
   ensurePendingIndustryCycles,
   ensurePendingNavigationTasks,
+  _routeStall: { releaseStalledRoute, ROUTE_STALL_MS },
   formatAutonomyStatus,
   handleIndustryCycleJob: measuredJobHandler(handleIndustryCycleJob),
   handleDirectorThinkJob: measuredJobHandler(handleDirectorThinkJob),

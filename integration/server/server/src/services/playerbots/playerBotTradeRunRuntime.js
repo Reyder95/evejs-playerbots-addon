@@ -86,12 +86,129 @@ function cheapestSource(economy, offers, hubStationID, otherHubIDs) {
 // What the trader's hub is short of, from the one source that covers the
 // most of it: { hubStationID, sourceStationID, maxSpend,
 // items: [{ typeID, quantity, referencePrice }] }, or null.
+const TRADE_POOL_SYMBOL = Symbol.for("evejs.playerbots.computePool.v1");
+const TRADE_HUB_CACHE_TTL_MS = 10_000;
+let tradeHubPlanCache = { economy: null, at: 0, byHub: new Map(), inFlight: false };
+
+function getTradeComputePool() {
+  try {
+    const pool = require("./playerBotWorkerPool").getSharedPool();
+    return pool && typeof pool.isEnabled === "function" && pool.isEnabled() && typeof pool.run === "function"
+      ? pool
+      : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function clearHubPlanCache() {
+  tradeHubPlanCache = { economy: null, at: 0, byHub: new Map(), inFlight: false };
+}
+
+function collectTradePrecomputePayload(economy, targetHubIDs) {
+  const itemsDemand = demand();
+  const allHubStationIDs = [...new Set(
+    Object.values(economy.REGIONAL_HUB_STATION_IDS || {}).map(positive).filter(Boolean),
+  )];
+  const hubStationIDs = [...new Set(
+    (Array.isArray(targetHubIDs) && targetHubIDs.length ? targetHubIDs : allHubStationIDs)
+      .map(positive)
+      .filter((id) => id && !economy.isJitaStation(id)),
+  )];
+  if (!hubStationIDs.length || !itemsDemand.length) return null;
+  const offersByType = {};
+  const jitaStationSet = new Set();
+  for (const entry of itemsDemand) {
+    const offers = economy.listSellOffers(entry.typeID) || [];
+    const serialized = [];
+    for (const offer of offers) {
+      const stationID = positive(offer && offer.stationID);
+      const price = Number(offer && offer.price);
+      const quantity = Number(offer && offer.quantity);
+      if (!stationID || !(price > 0) || !(quantity > 0)) continue;
+      const isJita = Boolean(economy.isJitaStation(stationID));
+      if (isJita) jitaStationSet.add(stationID);
+      serialized.push({ stationID, price, quantity, isJita });
+    }
+    offersByType[entry.typeID] = serialized;
+  }
+  return {
+    hubStationIDs,
+    allHubStationIDs,
+    jitaStationIDs: [...jitaStationSet],
+    jitaBuyStationID: positive(economy.JITA_BUY_STATION_ID),
+    demand: itemsDemand,
+    offersByType,
+    restockShare: RESTOCK_SHARE,
+    maxTypesPerRun: MAX_TYPES_PER_RUN,
+  };
+}
+
+function prewarmHubPlans(targetHubIDs = null) {
+  const pool = getTradeComputePool();
+  if (!pool) return false;
+  const economy = deps.economy();
+  const now = Date.now();
+  if (tradeHubPlanCache.economy !== economy) {
+    tradeHubPlanCache = { economy, at: 0, byHub: new Map(), inFlight: false };
+  }
+  if (tradeHubPlanCache.inFlight) return false;
+  if (now - tradeHubPlanCache.at < TRADE_HUB_CACHE_TTL_MS &&
+      (!Array.isArray(targetHubIDs) || targetHubIDs.every((id) => tradeHubPlanCache.byHub.has(positive(id))))) {
+    return false;
+  }
+  const payload = collectTradePrecomputePayload(economy, targetHubIDs);
+  if (!payload) return false;
+  const snapshotEconomy = economy;
+  tradeHubPlanCache.inFlight = true;
+  Promise.resolve(pool.run("tradePrecomputeHubPlans", payload)).then((result) => {
+    if (tradeHubPlanCache.economy !== snapshotEconomy) return;
+    const plans = result && result.plansByHub;
+    if (!plans || typeof plans !== "object") return;
+    tradeHubPlanCache.at = Date.now();
+    for (const [hubKey, plan] of Object.entries(plans)) {
+      const hubID = positive(hubKey);
+      if (!hubID) continue;
+      tradeHubPlanCache.byHub.set(hubID, plan ? {
+        hubStationID: positive(plan.hubStationID),
+        sourceStationID: positive(plan.sourceStationID),
+        items: Array.isArray(plan.items) ? plan.items.map((item) => ({
+          typeID: positive(item.typeID),
+          quantity: Math.max(0, Number(item.quantity) || 0),
+          referencePrice: Number(item.referencePrice) || 0,
+        })) : [],
+      } : null);
+    }
+  }).catch(() => {}).finally(() => {
+    if (tradeHubPlanCache.economy === snapshotEconomy) {
+      tradeHubPlanCache.inFlight = false;
+    }
+  });
+  return true;
+}
+
 function planTradeRun(bot) {
   const economy = deps.economy();
   const hubStationID = positive(economy.getHubStationIDForBot(bot));
   if (!hubStationID || economy.isJitaStation(hubStationID)) return null;
   const maxSpend = Math.min(MAX_SPEND_ISK, Math.floor(balanceOf(bot) * SPEND_SHARE));
   if (maxSpend < MIN_SPEND_ISK) return null;
+  const computePool = typeof getTradeComputePool === "function" ? getTradeComputePool() : null;
+  if (computePool) {
+    const now = Date.now();
+    if (tradeHubPlanCache.economy !== economy) {
+      tradeHubPlanCache = { economy, at: 0, byHub: new Map(), inFlight: false };
+    }
+    if (now - tradeHubPlanCache.at < TRADE_HUB_CACHE_TTL_MS && tradeHubPlanCache.byHub.has(hubStationID)) {
+      const cached = tradeHubPlanCache.byHub.get(hubStationID);
+      return cached ? {
+        hubStationID: cached.hubStationID,
+        sourceStationID: cached.sourceStationID,
+        maxSpend,
+        items: cached.items.map((item) => ({ ...item })),
+      } : null;
+    }
+  }
   const otherHubIDs = new Set(Object.values(economy.REGIONAL_HUB_STATION_IDS || {}).map(positive)
     .filter((id) => id && id !== hubStationID));
   const bySource = new Map();
@@ -111,12 +228,35 @@ function planTradeRun(bot) {
     group.value += quantity * Number(source.price);
   }
   const best = [...bySource.entries()].sort((left, right) => right[1].value - left[1].value)[0];
-  if (!best) return null;
+  if (!best) {
+    if (computePool) {
+      tradeHubPlanCache.at = Date.now();
+      tradeHubPlanCache.byHub.set(hubStationID, null);
+      prewarmHubPlans();
+    }
+    return null;
+  }
   const items = best[1].items.slice(0, MAX_TYPES_PER_RUN);
   const sourceStationID = best[0] === "jita"
     ? positive(economy.findBestJitaSeedStation(items.map(({ typeID, quantity }) => ({ typeID, quantity })))) || positive(economy.JITA_BUY_STATION_ID)
     : best[0];
-  if (!sourceStationID) return null;
+  if (!sourceStationID) {
+    if (computePool) {
+      tradeHubPlanCache.at = Date.now();
+      tradeHubPlanCache.byHub.set(hubStationID, null);
+      prewarmHubPlans();
+    }
+    return null;
+  }
+  if (computePool) {
+    tradeHubPlanCache.at = Date.now();
+    tradeHubPlanCache.byHub.set(hubStationID, {
+      hubStationID,
+      sourceStationID,
+      items: items.map((item) => ({ ...item })),
+    });
+    prewarmHubPlans();
+  }
   return { hubStationID, sourceStationID, maxSpend, items };
 }
 
@@ -251,6 +391,9 @@ async function advance(operation, bot, kit) {
       }
     }
     operation.unitsListed = listed;
+    if (tradeHubPlanCache && tradeHubPlanCache.byHub) {
+      tradeHubPlanCache.byHub.delete(positive(operation.hubStationID));
+    }
     return kit.finish(operation, `Trade run done: ${listed} units listed at ${operation.hubStationID} (worth about ${round(value).toFixed(2)} ISK; cost ${Number(operation.spent || 0).toFixed(2)} ISK).`);
   }
   return kit.block(operation, "blocked", `Unknown trade run stage ${operation.stage}.`);
@@ -262,5 +405,6 @@ module.exports = {
   STAPLES,
   advance,
   planTradeRun,
-  _testing: { deps, buyNext },
+  prewarmHubPlans,
+  _testing: { deps, buyNext, clearHubPlanCache },
 };

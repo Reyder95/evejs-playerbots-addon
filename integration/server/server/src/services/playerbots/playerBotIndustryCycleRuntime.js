@@ -131,7 +131,69 @@ function readCycleRecord(characterID) {
   return legacy.success && legacy.data && typeof legacy.data === "object" ? legacy.data : null;
 }
 
-function saveCycle(cycle) {
+let flushBatchDepth = 0;
+let flushBatchDirty = false;
+
+function beginFlushBatch() {
+  flushBatchDepth += 1;
+}
+
+function endFlushBatch() {
+  if (flushBatchDepth > 0) flushBatchDepth -= 1;
+  if (flushBatchDepth === 0 && flushBatchDirty) {
+    flushBatchDirty = false;
+    const flush = repo.flushTableSync(TABLE);
+    if (!flush || flush.success !== true) {
+      throw new Error(flush && flush.errorMsg || "PLAYERBOT_INDUSTRY_CYCLE_FLUSH_FAILED");
+    }
+  }
+}
+
+async function flushCycleTableDurable() {
+  if (process.env.EVEJS_MOD_EVEJS_PLAYERBOTS_DURABLE_ASYNC_FLUSH !== "0") {
+    let durableFlush = null;
+    if (repo && typeof repo.flushTableDurable === "function") {
+      durableFlush = (table) => repo.flushTableDurable(table);
+    } else if (repo && repo.domain === "service:playerbots") {
+      try {
+        const persistenceWorker = require("../../gameStore/persistenceWorker");
+        const gameStore = require("../../gameStore");
+        if (
+          persistenceWorker &&
+          typeof persistenceWorker.isEnabled === "function" &&
+          persistenceWorker.isEnabled() === true &&
+          gameStore &&
+          typeof gameStore.flushTableDurable === "function"
+        ) {
+          durableFlush = (table) => gameStore.flushTableDurable(table);
+        }
+      } catch (_) {
+        durableFlush = null;
+      }
+    }
+    if (durableFlush) {
+      const flush = await durableFlush(TABLE);
+      if (!flush || flush.success !== true) {
+        throw new Error((flush && flush.errorMsg) || "PLAYERBOT_INDUSTRY_CYCLE_FLUSH_FAILED");
+      }
+      return;
+    }
+  }
+  const flush = repo.flushTableSync(TABLE);
+  if (!flush || flush.success !== true) {
+    throw new Error((flush && flush.errorMsg) || "PLAYERBOT_INDUSTRY_CYCLE_FLUSH_FAILED");
+  }
+}
+
+async function endFlushBatchDurable() {
+  if (flushBatchDepth > 0) flushBatchDepth -= 1;
+  if (flushBatchDepth === 0 && flushBatchDirty) {
+    flushBatchDirty = false;
+    await flushCycleTableDurable();
+  }
+}
+
+function saveCycle(cycle, options = {}) {
   const key = String(cycle.characterID);
   const previous = readCycleRecord(key);
   const terminalStatuses = ["completed", "stopped", "failed", "cancelled", "canceled", "abandoned"];
@@ -150,9 +212,15 @@ function saveCycle(cycle) {
   });
   if (!result.success) throw new Error(result.errorMsg || "PLAYERBOT_INDUSTRY_CYCLE_WRITE_FAILED");
   if (cycleMapCache) cycleMapCache[key] = record;
-  const flush = repo.flushTableSync(TABLE);
-  if (!flush || flush.success !== true) {
-    throw new Error(flush && flush.errorMsg || "PLAYERBOT_INDUSTRY_CYCLE_FLUSH_FAILED");
+  const forceImmediate = Boolean(cycle.pending) || cycle.status === "review";
+  if (options.flush !== false && (flushBatchDepth === 0 || forceImmediate)) {
+    flushBatchDirty = false;
+    const flush = repo.flushTableSync(TABLE);
+    if (!flush || flush.success !== true) {
+      throw new Error(flush && flush.errorMsg || "PLAYERBOT_INDUSTRY_CYCLE_FLUSH_FAILED");
+    }
+  } else if (options.flush !== false && flushBatchDepth > 0) {
+    flushBatchDirty = true;
   }
   const operations = require("./playerBotOperationRuntime");
   if (typeof operations.refreshDashboardIndustryCyclePageIndex === "function") {
@@ -226,9 +294,33 @@ function rememberCorporateListing(cycle, order) {
   saveCorporateListings(listings);
 }
 
+async function saveCycleDurable(cycle, options = {}) {
+  const record = saveCycle(cycle, { ...options, flush: false });
+  if (!options || options.flush !== false) {
+    const forceImmediate = Boolean(cycle.pending) || cycle.status === "review";
+    if (flushBatchDepth === 0 || forceImmediate) {
+      flushBatchDirty = false;
+      await flushCycleTableDurable();
+    } else if (flushBatchDepth > 0) {
+      flushBatchDirty = true;
+    }
+  }
+  return record;
+}
+
+function peekCycle(characterID) {
+  return readCycleRecord(characterID);
+}
+
 function getCycle(characterID) {
   const cycle = readCycleRecord(characterID);
   return cycle ? JSON.parse(JSON.stringify(cycle)) : null;
+}
+
+// Stage and status only, without copying the record (for timing logs).
+function peekCycle(characterID) {
+  const cycle = readCycleRecord(characterID);
+  return cycle ? { stage: cycle.stage, status: cycle.status } : null;
 }
 
 function findExpiredCorporateOutput(bot) {
@@ -319,10 +411,7 @@ function listCycles() {
 }
 
 function listActiveCycles() {
-  return listCycles().filter((cycle) => ACTIVE_STATUSES.has(cycle.status) ||
-    cycle.status === "review" && cycle.pending && cycle.pending.action === "list" &&
-    cycle.pending.listingAutoRecoveryBlocked !== true &&
-    Array.isArray(cycle.pending.baselineOrderIDs));
+  return listActiveCycleRecords().map(cycle => JSON.parse(JSON.stringify(cycle)));
 }
 
 // Read-only references for hot director/capacity scans. Keep public list APIs
@@ -842,7 +931,7 @@ function stopCycle(botQuery) {
   }
   if (cycle.routeTaskID) {
     const task = getTasks().getTask(cycle.routeTaskID);
-    if (task && ["queued", "leased"].includes(task.status)) getTasks().cancelTask(task.taskID);
+    if (task && ["queued", "leased"].includes(task.status)) getTasks().cancelTask(task.taskID, { flush: false });
   }
   cycle.status = "stopped";
   cycle.loadSheddingPaused = false;
@@ -862,7 +951,7 @@ function pauseForCapacity(characterID, reason = "Playerbot work is queued to pro
   }
   if (cycle.routeTaskID) {
     const task = getTasks().getTask(cycle.routeTaskID);
-    if (task && ["queued", "leased"].includes(task.status)) getTasks().cancelTask(task.taskID);
+    if (task && ["queued", "leased"].includes(task.status)) getTasks().cancelTask(task.taskID, { flush: false });
   }
   cycle.status = "stopped";
   cycle.loadSheddingPaused = true;
@@ -882,6 +971,19 @@ function resumeCycle(botQuery) {
   if (!cycle || !["review", "blocked", "stopped"].includes(cycle.status)) {
     return { success: false, message: `${bot.characterName} has no stopped or review-pending industry cycle.` };
   }
+  if (cycle.stage === "done" && (!cycle.pending || cycle.pending.action !== "list")) {
+    cycle.status = "completed";
+    cycle.loadSheddingPaused = false;
+    delete cycle.loadSheddingPausedAtMs;
+    delete cycle.loadSheddingPauseReason;
+    cycle.pending = null;
+    cycle.lastError = null;
+    cycle.routeTaskID = null;
+    cycle.completedAt = cycle.completedAt || new Date().toISOString();
+    record(cycle, "Cycle already reached stage done; marked completed.");
+    saveCycle(cycle);
+    return { success: true, cycle, message: `Cycle ${cycle.cycleID} for ${bot.characterName} was already at stage done and is now marked completed.` };
+  }
   cycle.status = "active";
   cycle.loadSheddingPaused = false;
   delete cycle.loadSheddingPausedAtMs;
@@ -898,13 +1000,15 @@ function resumeCycle(botQuery) {
   return { success: true, cycle, message: `Cycle ${cycle.cycleID} for ${bot.characterName} resumed at stage ${cycle.stage}.` };
 }
 
-function ensureRouteTask(cycle, bot) {
+function ensureRouteTask(cycle, bot, routeOptions = {}) {
   const tasks = getTasks();
-  const existing = tasks.listTasks({ limit: 100 }).find((task) =>
-    task.kind === "playerbot.space.route" &&
-    ["queued", "leased"].includes(task.status) &&
-    Number(task.resourceOwnerCharacterID) === Number(bot.characterID),
-  );
+  const existing = typeof tasks.findActiveRouteTask === "function"
+    ? tasks.findActiveRouteTask(bot.characterID)
+    : tasks.listTasks({ limit: 100 }).find((task) =>
+        task.kind === "playerbot.space.route" &&
+        ["queued", "leased"].includes(task.status) &&
+        Number(task.resourceOwnerCharacterID) === Number(bot.characterID),
+      );
   if (existing) {
     if (Number(existing.payload && existing.payload.destinationSystemID) !== Number(cycle.solarSystemID)) {
       return { error: `${bot.characterName} already has another route (${existing.taskID}) to ${existing.payload.destinationSystemID}; cancel it before continuing.` };
@@ -932,7 +1036,7 @@ function ensureRouteTask(cycle, bot) {
       routeRisk: preview.risk,
       industryCycleID: cycle.cycleID,
     },
-  });
+  }, routeOptions && routeOptions.flush === false ? { flush: false } : undefined);
   return { task: queued.task, created: queued.created !== false, hops: preview.hops, risk: preview.risk };
 }
 
@@ -942,13 +1046,16 @@ async function stepTravel(cycle, bot) {
   if (dockedStationID === cycle.stationID) {
     cycle.stage = cycle.autoPlan && !cycle.blueprintTypeID ? "plan" : "acquire-blueprint";
     record(cycle, `Docked at ${cycle.stationID}.`);
-    saveCycle(cycle);
+    if (typeof saveCycleDurable === "function") await saveCycleDurable(cycle);
+    else saveCycle(cycle);
     return { delayMs: STEP_DELAY_MS };
   }
   const currentSystemID = normalizePositiveInteger(character.solarSystemID);
   if (currentSystemID !== cycle.solarSystemID) {
-    const route = ensureRouteTask(cycle, bot);
+    const canSaveDurable = typeof saveCycleDurable === "function";
+    const route = ensureRouteTask(cycle, bot, canSaveDurable ? { flush: false } : undefined);
     if (route.error) return block(cycle, "blocked", route.error);
+    let pendingRouteSave = null;
     if (cycle.routeTaskID !== route.task.taskID) {
       cycle.routeTaskID = route.task.taskID;
       const risk = route.risk;
@@ -956,20 +1063,29 @@ async function stepTravel(cycle, bot) {
         ? `risk ${risk.lowsecSystemIDs.length} low-sec, ${risk.nullsecSystemIDs.length} null-sec systems`
         : "risk report unavailable";
       record(cycle, `Route ${route.task.taskID} to system ${cycle.solarSystemID}${route.hops !== undefined ? ` (${route.hops} jumps)` : ""}; ${riskSummary}.`);
-      saveCycle(cycle);
+      if (canSaveDurable) pendingRouteSave = saveCycleDurable(cycle);
+      else saveCycle(cycle);
+    } else if (canSaveDurable && route.created && typeof flushCycleTableDurable === "function") {
+      pendingRouteSave = flushCycleTableDurable();
     }
-    await require("./playerBotAutonomyRuntime").ensureNavigationTask(route.task.taskID);
+    const pendingNav = require("./playerBotAutonomyRuntime").ensureNavigationTask(route.task.taskID);
+    if (pendingRouteSave) await Promise.all([pendingRouteSave, pendingNav]);
+    else await pendingNav;
     return { delayMs: TRAVEL_DELAY_MS };
   }
 
   const space = getSpace();
   if (dockedStationID) {
+    // Out of sight the hop is done on paper, as for operations.
+    const simulated = require("./playerBotOperationRuntime").simulateLocalHop(cycle, bot, cycle.stationID, currentSystemID, { save: saveCycle });
+    if (simulated) return simulated;
     const result = space.undock(bot, { allowOverCapacityDeparture: true });
     if (!result.success) return result.capacityQueued
       ? { delayMs: TRAVEL_DELAY_MS, capacityQueued: true, capacityReason: result.message }
       : block(cycle, "blocked", result.message);
     record(cycle, `Undocking from ${dockedStationID} to travel to ${cycle.stationID}.`);
-    saveCycle(cycle);
+    if (typeof saveCycleDurable === "function") await saveCycleDurable(cycle);
+    else saveCycle(cycle);
     return { delayMs: TRAVEL_DELAY_MS };
   }
   const state = space.getSpaceState(bot);
@@ -981,7 +1097,8 @@ async function stepTravel(cycle, bot) {
     const result = space.warp(bot, cycle.stationID);
     if (!result.success) return block(cycle, "blocked", result.message);
     record(cycle, `Warping to station ${cycle.stationID} (${Math.round(distance / 1000)} km).`);
-    saveCycle(cycle);
+    if (typeof saveCycleDurable === "function") await saveCycleDurable(cycle);
+    else saveCycle(cycle);
     return { delayMs: TRAVEL_DELAY_MS };
   }
   const result = space.dock(bot, cycle.stationID);
@@ -1443,7 +1560,7 @@ function outputUnitsForCycle(cycle) {
 }
 
 function reservedOrderUnits(orderID, exceptCharacterID = 0) {
-  return listCycles().reduce((total, cycle) => {
+  return (typeof listCycleRecords === "function" ? listCycleRecords() : listCycles()).reduce((total, cycle) => {
     if (Number(cycle.characterID) === Number(exceptCharacterID) ||
         Number(cycle.deliverTo?.orderID) !== Number(orderID) ||
         !["active", "holding", "review"].includes(cycle.status)) return total;
@@ -1466,6 +1583,62 @@ function eligibleExternalOrders(typeID, units = 1) {
         (!isShip || Boolean(getFacilityPayloadByID(stationID))) &&
         Number(order.vol_remaining) >= Math.max(Number(order.min_volume) || 1, units);
     });
+}
+
+const INDUSTRY_EVAL_POOL_SYMBOL = Symbol.for("evejs.playerbots.computePool.v1");
+const INDUSTRY_EVAL_CACHE_TTL_MS = 15_000;
+const INDUSTRY_EVAL_CACHE_MAX = 128;
+const industryEvalCache = new Map();
+const industryEvalInFlight = new Set();
+
+function getIndustryComputePool() {
+  try {
+    const pool = require("./playerBotWorkerPool").getSharedPool();
+    return pool && typeof pool.isEnabled === "function" && pool.isEnabled() && typeof pool.run === "function"
+      ? pool
+      : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function buildIndustryEvalCacheKey(cycle, transportCapacity) {
+  return `${Number(cycle && cycle.stationID) || 0}:${cycle && cycle.structureFacility === true ? Math.floor(Number(transportCapacity) || 0) : "station"}:${Number(cycle && cycle.runs) || 0}:${Math.round(Number(cycle && cycle.maxSpend) || 0)}:${Number(cycle && cycle.characterID) || 0}`;
+}
+
+function readIndustryEvalCache(cacheKey, now = Date.now()) {
+  const entry = industryEvalCache.get(cacheKey);
+  if (!entry) return null;
+  if (now - entry.at >= INDUSTRY_EVAL_CACHE_TTL_MS) {
+    industryEvalCache.delete(cacheKey);
+    return null;
+  }
+  industryEvalCache.delete(cacheKey);
+  industryEvalCache.set(cacheKey, entry);
+  return entry.options;
+}
+
+function writeIndustryEvalCache(cacheKey, options, now = Date.now()) {
+  if (!cacheKey || !Array.isArray(options)) return;
+  industryEvalCache.delete(cacheKey);
+  while (industryEvalCache.size >= INDUSTRY_EVAL_CACHE_MAX) {
+    industryEvalCache.delete(industryEvalCache.keys().next().value);
+  }
+  industryEvalCache.set(cacheKey, { at: now, options });
+}
+
+function prewarmIndustryCandidates(payload, cacheKey) {
+  const pool = getIndustryComputePool();
+  if (!pool || !payload || !cacheKey || industryEvalInFlight.has(cacheKey)) return false;
+  industryEvalInFlight.add(cacheKey);
+  Promise.resolve(pool.run("industryEvaluateCandidates", payload)).then((result) => {
+    if (result && Array.isArray(result.options)) {
+      writeIndustryEvalCache(cacheKey, result.options, Date.now());
+    }
+  }).catch(() => {}).finally(() => {
+    industryEvalInFlight.delete(cacheKey);
+  });
+  return true;
 }
 
 async function stepPlan(cycle, bot) {
@@ -1499,90 +1672,209 @@ async function stepPlan(cycle, bot) {
   const structureTransportCapacity = cycle.structureFacility === true
     ? require("./playerBotInventoryRuntime").getCargoBayCapacity(bot)
     : Infinity;
-  for (const blueprintTypeID of PLAN_CANDIDATES) {
-    const definition = getBlueprintDefinitionByTypeID(blueprintTypeID);
-    const manufacturing = definition && definition.activities && definition.activities.manufacturing;
-    if (!manufacturing || missingSkills(definition, cycle.characterID)) continue;
-    const productType = require("../inventory/itemTypeRegistry").resolveItemByTypeID(Number(definition.productTypeID)) || {};
-    if (cycle.structureFacility === true && Number(productType.categoryID) === 6) continue;
-    const ownsBlueprint = Boolean(findUsableBlueprintOfType(cycle, blueprintTypeID));
-    const blueprintQuote = ownsBlueprint ? null : await quote(blueprintTypeID);
-    const blueprintCost = ownsBlueprint ? 0 : blueprintQuote && blueprintQuote.success && blueprintQuote.bestAsk ? blueprintQuote.bestAsk.price : null;
-    if (blueprintCost === null || blueprintCost > PLAN_MAX_BLUEPRINT_ISK) continue;
-    let materialCost = 0;
-    let available = true;
-    let maxRunsByStock = Infinity;
-    for (const material of manufacturing.materials) {
-      const materialQuote = await quote(Number(material.typeID));
-      const owned = countUnits(cycle.characterID, cycle.stationID, Number(material.typeID), cycle);
-      const input = planMaterialInput(material, owned, materialQuote);
-      if (!input) { available = false; break; }
-      materialCost += input.perRun;
-      maxRunsByStock = Math.min(maxRunsByStock, input.maxRuns);
+  const computePool = typeof getIndustryComputePool === "function" ? getIndustryComputePool() : null;
+  const evalCacheKey = computePool ? buildIndustryEvalCacheKey(cycle, structureTransportCapacity) : null;
+  let usedEvalCache = false;
+  if (evalCacheKey) {
+    const cachedOptions = readIndustryEvalCache(evalCacheKey);
+    if (cachedOptions) {
+      const rehydrated = [];
+      let cacheStillValid = true;
+      for (const entry of cachedOptions) {
+        const def = getBlueprintDefinitionByTypeID(entry.blueprintTypeID);
+        if (!def) { cacheStillValid = false; break; }
+        let liveOrder = null;
+        if (entry.order && entry.order.order_id) {
+          const orderObj = typeof economy.getPlayerBuyOrder === "function"
+            ? economy.getPlayerBuyOrder(entry.order.order_id)
+            : entry.order;
+          const remaining = orderObj
+            ? Math.max(0, Number(orderObj.vol_remaining ?? orderObj.availableUnits ?? 0) - reservedOrderUnits(entry.order.order_id, cycle.characterID))
+            : 0;
+          if (!orderObj || remaining < Number(entry.maxUnits || 1)) {
+            cacheStillValid = false;
+            break;
+          }
+          liveOrder = orderObj;
+        }
+        rehydrated.push({
+          blueprintTypeID: entry.blueprintTypeID,
+          definition: def,
+          runs: entry.runs,
+          profit: entry.profit,
+          perHour: entry.perHour,
+          order: liveOrder,
+          maxUnits: entry.maxUnits,
+          ...(entry.estimatedListingPrice !== undefined ? { estimatedListingPrice: entry.estimatedListingPrice } : {}),
+        });
+      }
+      if (cacheStillValid) {
+        options.push(...rehydrated);
+        usedEvalCache = true;
+      } else {
+        industryEvalCache.delete(evalCacheKey);
+      }
     }
-    if (!available) continue;
-    const perRun = Number(manufacturing.products?.[0]?.quantity) || 1;
-    const outputVolume = Math.max(0, Number(productType.volume) || 0) * perRun;
-    const maxRunsByTransport = cycle.structureFacility === true
-      ? (outputVolume > 0 ? Math.floor(structureTransportCapacity / outputVolume) : 0)
-      : Infinity;
-    const productOrders = eligibleExternalOrders(Number(definition.productTypeID), perRun)
-      .map((order) => ({
-        order,
-        availableUnits: Math.max(0, Number(order.vol_remaining) - reservedOrderUnits(order.order_id, cycle.characterID)),
-      }))
-      .filter(({ order, availableUnits }) => availableUnits >= Math.max(Number(order.min_volume) || 1, perRun))
-      .sort((left, right) => Number(right.order.price) - Number(left.order.price) || Number(left.order.order_id) - Number(right.order.order_id));
-    const budget = Number(cycle.maxSpend) - blueprintCost;
-    const maxRunsByBudget = Math.floor(budget / Math.max(1, materialCost * 1.05));
-    const optionCountBefore = options.length;
-    if (productOrders.length) {
-      for (const { order, availableUnits } of productOrders.slice(0, 8)) {
-        const maxRunsByBid = Math.max(0, Math.floor(availableUnits / perRun));
-        const runs = Math.min(cycle.runs, maxRunsByBid, maxRunsByStock, maxRunsByBudget, maxRunsByTransport);
-        if (runs < 1 || runs * perRun < Math.max(1, Number(order.min_volume) || 1)) continue;
-        const grossRevenue = runs * perRun * Number(order.price);
-        const netRevenue = grossRevenue * 0.925; // 7.5% default transaction tax, before Accounting skill reductions.
-        const profit = netRevenue - runs * materialCost - blueprintCost;
-        if (profit <= 0) continue;
-        options.push({
-          blueprintTypeID,
-          definition,
-          runs,
-          profit,
-          perHour: profit / Math.max(60, manufacturing.time * runs) * 3600,
+  }
+  const workerCandidates = computePool && !usedEvalCache ? [] : null;
+  if (!usedEvalCache) {
+    for (const blueprintTypeID of PLAN_CANDIDATES) {
+      const definition = getBlueprintDefinitionByTypeID(blueprintTypeID);
+      const manufacturing = definition && definition.activities && definition.activities.manufacturing;
+      if (!manufacturing || missingSkills(definition, cycle.characterID)) continue;
+      const productType = require("../inventory/itemTypeRegistry").resolveItemByTypeID(Number(definition.productTypeID)) || {};
+      if (cycle.structureFacility === true && Number(productType.categoryID) === 6) continue;
+      const ownsBlueprint = Boolean(findUsableBlueprintOfType(cycle, blueprintTypeID));
+      const blueprintQuote = ownsBlueprint ? null : await quote(blueprintTypeID);
+      const blueprintCost = ownsBlueprint ? 0 : blueprintQuote && blueprintQuote.success && blueprintQuote.bestAsk ? blueprintQuote.bestAsk.price : null;
+      if (blueprintCost === null || blueprintCost > PLAN_MAX_BLUEPRINT_ISK) continue;
+      let materialCost = 0;
+      let available = true;
+      let maxRunsByStock = Infinity;
+      const serializedMaterials = workerCandidates ? [] : null;
+      for (const material of manufacturing.materials) {
+        const materialQuote = await quote(Number(material.typeID));
+        const owned = countUnits(cycle.characterID, cycle.stationID, Number(material.typeID), cycle);
+        const input = planMaterialInput(material, owned, materialQuote);
+        if (!input) { available = false; break; }
+        materialCost += input.perRun;
+        maxRunsByStock = Math.min(maxRunsByStock, input.maxRuns);
+        if (serializedMaterials) {
+          const ask = materialQuote && materialQuote.success && materialQuote.bestAsk;
+          const bid = materialQuote && materialQuote.success && materialQuote.bestBid;
+          serializedMaterials.push({
+            typeID: Number(material.typeID),
+            quantity: Number(material.quantity) || 0,
+            owned: Math.max(0, Number(owned) || 0),
+            askPrice: Number(ask && ask.price) || 0,
+            askQuantity: Math.max(0, Number(ask && ask.quantity) || 0),
+            bidPrice: Number(bid && bid.price) || 0,
+          });
+        }
+      }
+      if (!available) continue;
+      const perRun = Number(manufacturing.products?.[0]?.quantity) || 1;
+      const outputVolume = Math.max(0, Number(productType.volume) || 0) * perRun;
+      const maxRunsByTransport = cycle.structureFacility === true
+        ? (outputVolume > 0 ? Math.floor(structureTransportCapacity / outputVolume) : 0)
+        : Infinity;
+      const productOrders = eligibleExternalOrders(Number(definition.productTypeID), perRun)
+        .map((order) => ({
           order,
-          maxUnits: Math.min(availableUnits, runs * perRun),
+          availableUnits: Math.max(0, Number(order.vol_remaining) - reservedOrderUnits(order.order_id, cycle.characterID)),
+        }))
+        .filter(({ order, availableUnits }) => availableUnits >= Math.max(Number(order.min_volume) || 1, perRun))
+        .sort((left, right) => Number(right.order.price) - Number(left.order.price) || Number(left.order.order_id) - Number(right.order.order_id));
+      const budget = Number(cycle.maxSpend) - blueprintCost;
+      const maxRunsByBudget = Math.floor(budget / Math.max(1, materialCost * 1.05));
+      const optionCountBefore = options.length;
+      if (productOrders.length) {
+        for (const { order, availableUnits } of productOrders.slice(0, 8)) {
+          const maxRunsByBid = Math.max(0, Math.floor(availableUnits / perRun));
+          const runs = Math.min(cycle.runs, maxRunsByBid, maxRunsByStock, maxRunsByBudget, maxRunsByTransport);
+          if (runs < 1 || runs * perRun < Math.max(1, Number(order.min_volume) || 1)) continue;
+          const grossRevenue = runs * perRun * Number(order.price);
+          const netRevenue = grossRevenue * 0.925; // 7.5% default transaction tax, before Accounting skill reductions.
+          const profit = netRevenue - runs * materialCost - blueprintCost;
+          if (profit <= 0) continue;
+          options.push({
+            blueprintTypeID,
+            definition,
+            runs,
+            profit,
+            perHour: profit / Math.max(60, manufacturing.time * runs) * 3600,
+            order,
+            maxUnits: Math.min(availableUnits, runs * perRun),
+          });
+        }
+      }
+      let outsideAskPrice = 0;
+      if (options.length === optionCountBefore) {
+        // With no buyer, price against non-Jita sell offers or static base value
+        // and post an outside-Jita sell order. This estimate is not revenue: the
+        // cycle remains pending until the market authority records a fill.
+        let listingReference = Number(require("../inventory/itemTypeRegistry")
+          .resolveItemByTypeID(Number(definition.productTypeID))?.basePrice) || 0;
+        const outsideAsk = await trade.readBestAskOutsideJita(bot.characterName, Number(definition.productTypeID))
+          .catch(() => ({ success: false }));
+        if (outsideAsk.success && outsideAsk.bestAsk && Number(outsideAsk.bestAsk.price) > 0) {
+          outsideAskPrice = Number(outsideAsk.bestAsk.price);
+          listingReference = outsideAskPrice * LIST_UNDERCUT;
+        }
+        if (listingReference > 0) {
+          const runs = Math.min(cycle.runs, maxRunsByStock, maxRunsByBudget, maxRunsByTransport);
+          if (runs >= 1) {
+            const estimatedNetRevenue = runs * perRun * listingReference * 0.925;
+            const estimatedProfit = estimatedNetRevenue - runs * materialCost - blueprintCost;
+            if (estimatedProfit > 0) {
+              options.push({
+                blueprintTypeID,
+                definition,
+                runs,
+                profit: estimatedProfit,
+                perHour: estimatedProfit / Math.max(60, manufacturing.time * runs) * 3600,
+                order: null,
+                maxUnits: runs * perRun,
+                estimatedListingPrice: listingReference,
+              });
+            }
+          }
+        }
+      }
+      if (workerCandidates) {
+        workerCandidates.push({
+          blueprintTypeID,
+          productTypeID: Number(definition.productTypeID),
+          productCategoryID: Number(productType.categoryID) || 0,
+          productVolume: Number(productType.volume) || 0,
+          basePrice: Number(productType.basePrice) || 0,
+          perRun,
+          manufacturingTime: Number(manufacturing.time) || 0,
+          blueprintCost,
+          materials: serializedMaterials,
+          orders: productOrders.slice(0, 8).map(({ order, availableUnits }) => ({
+            order_id: Number(order.order_id),
+            station_id: Number(order.station_id),
+            solar_system_id: Number(order.solar_system_id) || 0,
+            price: Number(order.price),
+            min_volume: Number(order.min_volume) || 1,
+            vol_remaining: Number(order.vol_remaining) || availableUnits,
+            availableUnits,
+          })),
+          outsideAskPrice,
         });
       }
     }
-    if (options.length === optionCountBefore) {
-      // With no buyer, price against non-Jita sell offers or static base value
-      // and post an outside-Jita sell order. This estimate is not revenue: the
-      // cycle remains pending until the market authority records a fill.
-      let listingReference = Number(require("../inventory/itemTypeRegistry")
-        .resolveItemByTypeID(Number(definition.productTypeID))?.basePrice) || 0;
-      const outsideAsk = await trade.readBestAskOutsideJita(bot.characterName, Number(definition.productTypeID))
-        .catch(() => ({ success: false }));
-      if (outsideAsk.success && outsideAsk.bestAsk && Number(outsideAsk.bestAsk.price) > 0) {
-        listingReference = Number(outsideAsk.bestAsk.price) * LIST_UNDERCUT;
+    if (evalCacheKey) {
+      const sortedForCache = [...options].sort((left, right) => right.perHour - left.perHour).map((entry) => ({
+        blueprintTypeID: entry.blueprintTypeID,
+        productTypeID: Number(entry.definition && entry.definition.productTypeID) || 0,
+        runs: entry.runs,
+        profit: entry.profit,
+        perHour: entry.perHour,
+        order: entry.order ? {
+          order_id: Number(entry.order.order_id),
+          station_id: Number(entry.order.station_id),
+          solar_system_id: Number(entry.order.solar_system_id) || 0,
+          price: Number(entry.order.price),
+          min_volume: Number(entry.order.min_volume) || 1,
+          vol_remaining: Number(entry.order.vol_remaining) || entry.maxUnits,
+        } : null,
+        maxUnits: entry.maxUnits,
+        ...(entry.estimatedListingPrice !== undefined ? { estimatedListingPrice: entry.estimatedListingPrice } : {}),
+      }));
+      writeIndustryEvalCache(evalCacheKey, sortedForCache);
+      if (workerCandidates && workerCandidates.length) {
+        prewarmIndustryCandidates({
+          candidates: workerCandidates,
+          cycleRuns: cycle.runs,
+          maxSpend: cycle.maxSpend,
+          structureFacility: cycle.structureFacility === true,
+          structureTransportCapacity: Number.isFinite(structureTransportCapacity) ? structureTransportCapacity : null,
+          planMaxBlueprintIsk: PLAN_MAX_BLUEPRINT_ISK,
+          listUndercut: LIST_UNDERCUT,
+        }, evalCacheKey);
       }
-      if (!(listingReference > 0)) continue;
-      const runs = Math.min(cycle.runs, maxRunsByStock, maxRunsByBudget, maxRunsByTransport);
-      if (runs < 1) continue;
-      const estimatedNetRevenue = runs * perRun * listingReference * 0.925;
-      const estimatedProfit = estimatedNetRevenue - runs * materialCost - blueprintCost;
-      if (estimatedProfit <= 0) continue;
-      options.push({
-        blueprintTypeID,
-        definition,
-        runs,
-        profit: estimatedProfit,
-        perHour: estimatedProfit / Math.max(60, manufacturing.time * runs) * 3600,
-        order: null,
-        maxUnits: runs * perRun,
-        estimatedListingPrice: listingReference,
-      });
     }
   }
   if (!options.length) {
@@ -2183,7 +2475,7 @@ async function stepSell(cycle, bot) {
       return finishWithCorpShare(cycle, bot, `Cycle closed with unsold output after ${cycle.sellAttempts} attempts: ${reason} The product remains in the personal hangar.`);
     }
     const listingDetail = listingFailure ? ` Market listing rejected: ${listingFailure}.` : "";
-    return block(cycle, "holding", `${reason}${listingDetail} Reintento ${cycle.sellAttempts}/${MAX_SELL_ATTEMPTS}.`);
+    return block(cycle, "holding", `${reason}${listingDetail} Attempt ${cycle.sellAttempts}/${MAX_SELL_ATTEMPTS}.`);
   }
   const stack = stacks[0];
   const stackUnits = Number(stack.singleton) > 0 ? 1 : Math.max(1, Math.trunc(Number(stack.stacksize ?? stack.quantity) || 1));
@@ -2266,6 +2558,17 @@ async function advanceCycle(characterID) {
     }
     record(cycle, `Purchase reconciled after restart: ${observed.bought} units for ${observed.spent.toFixed(2)} ISK.`);
     saveCycle(cycle);
+  }
+  if (cycle.stage === "done" && !cycle.pending) {
+    cycle.status = "completed";
+    cycle.loadSheddingPaused = false;
+    delete cycle.loadSheddingPausedAtMs;
+    delete cycle.loadSheddingPauseReason;
+    cycle.lastError = null;
+    cycle.completedAt = cycle.completedAt || new Date().toISOString();
+    record(cycle, "Cycle already reached stage done; marked completed.");
+    saveCycle(cycle);
+    return { done: true };
   }
   const handler = STAGES[cycle.stage];
   if (!handler) return block(cycle, "blocked", `Unknown industry stage ${cycle.stage}.`);
@@ -2367,6 +2670,27 @@ function formatCyclesSummary() {
   return [`Industry cycles (${listActiveCycles().length} active):`, ...cycles.map((cycle) => formatCycle(cycle))].join("\n");
 }
 
+function reconcileCompletedDoneCycles() {
+  const rows = typeof listCycleRecords === "function" ? listCycleRecords() : listCycles();
+  let repaired = 0;
+  for (const entry of rows) {
+    if (!entry || entry.stage !== "done" || entry.pending) continue;
+    const status = String(entry.status || "").toLowerCase();
+    if (!["blocked", "active", "holding"].includes(status)) continue;
+    const cycle = JSON.parse(JSON.stringify(entry));
+    cycle.status = "completed";
+    cycle.loadSheddingPaused = false;
+    delete cycle.loadSheddingPausedAtMs;
+    delete cycle.loadSheddingPauseReason;
+    cycle.lastError = null;
+    cycle.completedAt = cycle.completedAt || new Date().toISOString();
+    record(cycle, "Reconciled stage done cycle to completed.");
+    saveCycle(cycle);
+    repaired += 1;
+  }
+  return { repaired };
+}
+
 // Marks a removed pilot's industry cycle stopped at once.
 function retireCycleForRemovedPilot(characterID, reason = "The pilot was removed from the roster.") {
   const current = readCycleRecord(characterID);
@@ -2382,7 +2706,7 @@ function retireCycleForRemovedPilot(characterID, reason = "The pilot was removed
 
 module.exports = {
   retireCycleForRemovedPilot,
-  _testing: { saveCycle, stepSell, stepJitaRun, stepAcquireMaterials, planMaterialInput, settlePendingPurchase,
+  _testing: { saveCycle, stepPlan, prewarmIndustryCandidates, clearIndustryEvalCache: () => industryEvalCache.clear(), stepSell, stepJitaRun, stepAcquireMaterials, planMaterialInput, settlePendingPurchase,
     reconcilePendingListing, pendingListingNoEffectFingerprint, confirmPendingListingNoEffect, finish,
     readBestJitaSeedQuote },
   DEFAULT_MARKET_STATION_ID,
@@ -2390,6 +2714,12 @@ module.exports = {
   formatCycle,
   formatCyclesSummary,
   getCycle,
+  peekCycle,
+  saveCycleDurable,
+  reconcileCompletedDoneCycles,
+  beginFlushBatch,
+  endFlushBatch,
+  endFlushBatchDurable,
   getCycleStatus,
   listActiveCycles,
   listActiveCycleRecords,
@@ -2404,4 +2734,6 @@ module.exports = {
   resumeCycle,
   startCycle,
   stopCycle,
+  peekCycle,
 };
+

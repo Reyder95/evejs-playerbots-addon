@@ -15,7 +15,10 @@ function positiveID(value) {
 }
 
 function getCorporationID(bot) {
-  const character = require("../character/characterState").getCharacterRecord(bot.characterID) || {};
+  const state = require("../character/characterState");
+  const reader = typeof state.readSharedCharacterRecord === "function"
+    ? state.readSharedCharacterRecord : state.getCharacterRecord;
+  const character = reader(bot.characterID) || {};
   return positiveID(character.corporationID || bot.corporationID);
 }
 
@@ -42,7 +45,7 @@ function hasUnfinishedWar(wars, corporationID) {
 
 function getEligibleStructureConflict(bots, excludedCharacterIDs = new Set(), options = {}) {
   const corporationState = require("../corporation/corporationState");
-  const structures = require("../structure/structureState").listStructures()
+  const structures = (typeof require("../structure/structureState").peekStructures === "function" ? require("../structure/structureState").peekStructures() : require("../structure/structureState").listStructures())
     .filter((structure) => structure && !structure.destroyedAt && !structure.unanchoring)
     .map((structure) => ({
       structure,
@@ -312,7 +315,7 @@ async function declareRivalryWar(bots = [], options = {}) {
   const corporationsAtWar = new Set(open.flatMap((war) => [Number(war.declaredByID), Number(war.againstID)]));
 
   const capacity = require("./playerBotCapacityRuntime");
-  const structures = require("../structure/structureState").listStructures()
+  const structures = (typeof require("../structure/structureState").peekStructures === "function" ? require("../structure/structureState").peekStructures() : require("../structure/structureState").listStructures())
     .filter((structure) => structure && !structure.destroyedAt && !structure.unanchoring);
   const corporationState = require("../corporation/corporationState");
   const byCorporation = new Map();

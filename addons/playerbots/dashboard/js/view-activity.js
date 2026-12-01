@@ -2,12 +2,14 @@
 // working.
 
 import { getJSON } from "./api.js";
-import { $, esc, num, rel, duration, stateBar, coalesce, replaceKeepingFocus, pageHead, notice, stat, sparkline, icon, emptyState, skeleton } from "./ui.js";
+import { $, esc, num, rel, duration, stateBar, coalesce, replaceKeepingFocus, pageHead, notice, stat, sparkline, icon, emptyState, skeleton, stack, devBlock, devToggle } from "./ui.js";
+import { prefs } from "./prefs.js";
 import { openPilot } from "./drawer.js";
 import { createRoster, loadRoster, rosterHtml, bindRoster } from "./roster.js";
 
 const roster = createRoster();
 let activity = null;
+let processes = null;
 let ctxRef = null;
 
 function headerHtml(summary) {
@@ -16,7 +18,41 @@ function headerHtml(summary) {
   const pill = autowork.enabled === false
     ? `<a class="pill warn" href="#settings">${icon("pause", { size: 16 })}Autonomous work off${seeding.active ? ` · seeding ${num(seeding.rosterCount)} / ${num(seeding.target)}` : ""}</a>`
     : `<a class="pill good" href="#settings">${icon("bolt", { size: 16 })}Autonomous work on</a>`;
-  return pageHead("activity", "Activity", `What every pilot is doing right now, and why the rest are not working.`, pill);
+  return pageHead("activity", "Activity", `What every pilot is doing right now, and why the rest are not working.`, `<span class="head-actions">${pill}${devToggle(prefs().developer)}</span>`);
+}
+
+function processNode(id) {
+  const walk = (nodes) => { for (const n of nodes || []) { if (n.id === id) return n; const f = walk(n.children); if (f) return f; } return null; };
+  return processes ? walk(processes.tree) : null;
+}
+function processValue(id, label) {
+  const node = processNode(id);
+  const metric = node && (node.metrics || []).find((m) => m.label === label);
+  return metric ? Number(metric.value) || 0 : 0;
+}
+
+// Right now: one sentence and one bar that say where every pilot is.
+function nowHtml(summary) {
+  const roster = summary.roster || {};
+  const total = Number(roster.total) || 0;
+  const working = processValue("director", "working") || ((activity.states || []).find((s) => s.id === "working") || {}).count || 0;
+  const live = processValue("director", "live");
+  const asleep = processValue("director", "asleep");
+  const holding = processValue("director", "holding");
+  const inSpace = Number(roster.inSpace) || processValue("space", "in space");
+  const humans = Number(roster.connectedHumans) || 0;
+  const share = total ? Math.round(working * 100 / total) : 0;
+  const idle = Math.max(0, total - working);
+  const flying = Math.min(live, inSpace);
+  const story = `<p class="story"><b>${num(working)}</b> of ${num(total)} pilots are working (${share}%): <b>${num(inSpace)}</b> flying in space, <b>${num(asleep)}</b> docked between steps${holding ? `, <b>${num(holding)}</b> held up` : ""}. <b>${num(idle)}</b> are idle or off. ${humans ? `${num(humans)} player${humans === 1 ? " is" : "s are"} online: bots near you fly for real; the rest work on paper.` : "No player is online, so bots out of sight work on paper."}</p>`;
+  const bar = stack([
+    { label: "Flying in space", value: inSpace, tone: "accent" },
+    { label: "Working docked", value: Math.max(0, live - flying), tone: "good" },
+    { label: "Asleep between steps", value: asleep, tone: "violet" },
+    { label: "Held up", value: holding, tone: "warn" },
+    { label: "Idle or off", value: idle, tone: "muted" },
+  ]);
+  return `<div class="panel"><div class="panel-head"><div><h2>${icon("activity")}Right now</h2></div></div><div class="panel-body">${story}<div class="stack-wrap">${bar}</div></div></div>`;
 }
 
 function statsHtml(summary, trend) {
@@ -94,22 +130,23 @@ function directorHtml(summary) {
     `<span>${icon("alert", { size: 17 })}Step failures <b>${num(work.addonFailedBots)}</b></span>`,
   ].filter(Boolean);
   return `<div class="panel strip">${parts.join("")}</div>
-    ${failures.length ? `<div class="panel"><div class="panel-head"><h2>${icon("alert")}Needs attention</h2></div><div class="panel-body">${failures.map((f) => `<div style="margin-bottom:6px"><a href="#" data-open-pilot="${f.characterID}" style="color:var(--accent);font-weight:700">${esc(f.characterName)}</a>: ${esc(f.message)}</div>`).join("")}</div></div>` : ""}`;
+    ${failures.length ? `<div class="panel"><div class="panel-head"><h2>${icon("alert")}Needs attention</h2></div><div class="panel-body">${failures.map((f) => `<div class="attention-row"><a href="#" class="link-strong" data-open-pilot="${f.characterID}">${esc(f.characterName)}</a>: ${esc(f.message)}</div>`).join("")}</div></div>` : ""}`;
 }
 
 // One draw at a time; a filter click during a refresh runs right after it.
 const draw = coalesce(async (reloadRoster) => {
   // The summary, the activity breakdown and the pilot list are independent
   // reads; asking for them together saves a full round trip per draw.
-  const [summary, nextActivity] = await Promise.all([
-    ctxRef.loadSummary(false), getJSON("/api/activity"), reloadRoster ? loadRoster(roster) : null,
+  const [summary, nextActivity, nextProcesses] = await Promise.all([
+    ctxRef.loadSummary(false), getJSON("/api/activity"), getJSON("/api/processes").catch(() => null), reloadRoster ? loadRoster(roster) : null,
   ]);
   activity = nextActivity;
+  processes = nextProcesses;
   if (!$("act-roster")) return;
-  $("act-head").innerHTML = headerHtml(summary) + statsHtml(summary, ctxRef.store.trend) + noticesHtml(summary);
+  $("act-head").innerHTML = headerHtml(summary) + noticesHtml(summary) + nowHtml(summary) + statsHtml(summary, ctxRef.store.trend);
   $("act-bar").innerHTML = `<div class="panel-head"><div><h2>${icon("layers")}State of every pilot</h2><p>Click a state to filter the list below</p></div></div><div class="panel-body">${stateBar(activity.states || [], { selected: [...roster.states] })}</div>`;
   $("act-breakdown").innerHTML = breakdownHtml();
-  $("act-director").innerHTML = directorHtml(summary);
+  $("act-director").innerHTML = directorHtml(summary) + (prefs().developer ? devBlock("Raw activity data", { activity, summary: { roster: summary.roster, work: summary.work } }) : "");
   const labels = {
     activity: (activity.activities || []).find((a) => a.id === roster.activity)?.label,
     reason: (activity.reasons || []).find((r) => r.id === roster.reason)?.label,

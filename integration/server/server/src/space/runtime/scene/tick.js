@@ -235,10 +235,12 @@ const {
 } = require("../moduleConsequenceDelivery");
 const {
   applyAssistanceCycleRuntimeSnapshot,
+  applyCommandBurstCycleRuntimeSnapshot,
   applyHostileCycleRuntimeSnapshot,
   applyJammerCycleRuntimeSnapshot,
   applySalvagerCycleRuntimeSnapshot,
   resolveAssistanceCycleRuntimeSnapshot,
+  resolveCommandBurstCycleRuntimeSnapshot,
   resolveHostileCycleRuntimeSnapshot,
   resolveJammerCycleRuntimeSnapshot,
   resolveSalvagerCycleRuntimeSnapshot,
@@ -654,10 +656,6 @@ tick(wallclockNow) {
         for (const effectState of [...entity.activeModuleEffects.values()]) {
           if (!effectState) {
             continue;
-          }
-          if (effectState.careerEwarSpan) {
-            hostileModuleRuntime.measureCareerHostileDuration({ scene: this, entity,
-              effectState, nowMs: now, callbacks: buildHostileModuleRuntimeCallbacks(this) });
           }
           if (starbaseDefenseRuntime.isStarbaseBattery(entity)) {
             const valid = starbaseDefenseRuntime.validateBatteryOperation(entity.itemID);
@@ -1174,6 +1172,51 @@ tick(wallclockNow) {
               const stopReason =
                 (boundaryResult && boundaryResult.stopReason) ||
                 "assistance";
+              if (ownerSession && isReadyForDestiny(ownerSession)) {
+                finalizeDeactivation(ownerSession, effectState.moduleID, {
+                  reason: stopReason,
+                  nowMs: cycleBoundaryMs,
+                });
+              } else if (isGenericEffect) {
+                finalizeGenericModuleDeactivationWithoutSession(
+                  this,
+                  entity,
+                  effectState,
+                  {
+                    reason: stopReason,
+                    nowMs: cycleBoundaryMs,
+                  },
+                );
+              } else {
+                entity.activeModuleEffects.delete(toInt(effectState.moduleID, 0));
+              }
+              continue;
+            }
+          }
+
+          if (
+            effectState &&
+            effectState.commandBurstEffect === true
+          ) {
+            const boundaryResult = resolveCommandBurstCycleRuntimeSnapshot(
+              this,
+              entity,
+              moduleItem,
+              effectState,
+              cycleBoundaryMs,
+            );
+            if (
+              !boundaryResult ||
+              boundaryResult.success !== true ||
+              !boundaryResult.data ||
+              !applyCommandBurstCycleRuntimeSnapshot(
+                effectState,
+                boundaryResult.data,
+              )
+            ) {
+              const stopReason =
+                (boundaryResult && boundaryResult.stopReason) ||
+                "commandBurst";
               if (ownerSession && isReadyForDestiny(ownerSession)) {
                 finalizeDeactivation(ownerSession, effectState.moduleID, {
                   reason: stopReason,

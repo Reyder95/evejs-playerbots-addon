@@ -75,11 +75,20 @@ function isCharacterOnline(targetID, observerID = null) {
     return false;
   }
 
-  const hasPlayerBotSession = sessionRegistry.getSessions().some((session) =>
-    session && session._playerBotActor === true &&
-    getSessionCharacterID(session) === normalizedTargetID,
-  );
-  return hasPlayerBotSession || characterControlRuntime.getCharacterControlSnapshot(
+  // A playerbot is online while it has a session or work under way (between
+  // steps a working bot holds no session). Asked of the playerbots runtime
+  // instead of scanning every session.
+  let playerBotOnline = false;
+  try {
+    const space = require(path.join(__dirname, "../playerbots/playerBotSpaceRuntime"));
+    if (typeof space.isShownOnline === "function") playerBotOnline = space.isShownOnline(normalizedTargetID);
+  } catch {
+    playerBotOnline = sessionRegistry.getSessions().some((session) =>
+      session && session._playerBotActor === true &&
+      getSessionCharacterID(session) === normalizedTargetID,
+    );
+  }
+  return playerBotOnline || characterControlRuntime.getCharacterControlSnapshot(
     normalizedTargetID,
   ).online;
 }
@@ -120,7 +129,8 @@ function notifyCharacterOnlineState(characterID, online, options = {}) {
   let sent = 0;
 
   for (const session of sessionRegistry.getSessions()) {
-    if (session === excludedSession) {
+    // Playerbot sessions watch nobody; skip them before reading records.
+    if (session === excludedSession || !session || session._playerBotActor === true) {
       continue;
     }
     const observerID = getSessionCharacterID(session);

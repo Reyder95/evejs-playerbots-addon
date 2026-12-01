@@ -32,7 +32,7 @@ function listRows(corps) {
   return corps.map((c) => `<tr class="clickable" data-corp="${c.corporationID}" tabindex="0">
       <td><div class="corp-name">${corpAvatar(c)}<span><strong>${esc(c.corporationName)}</strong> <span class="muted">[${esc(c.ticker)}]</span><span class="sub">${esc(c.allianceName || "No alliance")} · ${esc((c.specialties || []).join(", "))}</span></span></div></td>
       <td class="num"><strong>${num(c.botCount)}</strong><span class="sub">${num(c.memberCount)} / ${c.memberLimit ? num(c.memberLimit) : "∞"} members</span></td>
-      <td style="min-width:180px">${stateBar(statesFor(c.stateCounts), { small: true })}<span class="sub">${STATE_ORDER.filter((s) => (c.stateCounts || {})[s]).map((s) => `${STATE_LABELS[s]} ${num(c.stateCounts[s])}`).join(" · ")}</span></td>
+      <td class="minw-180">${stateBar(statesFor(c.stateCounts), { small: true })}<span class="sub">${STATE_ORDER.filter((s) => (c.stateCounts || {})[s]).map((s) => `${STATE_LABELS[s]} ${num(c.stateCounts[s])}`).join(" · ")}</span></td>
       <td>${c.topActivity ? `${esc(c.topActivity.label)} <span class="muted">${num(c.topActivity.count)}</span>` : `<span class="muted">—</span>`}</td>
       <td><div class="chips">${(c.priorities || []).map((p) => `<span class="chip">${esc(p.label)}</span>`).join("") || `<span class="muted">Default order</span>`}</div></td>
       <td>${c.held ? `<span class="state warn">Recalled to HQ</span>` : c.recalledPilots ? `<span class="state warn">${num(c.recalledPilots)} recalled</span>` : `<span class="muted">—</span>`}</td>
@@ -62,7 +62,7 @@ async function renderList(fresh) {
   ${pageHead("corporations", "Corporations", `<span id="corp-count">${num(all.length)} bot corporations · ${num(all.reduce((sum, c) => sum + c.botCount, 0))} pilots. Open one to see its pilots and give orders.</span>`)}
   <div class="panel">
     <div class="panel-head"><div class="toolbar">
-      <input class="field" type="search" id="corp-filter" placeholder="Find a corporation, ticker or alliance" value="${esc(listFilter)}" aria-label="Find a corporation" style="min-width:280px">
+      <input class="field" type="search" id="corp-filter" placeholder="Find a corporation, ticker or alliance" value="${esc(listFilter)}" aria-label="Find a corporation" class="minw-280">
       <select class="field" id="corp-sort" aria-label="Sort by"><option value="size"${listSort === "size" ? " selected" : ""}>Most pilots</option><option value="idle"${listSort === "idle" ? " selected" : ""}>Most not working</option><option value="name"${listSort === "name" ? " selected" : ""}>Name</option></select>
     </div></div>
     <div id="corp-list">${table}</div>
@@ -101,7 +101,7 @@ function ordersHtml() {
     <div class="subform">
       <button class="btn primary" type="button" data-corp-act="work">${icon("briefcase")}<span>Send to work</span></button>
       <select class="field" data-corp-arg="mode" aria-label="Work mode">${[["auto", "Auto (by specialty)"], ["mine", "Mine"], ["pi", "PI setup"], ["director", "Hand back to director"]].map(([value, label]) => `<option value="${value}"${value === workMode ? " selected" : ""}>${label}</option>`).join("")}</select>
-      <label class="muted">trips <input class="field" style="width:60px" type="number" min="1" max="20" value="${esc(workTrips)}" data-corp-arg="trips"></label>
+      <label class="muted">trips <input class="field w-60" type="number" min="1" max="20" value="${esc(workTrips)}" data-corp-arg="trips"></label>
     </div>
     <div class="order-rows">${orders.map((o) => `<div class="strip order-row">
       ${stateTag(...orderLabel(o))}
@@ -111,7 +111,7 @@ function ordersHtml() {
       ${o.failed ? `<span><b>${num(o.failed)}</b> failed${o.failures ? ` (${esc(o.failures)})` : ""}</span>` : ""}
       ${o.destination ? `<span>to ${esc(o.destination)}</span>` : ""}
       ${o.startedAt ? `<span>ordered ${when(o.startedAt)}</span>` : ""}
-    </div>`).join("") || `<p class="muted" style="margin:4px 0 0">No orders in force. The director decides what these pilots do${detail.autowork && detail.autowork.enabled === false ? " (autonomous work is off server-wide)" : ""}.</p>`}</div>
+    </div>`).join("") || `<p class="muted mt-4">No orders in force. The director decides what these pilots do${detail.autowork && detail.autowork.enabled === false ? " (autonomous work is off server-wide)" : ""}.</p>`}</div>
   </div>`;
 }
 
@@ -121,17 +121,17 @@ function hqHtml() {
   const candidates = detail.headquartersCandidates || [];
   return `<div class="panel-head"><div><h2>${icon("home")}Headquarters</h2><p>Where recalls go and work starts from</p></div></div>
   <div class="panel-body">
-    ${hq.error ? notice(esc(hq.error), "error") : `<p style="margin:0 0 4px"><strong>${esc(hq.name || `${hq.kind} ${hq.stationID}`)}</strong></p><p class="muted" style="margin:0">${esc(hq.kind === "structure" ? "Corporation structure" : "NPC station")} in ${esc(hq.systemName || `system ${hq.systemID}`)}${hq.saved ? " · set from the dashboard or chat" : " · the corporation's own HQ"}</p>`}
+    ${hq.error ? notice(esc(hq.error), "error") : `<p class="mb-4"><strong>${esc(hq.name || `${hq.kind} ${hq.stationID}`)}</strong></p><p class="muted m-0">${esc(hq.kind === "structure" ? "Corporation structure" : "NPC station")} in ${esc(hq.systemName || `system ${hq.systemID}`)}${hq.saved ? " · set from the dashboard or chat" : " · the corporation's own HQ"}</p>`}
     <div class="subform">
       ${candidates.length ? `<select class="field" data-hq="pick"><option value="">Choose a corporation structure…</option>${candidates.map((s) => `<option value="${s.structureID}"${s.dockingOnline ? "" : " disabled"}>${esc(s.name)} · ${esc(s.systemName || s.solarSystemID)}${s.dockingOnline ? "" : " (no docking)"}</option>`).join("")}</select>` : ""}
-      <input class="field" type="number" min="1" placeholder="or station / structure ID" data-hq="id" style="width:200px" value="${esc(hqDraft)}">
+      <input class="field" type="number" min="1" placeholder="or station / structure ID" data-hq="id" class="w-200" value="${esc(hqDraft)}">
       <button class="btn" type="button" data-hq="set">${icon("map-pin")}<span>Set HQ</span></button>
       ${detail.savedHeadquartersID ? `<button class="btn ghost" type="button" data-hq="clear">Use the corporation's own HQ${c.homeStationName ? ` (${esc(c.homeStationName)})` : ""}</button>` : ""}
     </div>
     ${detail.deposit ? `<h3 class="section-label">Mining and PI output</h3>
-      <p style="margin:0 0 8px"><strong>${detail.deposit.enabled ? `Deposited to ${esc(detail.deposit.label)}` : "Sold on the market"}</strong> <span class="muted">${detail.deposit.explicit ? "(set by hand)" : "(automatic)"}</span></p>
+      <p class="mb-8"><strong>${detail.deposit.enabled ? `Deposited to ${esc(detail.deposit.label)}` : "Sold on the market"}</strong> <span class="muted">${detail.deposit.explicit ? "(set by hand)" : "(automatic)"}</span></p>
       <div class="subform"><select class="field" data-deposit="mode" aria-label="Change where output goes"><option value="">Change where it goes…</option><option value="on">Deposit at HQ</option><option value="off">Sell</option><option value="auto">Automatic</option><option value="hangar">Deposit to one hangar division…</option><option value="deliveries">Deposit to Corporation Deliveries (not visible in EveJS)</option></select>
-      <label class="muted">division <input class="field" type="number" min="1" max="7" value="${detail.deposit.division || 1}" data-deposit="division" style="width:60px"></label></div>` : ""}
+      <label class="muted">division <input class="field" type="number" min="1" max="7" value="${detail.deposit.division || 1}" data-deposit="division" class="w-60"></label></div>` : ""}
   </div>`;
 }
 
@@ -146,8 +146,8 @@ function prioritiesHtml(options) {
     ${draft.map((id, index) => `<div class="prio-row"><span class="prio-index">${index + 1}</span><strong>${esc(labels.get(id) || id)}</strong><span class="muted num small">${num(completed.get(id) || 0)} done</span>
       <button class="btn small ghost" type="button" data-prio="up" data-index="${index}" ${index === 0 ? "disabled" : ""} aria-label="Move up" title="Move up">${icon("arrow-up", { size: 16 })}</button>
       <button class="btn small ghost" type="button" data-prio="down" data-index="${index}" ${index === draft.length - 1 ? "disabled" : ""} aria-label="Move down" title="Move down">${icon("arrow-down", { size: 16 })}</button>
-      <button class="btn small ghost" type="button" data-prio="remove" data-index="${index}" aria-label="Remove" title="Remove">${icon("close", { size: 16 })}</button></div>`).join("") || `<p class="muted" style="margin:0 0 8px">None set: the director uses its normal order.</p>`}
-    ${unused.length ? `<select class="field" data-prio="add" style="margin-top:10px" aria-label="Add a priority"><option value="">+ Add a priority…</option>${unused.map((o) => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join("")}</select>` : ""}
+      <button class="btn small ghost" type="button" data-prio="remove" data-index="${index}" aria-label="Remove" title="Remove">${icon("close", { size: 16 })}</button></div>`).join("") || `<p class="muted mb-8">None set: the director uses its normal order.</p>`}
+    ${unused.length ? `<select class="field" data-prio="add" class="mt-10" aria-label="Add a priority"><option value="">+ Add a priority…</option>${unused.map((o) => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join("")}</select>` : ""}
   </div>`;
 }
 
@@ -181,8 +181,8 @@ function logoHtml(c) {
       ${draft ? `<button class="btn primary" type="button" data-logo="save">${icon("check")}<span>Save logo</span></button><button class="btn" type="button" data-logo="discard">${icon("close")}<span>Discard</span></button>` : ""}
       ${has && !draft ? `<button class="btn danger" type="button" data-logo="remove">${icon("trash")}<span>Remove logo</span></button>` : ""}
     </div>
-    <p class="muted small" style="margin-top:12px">PNG, JPEG, WebP or GIF. A square picture of at least 256 × 256 looks best; other shapes are centred on a transparent background. ${esc(note)}</p>
-    <p class="small" style="margin-top:8px"><a href="https://github.com/ubermidas/evejs-corporation-logos" target="_blank" rel="noopener noreferrer" style="color:var(--accent);font-weight:600">${icon("external", { size: 14 })} About the corporation-logo add-on</a></p>
+    <p class="muted small mt-12">PNG, JPEG, WebP or GIF. A square picture of at least 256 × 256 looks best; other shapes are centred on a transparent background. ${esc(note)}</p>
+    <p class="small mt-8"><a href="https://github.com/ubermidas/evejs-corporation-logos" target="_blank" rel="noopener noreferrer" class="link-strong">${icon("external", { size: 14 })} About the corporation-logo add-on</a></p>
   </div>`;
 }
 

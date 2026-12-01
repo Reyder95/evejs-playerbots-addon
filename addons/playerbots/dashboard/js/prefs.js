@@ -10,6 +10,7 @@ const DEFAULTS = Object.freeze({
   pinned: [],             // [{ characterID, characterName }]
   watchPanel: true,       // the right-hand watch panel on wide screens
   recent: [],             // recently opened pilots and corporations for the search
+  developer: false,       // show raw data and line-by-line views for developers
 });
 export const REFRESH_CHOICES = [10, 15, 30, 60];
 const MAX_PINNED = 12;

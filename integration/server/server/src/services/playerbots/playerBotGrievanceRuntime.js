@@ -13,7 +13,7 @@ const TABLE = "playerBots";
 const STORE_PATH = "/_grievances";
 const INCIDENT_GAP_MS = 2 * 60 * 1000; // one incident per attacker and victim every two minutes
 const WINDOW_MS = 24 * 60 * 60 * 1000;
-const HOSTILE_AFTER = 2; // incidents in a day that mark the aggressor hostile
+const HOSTILE_AFTER = 1; // one attack marks the aggressor hostile, as a player corp would
 const WAR_AFTER = 3; // incidents in a day that bring a war declaration
 const HOSTILE_FOR_MS = 7 * 24 * 60 * 60 * 1000;
 const WAR_ATTEMPT_MS = 30 * 60 * 1000;
@@ -194,8 +194,10 @@ async function declareGrievanceWars(bots = [], options = {}) {
   const now = Number(options.now) || Date.now();
   if (now - (Number(data.lastWarAttemptAtMs) || 0) < WAR_ATTEMPT_MS) return { declared: false, reason: "waiting" };
   const botCorporationIDs = new Set((Array.isArray(bots) ? bots : []).map((bot) => positive(bot.corporationID)).filter(Boolean));
+  try { chooseRivals(bots, now); } catch { /* rivals are optional */ }
   const due = Object.values(data.pairs)
     .filter((record) => botCorporationIDs.has(record.victimCorporationID) && record.manual !== "clear" &&
+      openWarCount(record.victimCorporationID) < MAX_OPEN_WARS &&
       (recentIncidents(record, now).length >= WAR_AFTER || record.manual === "war") &&
       !unfinishedWarBetween(record.victimCorporationID, record.aggressorCorporationID))
     .sort((left, right) => recentIncidents(right, now).length - recentIncidents(left, now).length);
@@ -265,6 +267,11 @@ function getOverview() {
       manual: record.manual || "",
       atWar: Boolean(war),
       warID: positive(war && war.warID) || positive(record.warID),
+      // Who declared on whom, so the page never leaves it ambiguous.
+      war: war ? {
+        declaredBy: { corporationID: positive(war.declaredByID), ...corporationName(positive(war.declaredByID)) },
+        against: { corporationID: positive(war.againstID), ...corporationName(positive(war.againstID)) },
+      } : null,
       lastAt: record.lastAtMs ? new Date(record.lastAtMs).toISOString() : "",
     };
   }).sort((left, right) => (Date.parse(right.lastAt) || 0) - (Date.parse(left.lastAt) || 0));
@@ -277,9 +284,36 @@ function getOverview() {
     }
   } catch { /* no roster yet */ }
   security.sort((left, right) => left.securityStatus - right.securityStatus);
+  // Every open war a bot corporation is part of, declarer first.
+  const botCorporations = new Map();
+  try {
+    for (const bot of deps.playerBots().listBots()) {
+      const id = positive((deps.characters().getCharacterRecord(positive(bot.characterID)) || {}).corporationID || bot.corporationID);
+      if (id && !botCorporations.has(id)) botCorporations.set(id, { corporationID: id, ...corporationName(id) });
+    }
+  } catch { /* no roster yet */ }
+  const wars = [];
+  try {
+    const nowFiletime = BigInt(now) * 10_000n + 116_444_736_000_000_000n;
+    for (const war of deps.wars().listAllWars()) {
+      let open = !war.timeFinished;
+      if (!open) { try { open = BigInt(String(war.timeFinished)) > nowFiletime; } catch { open = true; } }
+      const by = positive(war.declaredByID);
+      const against = positive(war.againstID);
+      if (!open || (!botCorporations.has(by) && !botCorporations.has(against))) continue;
+      wars.push({
+        warID: positive(war.warID),
+        declaredBy: { corporationID: by, ...corporationName(by), bot: botCorporations.has(by) },
+        against: { corporationID: against, ...corporationName(against), bot: botCorporations.has(against) },
+        mutual: war.mutual === true,
+      });
+    }
+  } catch { /* wars unavailable */ }
   return {
     rules: { hostileAfter: HOSTILE_AFTER, warAfter: WAR_AFTER, windowHours: WINDOW_MS / 3_600_000, hostileDays: HOSTILE_FOR_MS / 86_400_000 },
     grievances: rows,
+    wars,
+    botCorporations: [...botCorporations.values()].sort((left, right) => String(left.name).localeCompare(String(right.name))).slice(0, 500),
     outlaws: security.filter((entry) => entry.securityStatus < 0).slice(0, 50),
     paragons: security.filter((entry) => entry.securityStatus > 0).reverse().slice(0, 20),
   };
@@ -314,7 +348,76 @@ function runCommand(body = {}) {
   };
 }
 
+// Rival wars: bot corporations also declare war freely on rivals (territory
+// neighbours, trade competitors, corps that cost them ships), at most 2 open
+// wars per corporation, each paid from the war treasury as usual.
+const MAX_OPEN_WARS = 2;
+const RIVAL_EVERY_MS = 6 * 60 * 60 * 1000;
+
+function openWarCount(corporationID) {
+  try {
+    const now = BigInt(Date.now()) * 10_000n + 116_444_736_000_000_000n;
+    return deps.wars().listAllWars().filter((war) => {
+      const open = !war.timeFinished || (() => { try { return BigInt(String(war.timeFinished)) > now; } catch { return true; } })();
+      return open && (positive(war.declaredByID) === corporationID || positive(war.againstID) === corporationID);
+    }).length;
+  } catch { return 0; }
+}
+
+// Queue a war: the next grievance pass declares it.
+function markRivalWar(corporationID, targetCorporationID, reason = "rival") {
+  corporationID = positive(corporationID);
+  targetCorporationID = positive(targetCorporationID);
+  if (!corporationID || !targetCorporationID || corporationID === targetCorporationID) return false;
+  if (openWarCount(corporationID) >= MAX_OPEN_WARS || unfinishedWarBetween(corporationID, targetCorporationID)) return false;
+  const data = load();
+  const key = pairKey(corporationID, targetCorporationID);
+  const record = data.pairs[key] || { victimCorporationID: corporationID, aggressorCorporationID: targetCorporationID,
+    total: 0, incidents: [], hostileUntilMs: 0, manual: "", warID: 0, byPerson: false };
+  if (record.manual === "clear") return false;
+  record.manual = "war";
+  record.rivalReason = String(reason).slice(0, 40);
+  data.pairs[key] = record;
+  save();
+  return true;
+}
+
+// Pick rivals for bot corporations with room for a war.
+function chooseRivals(bots = [], now = Date.now()) {
+  const data = load();
+  if (now - (Number(data.lastRivalPassAtMs) || 0) < RIVAL_EVERY_MS) return 0;
+  data.lastRivalPassAtMs = now;
+  save();
+  const corps = [...new Set(bots.map((bot) => positive(bot.corporationID)).filter(Boolean))];
+  let marked = 0;
+  for (const corporationID of corps) {
+    if (marked >= 3 || openWarCount(corporationID) >= MAX_OPEN_WARS) continue;
+    // Past losses first, then territory neighbours.
+    const grudges = Object.values(data.pairs).filter((record) => record.victimCorporationID === corporationID && record.total > 0)
+      .sort((a, b) => b.total - a.total);
+    let target = positive(grudges[0] && grudges[0].aggressorCorporationID);
+    if (!target) {
+      try {
+        const claims = require("./playerBotTerritoryClaimsRuntime");
+        const near = claims.systemsNearTerritory(corporationID, 3);
+        const rival = near && corps.find((other) => other !== corporationID && [...(claims.systemsNearTerritory(other, 0) || [])].some((id) => near.has(id)));
+        target = positive(rival);
+      } catch { target = 0; }
+    }
+    if (target && Math.random() < 0.5 && markRivalWar(corporationID, target, grudges[0] ? "losses" : "territory")) marked += 1;
+  }
+  return marked;
+}
+
+function atWar(corporationID, otherCorporationID) {
+  return Boolean(unfinishedWarBetween(positive(corporationID), positive(otherCorporationID)));
+}
+
 module.exports = {
+  atWar,
+  chooseRivals,
+  markRivalWar,
+  openWarCount,
   HOSTILE_AFTER,
   WAR_AFTER,
   declareGrievanceWars,

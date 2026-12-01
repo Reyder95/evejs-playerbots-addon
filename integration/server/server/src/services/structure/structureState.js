@@ -1131,14 +1131,6 @@ function persistStructures(rows, metaOverrides = {}, options = {}) {
   if (!writeResult.success) {
     return writeResult;
   }
-  if (options.durable === true || changedSelfDestructs.length) {
-    const flushed = database.flushTableSync(STRUCTURES_TABLE);
-    if (!flushed || !flushed.success) {
-      writeTable(STRUCTURES_TABLE, { _meta: previousMeta, structures: previousRows });
-      return flushed || { success: false, errorMsg: "STRUCTURE_SELF_DESTRUCT_FLUSH_FAILED" };
-    }
-  }
-
   const cachedRows = normalizedRows.map((entry) => cloneValue(entry));
   structureCache = {
     meta: {
@@ -1180,7 +1172,7 @@ function commitStructureSelfDestructRecord(receipt, options = {}) {
   const result = persistStructures(rows.map(row => row.structureID === receipt.structureID
     ? { ...row, selfDestructAt: active ? receipt.expiresAtMs : null,
       selfDestructGeneration: active ? receipt.generation : null } : row),
-  { structureSelfDestructs: receipts }, { ...options, durable: true });
+  { structureSelfDestructs: receipts }, options);
   return result.success ? { success: true, data: cloneValue(receipt) } : result;
 }
 
@@ -2228,14 +2220,7 @@ function incrementStructureLiquidOzoneIdempotent(
     if (Number(existingReceipt.quantity) !== normalizedQuantity) {
       return { success: false, errorMsg: "IDEMPOTENCY_KEY_REUSED" };
     }
-    const flushResult = database.flushTableSync(STRUCTURES_TABLE);
-    return flushResult && flushResult.success
-      ? { success: true, duplicate: true, durable: true, data: current }
-      : {
-          success: false,
-          ambiguous: true,
-          errorMsg: flushResult && flushResult.errorMsg || "STRUCTURE_FUEL_FLUSH_FAILED",
-        };
+    return { success: true, duplicate: true, durable: true, data: current };
   }
 
   const updateResult = updateStructureRecord(targetID, (record) => ({
@@ -2257,14 +2242,7 @@ function incrementStructureLiquidOzoneIdempotent(
   if (!updateResult || updateResult.success !== true) {
     return updateResult || { success: false, errorMsg: "STRUCTURE_FUEL_UPDATE_FAILED" };
   }
-  const flushResult = database.flushTableSync(STRUCTURES_TABLE);
-  return flushResult && flushResult.success
-    ? { success: true, duplicate: false, durable: true, data: updateResult.data }
-    : {
-        success: false,
-        ambiguous: true,
-        errorMsg: flushResult && flushResult.errorMsg || "STRUCTURE_FUEL_FLUSH_FAILED",
-      };
+  return { success: true, duplicate: false, durable: true, data: updateResult.data };
 }
 
 function createStructure(record, options = {}) {

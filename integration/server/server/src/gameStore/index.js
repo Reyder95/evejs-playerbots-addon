@@ -6,7 +6,7 @@
  *
  * All tables are loaded into memory at startup. Reads are served
  * instantly from the cache. Writes update the cache immediately and
- * schedule a debounced flush to disk so hot write paths stay cheap while the
+ * schedule a flush to disk so hot write paths stay cheap while the
  * on-disk JSON files are still written through a safer recovery-friendly path.
  *
  * The public API (read / write / remove) is unchanged — every
@@ -22,9 +22,11 @@ const pc = require("picocolors");
 const log = require("../utils/logger");
 const sqliteStore = require("./sqliteStore");
 const persistenceWorker = require("./persistenceWorker");
+const { FLUSH_INTERVAL_MS, nextFlushDelayMs } = require("./persistenceFlushTiming");
 const persistenceLeasePolicy = require("./persistenceLeasePolicy");
 const persistenceRoles = require("./persistenceRoles");
 const storePaths = require("./storeRoot");
+const syncSaveStats = require("./syncSaveStats");
 const {
   stageFileAtomicSync,
   stageFileCopyAtomicSync,
@@ -46,6 +48,7 @@ const PRODUCTION_OWNER_ROLES = new Set([
   persistenceRoles.ROLE.WALLET,
   persistenceRoles.ROLE.SCHEDULER,
 ]);
+const productionOwner = PRODUCTION_OWNER_ROLES.has(PROCESS_ROLE);
 
 function realpathExisting(filePath) {
   const resolved = path.resolve(filePath);
@@ -182,10 +185,6 @@ if (
   error.code = "GAMESTORE_STANDALONE_REQUIRES_ISOLATION";
   throw error;
 }
-const FLUSH_DELAY_MS = 2000; // debounce: flush 2s after last write
-const configuredMapSeconds = Number(process.env.EVEJS_PLAYER_BOTS_MAP_SAVE_SECONDS ?? 60);
-const MAP_FLUSH_MS = (Number.isInteger(configuredMapSeconds) && configuredMapSeconds >= 2 &&
-  configuredMapSeconds <= 120 ? configuredMapSeconds : 60) * 1000;
 const DIRECT_COMMIT_TABLES = new Set(["playerBots", "scheduledJobs", "mapTelemetry"]);
 // A table written more often than the debounce would otherwise never flush
 // while play continues. Its first unsaved write starts this deadline, and the
@@ -391,11 +390,12 @@ const PERSISTENCE_OWNER_RENEW_MS = Math.max(
   1_000,
   Math.floor(PERSISTENCE_OWNER_LEASE_MS / 3),
 );
+const PERSISTENCE_OWNER_MONITOR_MS = 250;
 // Only supervised production roles need an identity that survives an ordered
 // child restart. Offline maintenance and isolated standalone processes must
 // never collapse into one owner merely because a shell exported a static ID.
 const PERSISTENCE_OWNER_INSTANCE = String(
-  PRODUCTION_OWNER_ROLES.has(PROCESS_ROLE)
+  productionOwner
     ? process.env.EVEJS_GAMESTORE_OWNER_INSTANCE ||
       `${PROCESS_ROLE}:${process.pid}:${crypto.randomUUID()}`
     : `${PROCESS_ROLE}:${process.pid}:${crypto.randomUUID()}`,
@@ -435,6 +435,14 @@ function failPersistenceOwner(error) {
     error,
     "PERSISTENCE_OWNER_LEASE_LOST",
   );
+  stopPersistenceOwnerRenewal();
+  for (const table of Object.keys(flushTimers)) {
+    clearTimeout(flushTimers[table]);
+    delete flushTimers[table];
+  }
+  if (groupSaveTimer) clearTimeout(groupSaveTimer);
+  groupSaveTimer = null;
+  settleSaveWaiters(Number.MAX_SAFE_INTEGER, false);
   dbErr(
     `persistence owner lease lost for ${PROCESS_ROLE}: ` +
       `${persistenceOwnerFailure.message}`,
@@ -480,6 +488,9 @@ function renewPersistenceOwnerLeaseNow() {
       "PERSISTENCE_OWNER_FENCE_REQUIRED",
     );
   }
+  // Production renews only at the off-thread flush boundary. The explicit
+  // synchronous renewal remains available for offline maintenance and tests.
+  if (productionOwner) return requirePersistenceOwnerFence();
   try {
     persistenceOwnerFence = persistenceWorker.renewOwner(SQLITE_DB_PATH, {
       leaseMs: PERSISTENCE_OWNER_LEASE_MS,
@@ -527,23 +538,32 @@ function renewPersistenceOwnerLease() {
 function startPersistenceOwnerRenewal() {
   if (persistenceOwnerRenewTimer || !persistenceOwnerFence) return;
   persistenceOwnerRenewTimer = setInterval(
-    renewPersistenceOwnerLease,
-    PERSISTENCE_OWNER_RENEW_MS,
+    productionOwner ? monitorPersistenceOwnerLease : renewPersistenceOwnerLease,
+    productionOwner ? PERSISTENCE_OWNER_MONITOR_MS : PERSISTENCE_OWNER_RENEW_MS,
   );
   if (typeof persistenceOwnerRenewTimer.unref === "function") {
     persistenceOwnerRenewTimer.unref();
   }
 }
 
+function monitorPersistenceOwnerLease() {
+  try {
+    assertPersistenceOwnerHealthy();
+  } catch (error) {
+    failPersistenceOwner(error);
+  }
+}
+
 // Long synchronous startup/shutdown loops prevent the interval above from
-// running. Refresh near expiry at explicit table boundaries so a healthy owner
-// does not self-fence merely because JavaScript could not service the timer.
+// running. Offline owners refresh near expiry at explicit table boundaries.
+// Production owners have a dedicated lease worker that keeps running here.
 function renewPersistenceOwnerLeaseAtBoundary() {
   if (!persistenceOwnerFence) return null;
   assertPersistenceOwnerHealthy();
   persistenceOwnerFence = persistenceWorker.getOwnerFence() || persistenceOwnerFence;
   const leaseExpiresAt = Number(persistenceOwnerFence.leaseExpiresAt);
   if (
+    !productionOwner &&
     Number.isFinite(leaseExpiresAt) &&
     leaseExpiresAt - Date.now() <= PERSISTENCE_OWNER_RENEW_MS
   ) {
@@ -555,7 +575,7 @@ function renewPersistenceOwnerLeaseAtBoundary() {
 function persistenceOwnerAcquireOptions() {
   return {
     leaseMs: PERSISTENCE_OWNER_LEASE_MS,
-    waitForAvailableMs: PRODUCTION_OWNER_ROLES.has(PROCESS_ROLE)
+    waitForAvailableMs: productionOwner
       ? PERSISTENCE_OWNER_ACQUIRE_WAIT_MS
       : 0,
     // Standalone is available only for attested isolated tests. Those tests
@@ -593,12 +613,12 @@ function acquirePersistenceOwner(options = {}) {
     SQLITE_DB_PATH,
     persistenceOwnerAcquireOptions(),
   );
-  if (PRODUCTION_OWNER_ROLES.has(PROCESS_ROLE)) {
+  if (productionOwner) {
     persistenceOwnerFence = persistenceWorker.startOwnerLease(
       SQLITE_DB_PATH,
       {
         leaseMs: PERSISTENCE_OWNER_LEASE_MS,
-        renewMs: PERSISTENCE_OWNER_RENEW_MS,
+        renewMs: FLUSH_INTERVAL_MS,
       },
     );
     configureWorldWalAutoCheckpoint();
@@ -792,6 +812,20 @@ const flushTimers = {};      // table name → pending setTimeout id
 const flushDeadlines = {};   // table name → latest flush time, performance.now() ms
 const flushRetryDelays = {}; // table name → wait before the last failed flush's retry
 const tableFlushHolds = new Map();
+// The store's save slot. Every write is saved by the next group: one timer on the fixed 2 s slot,
+// every dirty table diffed at that one instant and sent to the persistence worker in one batch,
+// which it journals in one transaction. One group is on the worker at a time, so the disk always
+// holds the game as it was at one moment. Nothing else saves while the game runs; only the
+// shutdown save writes outside a slot.
+let groupSaveTimer = null;
+let groupInFlight = null;    // { seq, handle } of the group the worker is saving
+let stagedWriteSeq = 0;      // counts writes; a group covers every write counted before it was cut
+const saveWaiters = [];      // flushDurable callers: { seq, resolve, failures }
+// A failed group is retried by the next one. A waiter gives up after this many failed groups.
+const SAVE_WAITER_FAILURE_LIMIT = 5;
+const firstDirtySeq = new Map(); // table → seq of its oldest write not yet in a group
+let groupHoldWarnedAt = 0;
+const GROUP_HOLD_WARN_MS = 5_000;
 const transientPaths = {};   // table name → Set of cache paths excluded from disk flush
 // table name → { pathSet, index }: indexTransientRows' last result, dropped
 // whenever that table's marker set changes.
@@ -1302,15 +1336,6 @@ function loadSqliteTable(table) {
     }
     sqliteStore.markMigrated(table, ownerFence);
   }
-  if (maySeed && table === "dungeonRuntimeState") {
-    // Existing migrated installations also need the selective career index.
-    // Pay its one-time backfill during owner preload, before gameplay traffic.
-    sqliteStore.ensureDungeonReadIndexes(requirePersistenceOwnerFence());
-  }
-  if (maySeed && ["killmails", "industryJobs", "items"].includes(table)) {
-    sqliteStore.ensureCareerReadIndex(table, requirePersistenceOwnerFence());
-  }
-  if (maySeed) sqliteStore.ensureCareerRowStorage(table, requirePersistenceOwnerFence());
   // Build the cache (assembled) and the flush baseline (one entry per stored
   // row) from the raw rows, so the baseline keys line up with what
   // flushSqliteTable diffs — including per-entity rows for wrapper tables.
@@ -1674,7 +1699,29 @@ function handlePersistenceWorkerRecovered(operations = []) {
 // Persist a SQLite-backed table by diffing its current cache state against
 // the last-persisted baseline and upserting/deleting only the rows that
 // actually changed — no whole-table rewrite.
+// Playerbots diagnostics: a save of one table that holds the game loop for
+// long is named in the log (at most once a minute per table), with how it
+// diffed (partial rows or the whole table) and how many rows it wrote.
+const SLOW_FLUSH_MS = Math.max(50, Number(process.env.EVEJS_SLOW_FLUSH_LOG_MS) || 250);
+const slowFlushLoggedAt = new Map();
 function flushSqliteTable(table, options = {}) {
+  const startedAt = performance.now();
+  const before = { partial: flushStats.partial, full: flushStats.full };
+  let written = 0;
+  try {
+    written = flushSqliteTableNow(table, options);
+    return written;
+  } finally {
+    const ms = performance.now() - startedAt;
+    if (ms >= SLOW_FLUSH_MS && Date.now() - Number(slowFlushLoggedAt.get(table) || 0) >= 60_000) {
+      slowFlushLoggedAt.set(table, Date.now());
+      const mode = flushStats.full > before.full ? "whole table" : flushStats.partial > before.partial ? "touched rows" : "no diff";
+      try { log.warn(`[DATABASE] Slow save of ${table}: ${Math.round(ms)} ms (${mode}, ${Number(written) || 0} row(s) written)`); } catch (_) { /* logging is best effort */ }
+    }
+  }
+}
+
+function flushSqliteTableNow(table, options = {}) {
   persistenceRoles.assertRoleMayMutateTable(PROCESS_ROLE, table, "flush");
   assertPersistenceOwnerHealthy();
   ensureSqliteReady();
@@ -1914,6 +1961,7 @@ function markRootWriteDirty(table, changedSegments) {
 function holdTableFlush(table) {
   persistenceRoles.assertRoleMayMutateTable(PROCESS_ROLE, table, "hold flush");
   assertPersistenceOwnerHealthy();
+  if (tableFlushHolds.size === 0) groupHoldWarnedAt = performance.now();
   tableFlushHolds.set(table, (tableFlushHolds.get(table) || 0) + 1);
   if (flushTimers[table]) clearTimeout(flushTimers[table]);
   delete flushTimers[table];
@@ -1930,33 +1978,188 @@ function holdTableFlush(table) {
   };
 }
 
+function savesOnGroupSlot() {
+  return productionOwner && persistenceWorker.isEnabled();
+}
+
+// The JSON tables are static reference data. A game, wallet or scheduler process that writes one
+// would save it with a file write on the game thread, so the first write to each is named.
+const jsonTablesWarned = new Set();
+
 function scheduleFlush(table) {
+  stagedWriteSeq += 1;
+  if (!dirty.has(table)) firstDirtySeq.set(table, stagedWriteSeq);
   dirty.add(table);
 
-  // Keep the first deadline under continuous jumps. Statistics already live in
-  // the GameStore cache and remain visible before their next checkpoint.
-  const mapBatch = table === "mapTelemetry" && MAP_FLUSH_MS > FLUSH_DELAY_MS;
-  if (mapBatch && flushTimers[table]) return;
+  if (savesOnGroupSlot()) {
+    if (!isSqliteTable(table) && !jsonTablesWarned.has(table)) {
+      jsonTablesWarned.add(table);
+      dbWarn(`the JSON table ${table} was written while the game runs; it is meant to be read-only, ` +
+        `and its save is a file write on the game thread`);
+    }
+    armGroupSave();
+    return;
+  }
+  if (tableFlushHolds.has(table)) return;
+
   if (flushTimers[table]) {
     clearTimeout(flushTimers[table]);
-  }
-  if (tableFlushHolds.has(table)) {
-    delete flushTimers[table];
-    return;
   }
 
   // performance.now() follows the same real clock as setTimeout; the harness
   // may drive Date.now() as game time.
   const now = performance.now();
   if (flushDeadlines[table] === undefined) flushDeadlines[table] = now + FLUSH_MAX_WAIT_MS;
-  const delayMs = Math.max(0, Math.min(FLUSH_DELAY_MS, flushDeadlines[table] - now));
+  const delayMs = Math.max(0, Math.min(FLUSH_INTERVAL_MS, flushDeadlines[table] - now));
   flushTimers[table] = setTimeout(() => {
     flushTable(table);
-  }, mapBatch ? MAP_FLUSH_MS : delayMs);
-  if (mapBatch) flushTimers[table].unref?.();
+  }, delayMs);
+}
+
+function armGroupSave() {
+  if (groupSaveTimer || persistenceOwnerFailure || shutdownInProgress) return;
+  groupSaveTimer = setTimeout(runGroupSave, nextFlushDelayMs());
+}
+
+function runGroupSave() {
+  groupSaveTimer = null;
+  // From the shutdown save on, only that save writes.
+  if (persistenceOwnerFailure || shutdownInProgress || process[TEST_STORE_CLEANUP_IN_PROGRESS_SYMBOL] === true) return;
+  if (dirty.size === 0 && !groupInFlight) {
+    settleSaveWaiters(stagedWriteSeq, true);
+    return;
+  }
+  if (groupInFlight || tableFlushHolds.size > 0) {
+    // A group still on the worker, or a held table, waits for the next slot. A hold that is never
+    // released stops every save, so say so.
+    if (tableFlushHolds.size > 0 && performance.now() - groupHoldWarnedAt > GROUP_HOLD_WARN_MS) {
+      groupHoldWarnedAt = performance.now();
+      dbWarn(`saves are waiting on a held table: ${[...tableFlushHolds.keys()].join(", ")}`);
+    }
+    if (dirty.size > 0 || groupInFlight) armGroupSave();
+    return;
+  }
+  saveGroupNow();
+}
+
+// Cuts one group: every dirty table at this instant.
+function saveGroupNow() {
+  const seq = stagedWriteSeq;
+  const tables = [...dirty];
+  const sqliteTables = tables.filter(isSqliteTable);
+  for (const table of tables) {
+    if (!isSqliteTable(table)) flushTable(table);
+  }
+  const group = { seq, covered: seq, done: false, startedAt: performance.now(), tables: sqliteTables.length };
+  const handle = sqliteTables.length
+    ? flushTablesAsync(sqliteTables, (ok) => finishGroup(group, ok))
+    : null;
+  group.diffMs = performance.now() - group.startedAt;
+  // A table still dirty was not diffed into this group (an unconfirmed batch of it was sent
+  // again instead), so the group covers only the writes before that table's oldest one.
+  for (const table of dirty) {
+    group.covered = Math.min(group.covered, (firstDirtySeq.get(table) || 0) - 1);
+  }
+  if (group.done) return;
+  if (!handle) {
+    // Saved on this thread (no worker: tests and tools), or nothing to send. A table left out is
+    // not covered, so its waiters wait for the next group.
+    finishGroup(group, persistenceWorker.isEnabled() || !tables.some((table) => dirty.has(table)));
+    return;
+  }
+  group.handle = handle;
+  groupInFlight = group;
+  // A flushDurable caller keeps the process alive until the worker answers.
+  if (saveWaiters.length > 0) handle.waitAsync();
+}
+
+// Playerbots diagnostics: a group save that keeps its waiters (bot steps,
+// the director) waiting for long is logged at most once a minute.
+let slowGroupLoggedAt = 0;
+function finishGroup(group, ok) {
+  if (group.done) return;
+  group.done = true;
+  const totalMs = group.startedAt ? performance.now() - group.startedAt : 0;
+  if (totalMs >= 5_000 && Date.now() - slowGroupLoggedAt >= 60_000) {
+    slowGroupLoggedAt = Date.now();
+    try { log.warn(`[DATABASE] Slow group save: ${Math.round(totalMs)} ms for ${group.tables || 0} table(s) (diff on the game thread ${Math.round(group.diffMs || 0)} ms), ${saveWaiters.length} waiter(s)`); } catch (_) { /* best effort */ }
+  }
+  if (groupInFlight === group) groupInFlight = null;
+  if (ok) settleSaveWaiters(group.covered, true);
+  else failSaveWaiters(group.seq);
+  if (persistenceOwnerFailure) return;
+  if (savesOnGroupSlot()) {
+    if (dirty.size > 0) armGroupSave();
+  } else if (saveWaiters.length > 0) {
+    setImmediate(saveOutsideSlot);
+  }
+}
+
+// A failed group leaves its tables dirty for the next one; its waiters wait for that too, up to
+// SAVE_WAITER_FAILURE_LIMIT failed groups.
+function failSaveWaiters(seq) {
+  for (const waiter of saveWaiters) {
+    if (waiter.seq <= seq) waiter.failures += 1;
+  }
+  settleSaveWaiters(seq, false, (waiter) => waiter.failures >= SAVE_WAITER_FAILURE_LIMIT);
+}
+
+// Resolves the waiters a group covered, oldest first.
+function settleSaveWaiters(seq, ok, accept = null) {
+  const settled = [];
+  for (let index = 0; index < saveWaiters.length;) {
+    if (saveWaiters[index].seq > seq || (accept && !accept(saveWaiters[index]))) {
+      index += 1;
+      continue;
+    }
+    settled.push(saveWaiters.splice(index, 1)[0]);
+  }
+  for (const waiter of settled) {
+    waiter.resolve(ok
+      ? { success: true, errorMsg: null, flushed: true }
+      : { success: false, errorMsg: "FLUSH_ERROR", flushed: false });
+  }
+}
+
+// Outside a production owner (tests, tools) there is no fixed slot: a flushDurable caller's group
+// is cut as soon as no save is on the worker.
+function saveOutsideSlot() {
+  if (tableFlushHolds.size > 0) {
+    setTimeout(() => {
+      if (!persistenceOwnerFailure && saveWaiters.length > 0) saveOutsideSlot();
+    }, 20);
+    return;
+  }
+  const onWorker = [...new Set([...inFlightFlushes.values()].map((entry) => entry.handle).filter(Boolean))];
+  if (onWorker.length > 0) {
+    Promise.all(onWorker.map((handle) => handle.waitAsync())).then(() => {
+      if (!persistenceOwnerFailure && saveWaiters.length > 0) saveOutsideSlot();
+    });
+    return;
+  }
+  saveGroupNow();
+}
+
+// Resolves once every write made before the call is on disk. It never saves outside the slot: a
+// production owner waits for the next group, so the game thread is free while it waits.
+function flushDurable() {
+  if (!OWNS_PERSISTENCE) return Promise.resolve({ success: true, errorMsg: null, flushed: false });
+  if (persistenceOwnerFailure) {
+    return Promise.resolve({ success: false, errorMsg: persistenceOwnerFailure.code, flushed: false });
+  }
+  if (dirty.size === 0 && !groupInFlight && inFlightFlushes.size === 0) {
+    return Promise.resolve({ success: true, errorMsg: null, flushed: false });
+  }
+  return new Promise((resolve) => {
+    saveWaiters.push({ seq: stagedWriteSeq, resolve, failures: 0 });
+    if (groupInFlight && groupInFlight.handle) groupInFlight.handle.waitAsync();
+    if (savesOnGroupSlot()) armGroupSave();
+    else if (!groupInFlight) saveOutsideSlot();
+  });
 }
 
 function flushTable(table, options = {}) {
+  if (persistenceOwnerFailure) return;
   if (!options.pendingBatches && persistenceWorker.isEnabled() && isSqliteTable(table)) {
     flushTablesAsync([table]);
     return;
@@ -2004,13 +2207,15 @@ function finishDeferredFlush(entry, operation) {
   delete flushRetryDelays[table];
 }
 
-function flushTablesAsync(tables) {
+// onDone(ok), when given, is told once the worker has answered for every table in the batch.
+function flushTablesAsync(tables, onDone = null) {
+  if (persistenceOwnerFailure) return null;
   const uniqueTables = new Set(tables);
   if (!persistenceWorker.isEnabled()) {
     for (const table of uniqueTables) {
       flushTable(table);
     }
-    return;
+    return null;
   }
 
   const pendingBatches = [];
@@ -2042,15 +2247,17 @@ function flushTablesAsync(tables) {
     delete dirtyRowKeys[table];
     entries.push(entry);
   }
-  if (!entries.length) return;
+  if (!entries.length) return null;
 
   function complete(result) {
+    let ok = !result.error;
     for (const [index, entry] of entries.entries()) {
       const { table } = entry.batch;
       if (inFlightFlushes.get(table) !== entry) continue;
       entry.handle = null;
       const operation = result.operations?.[index];
       if (operation?.error || operation?.table !== table || !Number.isSafeInteger(operation.operationId)) {
+        ok = false;
         onFlushFailure(table, new Error(operation?.error || result.error || "invalid deferred persistence result"));
         continue;
       }
@@ -2061,33 +2268,41 @@ function flushTablesAsync(tables) {
         dbErr(`could not retire deferred persistence receipt for ${table}: ${error.message}`);
       }
     }
+    if (onDone) onDone(ok);
   }
 
   try {
     requirePersistenceOwnerFence();
     const handle = persistenceWorker.submitDeferred(SQLITE_DB_PATH, entries.map(({ batch }) => batch), complete);
     for (const entry of entries) entry.handle = handle;
+    return handle;
   } catch (error) {
     complete({ error: error.message });
+    return null;
   }
 }
 
 // Without a retry a failed table stayed dirty with no timer, so nothing saved
 // it until some later write touched the same table. One timer per table: a
-// write in the meantime replaces it with its ordinary debounce, and a hold,
+// write in the meantime replaces it with its ordinary flush timer, and a hold,
 // shutdown or test-store cleanup leaves the table to its own flush. The timer
 // does not keep a process alive on its own.
 function scheduleFlushRetry(table) {
+  if (savesOnGroupSlot()) {
+    // The next group retries it.
+    if (!isShutdownInProgress()) armGroupSave();
+    return;
+  }
   if (
     flushTimers[table] ||
     tableFlushHolds.has(table) ||
-    shutdownInProgress ||
+    isShutdownInProgress() ||
     process[TEST_STORE_CLEANUP_IN_PROGRESS_SYMBOL] === true
   ) {
     return;
   }
   const delayMs = Math.min(
-    (flushRetryDelays[table] || FLUSH_DELAY_MS) * 2,
+    (flushRetryDelays[table] || FLUSH_INTERVAL_MS) * 2,
     FLUSH_RETRY_MAX_DELAY_MS,
   );
   flushRetryDelays[table] = delayMs;
@@ -2136,7 +2351,53 @@ function reconcileInFlightFlush(table) {
   return true;
 }
 
+// Gameplay code does not save on its own: the store's group save on the 2 s slot writes every
+// change. In the game, wallet and scheduler processes the old save calls refuse, so one that comes
+// back is caught the first time it runs; await flushDurable() when a step must follow a save. Tests
+// have no save slot and keep these as an immediate save.
+function refuseSaveCall(name) {
+  const error = new Error(
+    `${name} is not allowed in the ${PROCESS_ROLE} process: the store saves only in its group on ` +
+      "the 2 s slot. Remove the call, or await flushDurable() if the next step must follow the save.",
+  );
+  error.code = "GAMESTORE_SAVE_CALL_REFUSED";
+  throw error;
+}
+
+// Playerbots: the add-on still asks for a save after many writes. In a production owner the write
+// has already armed the group save on the 2 s slot, so the request is answered as deferred instead
+// of refused (a refusal threw out of bot steps and left them holding). Warned once per table.
+const deferredSaveCallsWarned = new Set();
+function deferSaveCall(name, tables) {
+  const list = (Array.isArray(tables) ? tables : [tables]).map(String);
+  for (const table of list) {
+    const key = `${name}:${table}`;
+    if (deferredSaveCallsWarned.has(key)) continue;
+    deferredSaveCallsWarned.add(key);
+    log.warn(`[DATABASE] ${name}(${table}) in the ${PROCESS_ROLE} process is deferred to the group save on the 2 s slot`);
+  }
+  return { success: true, errorMsg: null, flushed: false, deferred: true };
+}
+
 function flushTableSync(table, options = {}) {
+  if (productionOwner) return deferSaveCall("flushTableSync", table);
+  return syncSaveStats.measure("flushTableSync", table, flushTableSync, () => flushTableSyncNow(table, options));
+}
+
+function flushTablesSync(tables = []) {
+  if (productionOwner) return deferSaveCall("flushTablesSync", tables);
+  return syncSaveStats.measure("flushTablesSync", tables, flushTablesSync, () => flushTablesSyncNow(tables));
+}
+
+// The shutdown save (flushAllSyncNow sends it to the worker as one last group). Tests also call it.
+// It is measured per caller (syncSaveStats.js) for the Server Health window.
+function flushAllSync() {
+  // In a production owner only the shutdown may save outside the slot.
+  if (productionOwner && !shutdownInProgress) refuseSaveCall("flushAllSync");
+  return syncSaveStats.measure("flushAllSync", "(all)", flushAllSync, () => flushAllSyncNow());
+}
+
+function flushTableSyncNow(table, options = {}) {
   persistenceRoles.assertRoleMayMutateTable(PROCESS_ROLE, table, "flush");
   assertPersistenceOwnerHealthy();
   if (tableFlushHolds.has(table)) {
@@ -2171,7 +2432,7 @@ function flushTableSync(table, options = {}) {
       }
       // sync: true reconciles directly on the main connection. Any earlier
       // async operation was resolved above before a newer diff was computed.
-      flushSqliteTable(table, { sync: true });
+      syncSaveStats.addRows(flushSqliteTable(table, { sync: true }));
     } else {
       safeWriteFileSync(
         dataFilePath(table),
@@ -2188,66 +2449,57 @@ function flushTableSync(table, options = {}) {
     dbErr(`sync flush FAILED for ${table}: ${err.message}`);
     dirty.add(table);
     if (options.retryOnFailure === true) scheduleFlushRetry(table);
-    return { success: false, errorMsg: "FLUSH_ERROR", flushed: false };
+    return durableFlushFailure(options, err);
   }
 }
 
+function durableFlushFailure(options, error) {
+  const result = { success: false, errorMsg: "FLUSH_ERROR", flushed: false };
+  if (options.includeSqliteCode && error?.code) result.sqliteCode = error.code;
+  return result;
+}
+
+// Resolves once the table's writes, and every other write made before the call, are on disk. It
+// waits for the next group; see flushDurable.
+// Playerbots: bot steps and the director waited for the next group save
+// after almost every write of the playerBots table (each wait up to a full
+// group, which on a large world took many seconds), so a step held its
+// scheduler slot for ~10 s and the director pass for ~30 s. The write is
+// already in memory and the group save on the 2 s slot writes it; a hard
+// kill can lose those last seconds of bot state, which bots accept.
+// EVEJS_PLAYER_BOTS_WAIT_FOR_SAVES=1 restores the wait.
+// The operation history (one row per finished bot operation) is the same
+// kind of write: the director pass waited ~11 s on it in finalize, which
+// held every batch and kept half the roster idle.
+const NO_WAIT_TABLES = new Set(["playerBots", "playerBotOperationHistory"]);
 async function flushTableDurable(table) {
-  if (!persistenceWorker.isEnabled() || !isSqliteTable(table)) return flushTableSync(table);
   persistenceRoles.assertRoleMayMutateTable(PROCESS_ROLE, table, "flush");
   assertPersistenceOwnerHealthy();
   if (!ensureCached(table)) return { success: false, errorMsg: "TABLE_NOT_FOUND", flushed: false };
-  let flushed = false;
-  while (true) {
-    if (tableFlushHolds.has(table)) return { success: false, errorMsg: "TABLE_FLUSH_HELD", flushed: false };
-    let entry = inFlightFlushes.get(table);
-    const coversCurrent = !entry || !dirty.has(table);
-    if (!entry?.handle) {
-      flushTablesAsync([table]);
-      entry = inFlightFlushes.get(table);
-    }
-    if (!entry) {
-      return dirty.has(table)
-        ? { success: false, errorMsg: "FLUSH_ERROR", flushed: false }
-        : { success: true, errorMsg: null, flushed };
-    }
-    if (!entry.handle || (await entry.handle.waitAsync()).error) {
-      return { success: false, errorMsg: "FLUSH_ERROR", flushed: false };
-    }
-    if (inFlightFlushes.get(table) === entry) return { success: false, errorMsg: "FLUSH_ERROR", flushed: false };
-    if (coversCurrent) return { success: true, errorMsg: null, flushed: true };
-    flushed = true;
+  if (NO_WAIT_TABLES.has(table) && productionOwner && String(process.env.EVEJS_PLAYER_BOTS_WAIT_FOR_SAVES || "").trim() !== "1") {
+    if (dirty.has(table)) scheduleFlush(table);
+    return { success: true, errorMsg: null, flushed: false, deferred: true };
   }
+  return flushDurable();
 }
 
-function flushTablesSync(tables = []) {
+function flushTablesSyncNow(tables = []) {
   if (PROCESS_ROLE === persistenceRoles.ROLE.READER) {
-    persistenceRoles.assertRoleMayMutateTable(
-      PROCESS_ROLE,
-      "__all_tables__",
-      "flush",
-    );
+    persistenceRoles.assertRoleMayMutateTable(PROCESS_ROLE, "__all_tables__", "flush");
   }
   const uniqueTables = [...new Set(
     (Array.isArray(tables) ? tables : [tables]).filter((table) => Boolean(table)),
   )];
   const results = [];
   let success = true;
-
   for (const table of uniqueTables) {
     renewPersistenceOwnerLeaseAtBoundary();
-    const result = flushTableSync(table);
+    const result = flushTableSyncNow(table);
     renewPersistenceOwnerLeaseAtBoundary();
     results.push({ table, ...result });
-    if (!result.success) {
-      success = false;
-    }
+    if (!result.success) success = false;
   }
-
-  return {
-    success,
-    results,
-  };
+  return { success, results };
 }
 
 // The shutdown flush writes on the main connection. A table whose last write is still on the
@@ -2280,11 +2532,37 @@ function drainPersistenceWorkerBeforeShutdownFlush() {
   return result;
 }
 
+// The last group: every dirty SQLite table, written by the persistence worker like any other
+// group. The calling thread only waits for the answer; the game has stopped by then. Returns
+// whether every SQLite table is saved.
+const SHUTDOWN_GROUP_ATTEMPTS = 3;
+
+function saveFinalGroupOnWorker() {
+  if (!persistenceWorker.isEnabled()) return false;
+  const unsaved = () => [...new Set([...dirty, ...inFlightFlushes.keys()])].filter(isSqliteTable);
+  for (let attempt = 0; attempt < SHUTDOWN_GROUP_ATTEMPTS; attempt += 1) {
+    const tables = unsaved();
+    if (tables.length === 0) return true;
+    renewPersistenceOwnerLeaseAtBoundary();
+    let handle = null;
+    try {
+      handle = flushTablesAsync(tables);
+      if (handle) handle.wait();
+    } catch (error) {
+      dbWarn(`shutdown: the persistence worker could not save the last group: ${error.message}`);
+      return false;
+    }
+    renewPersistenceOwnerLeaseAtBoundary();
+    if (!handle) break;
+  }
+  return unsaved().length === 0;
+}
+
 /**
- * Synchronously flush ALL dirty tables.  Called on shutdown so
- * nothing is lost when the process exits.
+ * Save every dirty table at shutdown, so a normal exit loses nothing. The SQLite tables go to the
+ * persistence worker as one last group; only what the worker could not save is written here.
  */
-function flushAllSync() {
+function flushAllSyncNow() {
   if (PROCESS_ROLE === persistenceRoles.ROLE.READER) {
     persistenceRoles.assertRoleMayMutateTable(
       PROCESS_ROLE,
@@ -2294,19 +2572,40 @@ function flushAllSync() {
   }
   const dirtyTables = [...new Set([...dirty, ...inFlightFlushes.keys()])];
   const results = [];
+  if (persistenceOwnerFailure) {
+    // A successor may already own the store. Only its recovery path can replay
+    // the journal. Keep track of the writes this process could not finish.
+    return {
+      success: false,
+      results: dirtyTables.map((table) => ({
+        table,
+        success: false,
+        errorMsg: persistenceOwnerFailure.code,
+        flushed: false,
+      })),
+    };
+  }
   if (dirtyTables.length === 0) {
     return { success: true, results };
   }
 
+  if (groupSaveTimer) clearTimeout(groupSaveTimer);
+  groupSaveTimer = null;
   dbLog(`shutdown flush — writing ${dirtyTables.length} dirty table(s)...`);
   drainPersistenceWorkerBeforeShutdownFlush();
+  const workerSaved = saveFinalGroupOnWorker();
+  const leftOnThisThread = [...new Set([...dirty, ...inFlightFlushes.keys()])].filter(isSqliteTable);
+  if (persistenceWorker.isEnabled() && leftOnThisThread.length > 0) {
+    dbWarn(`shutdown: the persistence worker did not save ${leftOnThisThread.join(", ")}; writing ` +
+      `${leftOnThisThread.length === 1 ? "it" : "them"} on this thread instead`);
+  }
 
   let success = true;
   for (const table of dirtyTables) {
     let result;
     try {
       renewPersistenceOwnerLeaseAtBoundary();
-      result = flushTableSync(table, { log: true });
+      result = flushTableSyncNow(table, { log: true });
       renewPersistenceOwnerLeaseAtBoundary();
     } catch (error) {
       dbErr(`shutdown flush FAILED for ${table}: ${error.message}`);
@@ -2324,8 +2623,9 @@ function flushAllSync() {
     }
   }
 
+  settleSaveWaiters(stagedWriteSeq, success);
   if (success) {
-    dbLog(pc.green("shutdown flush complete"));
+    dbLog(pc.green(`shutdown flush complete${workerSaved ? " (on the persistence worker)" : ""}`));
   } else {
     dbErr("shutdown flush incomplete — unresolved durable state remains");
   }
@@ -2341,10 +2641,14 @@ let gameStoreShutdownPromise = null;
 const shutdownHooks = new Map();
 const SHUTDOWN_HOOK_TIMEOUT_MS = 10_000;
 
-// True once a shutdown has started. Writes are refused from then on, so
-// deferred work that would write can stop instead of throwing.
+// Deferred work must stop as soon as the lease is lost, including while the
+// shutdown hooks are still winding down the runtimes.
 function isShutdownInProgress() {
-  return shutdownInProgress;
+  return shutdownInProgress || persistenceOwnerFailure !== null;
+}
+
+function isPersistenceOwnerFailure(error) {
+  return persistenceOwnerFailure !== null && error === persistenceOwnerFailure;
 }
 
 function registerShutdownHook(name, handler) {
@@ -2390,7 +2694,11 @@ function flushDirtyTablesForShutdown(reason) {
     return shutdownFlushResult || { success: false, results: [] };
   }
   shutdownInProgress = true;
-  dbLog(`received ${reason}, flushing cache to disk...`);
+  if (persistenceOwnerFailure) {
+    dbLog(`received ${reason}, closing the fenced store without flushing cached writes`);
+  } else {
+    dbLog(`received ${reason}, flushing cache to disk...`);
+  }
   shutdownFlushResult = flushAllSync();
   return shutdownFlushResult;
 }
@@ -2431,13 +2739,14 @@ function shutdown(reason = "shutdown") {
 
     try {
       worker = await persistenceWorker.shutdown();
+      if (persistenceOwnerFailure) sqliteStore.close();
       if (!persistenceWorkerShutdownSucceeded(worker)) {
         throw persistenceOwnerError(
           worker && worker.error || "persistence worker shutdown failed",
           "PERSISTENCE_WORKER_SHUTDOWN_FAILED",
         );
       }
-      if (flush.success && persistenceWorker.getOwnerFence()) {
+      if (!persistenceOwnerFailure && flush.success && persistenceWorker.getOwnerFence()) {
         released = persistenceWorker.releaseOwner(SQLITE_DB_PATH);
         if (!released) {
           throw persistenceOwnerError(
@@ -2456,6 +2765,7 @@ function shutdown(reason = "shutdown") {
       dbErr(`shutdown finalization failed: ${error.message}`);
     }
 
+    error ||= persistenceOwnerFailure;
     const success = Boolean(flush.success && !error);
     return {
       success,
@@ -2611,108 +2921,6 @@ function readPersisted(table, pth) {
   }
 }
 
-// The durable value at a path, read from this process's own memory instead of
-// SQLite. The owner of a table is its only writer, and its flush baseline holds
-// the exact JSON of every row SQLite has acknowledged. An explicit flush's
-// durable journal row can be overlaid; a deferred batch awaiting confirmation
-// cannot. Reading the same rows back through a typed table's SQLite view rebuilds
-// every row of the table (about 240 ms for the dev store's dungeon instances).
-// A process that does not own the table, or has not loaded it, reads SQLite.
-function durableRowsFromMemory(table) {
-  if (!OWNS_PERSISTENCE || !persistenceRoles.roleMayMutateTable(PROCESS_ROLE, table)) return null;
-  const baseline = flushBaselines[table];
-  if (!baseline || !Object.prototype.hasOwnProperty.call(cache, table)) return null;
-  const inFlight = inFlightFlushes.get(table);
-  if (!inFlight || inFlight.batch) return baseline;
-  const rows = new Map(baseline);
-  for (const [rowKey, serialized] of inFlight.upserts || []) rows.set(rowKey, serialized);
-  for (const rowKey of inFlight.deletes || []) rows.delete(rowKey);
-  return rows;
-}
-
-function selectDurableRowsPath(table, rows, segments) {
-  const parseRows = (accept) => {
-    const parsed = {};
-    const keys = [...rows.keys()].filter(accept);
-    // SQLite returns typed (view) rows by key and plain table rows by insertion.
-    if (sqliteStore.isSharedSchemaTable(table)) keys.sort();
-    for (const key of keys) parsed[key] = JSON.parse(rows.get(key));
-    return parsed;
-  };
-  if (segments.length === 0) {
-    return { exists: true, value: sqliteStore.assembleFromRows(table, parseRows(() => true)) };
-  }
-  const [first, second] = segments;
-  const groups = sqliteStore.rowGroupsFor(table) || [];
-  if (groups.includes(first)) {
-    const prefix = `${first}${sqliteStore.ROW_KEY_SEP}`;
-    if (segments.length === 1) {
-      return sqliteStore.selectPath(
-        sqliteStore.assembleFromRows(table, parseRows((key) => key === first || key.startsWith(prefix))),
-        segments,
-      );
-    }
-    // An entity row overrides the legacy group blob, as in loadExistingTablePath.
-    const entityKey = `${prefix}${second}`;
-    if (rows.has(entityKey)) return sqliteStore.selectPath(JSON.parse(rows.get(entityKey)), segments.slice(2));
-    const legacy = rows.has(first) ? JSON.parse(rows.get(first)) : null;
-    const group = legacy && typeof legacy === "object" && !Array.isArray(legacy) ? legacy : {};
-    return sqliteStore.selectPath(group, segments.slice(1));
-  }
-  return rows.has(first)
-    ? sqliteStore.selectPath(JSON.parse(rows.get(first)), segments.slice(1))
-    : { exists: false, value: null };
-}
-
-// readPersisted's answer, served from memory where this process owns the table.
-function readDurable(table, pth) {
-  if (!isSqliteTable(table)) {
-    return { success: false, errorMsg: "SQLITE_TABLE_REQUIRED", data: null };
-  }
-  const rows = durableRowsFromMemory(table);
-  if (!rows) return readPersisted(table, pth);
-  try {
-    const selected = selectDurableRowsPath(table, rows, getSegments(pth));
-    if (!selected.exists) return { success: false, errorMsg: "ENTRY_NOT_FOUND", data: null };
-    // Parsed fresh from the stored JSON, so isolated from the cache like readPersisted.
-    return { success: true, errorMsg: null, data: selected.value };
-  } catch (error) {
-    log.error(`[DATABASE DURABLE READ ERROR] ${error.message}`);
-    return { success: false, errorMsg: "READ_ERROR", data: null };
-  }
-}
-
-function readPersistedAbyssalInstances(characterID = 0) {
-  try {
-    ensureSqliteReady();
-    return { success: true, errorMsg: null, data: sqliteStore.loadExistingAbyssalInstances(characterID) };
-  } catch (error) {
-    log.error(`[DATABASE DURABLE ABYSSAL READ ERROR] ${error.message}`);
-    return { success: false, errorMsg: error?.code === "SQLITE_TABLE_NOT_FOUND" ? error.code : "READ_ERROR", data: null };
-  }
-}
-
-function readPersistedIncursionPending(table, instanceID) {
-  try {
-    ensureSqliteReady();
-    return { success: true, errorMsg: null, data: sqliteStore.loadExistingIncursionPending(table, instanceID) };
-  } catch (error) {
-    if (error?.code === "SQLITE_TABLE_NOT_FOUND") return { success: true, errorMsg: null, data: [] };
-    log.error(`[DATABASE DURABLE INCURSION READ ERROR] ${error.message}`);
-    return { success: false, errorMsg: "READ_ERROR", data: null };
-  }
-}
-
-function readPersistedCareerRows(table, characterID) {
-  try {
-    ensureSqliteReady();
-    return { success: true, errorMsg: null, data: sqliteStore.loadExistingCareerRows(table, characterID) };
-  } catch (error) {
-    log.error(`[DATABASE DURABLE CAREER READ ERROR] ${error.message}`);
-    return { success: false, errorMsg: error?.code === "SQLITE_TABLE_NOT_FOUND" ? error.code : "READ_ERROR", data: null };
-  }
-}
-
 function write(table, pth, data, options = {}) {
   const passiveTransientWrite =
     PROCESS_ROLE === persistenceRoles.ROLE.READER &&
@@ -2858,12 +3066,6 @@ module.exports = {
   getTableWriteGeneration,
   getTotalWriteGeneration,
   readPersisted,
-  readDurable,
-  readPersistedAbyssalInstances,
-  readPersistedIncursionPending,
-  readPersistedKillmailsForCharacter: characterID => readPersistedCareerRows("killmails", characterID),
-  readPersistedIndustryJobsForCharacter: characterID => readPersistedCareerRows("industryJobs", characterID),
-  readPersistedPendingCareerCombatOutcomes: characterID => readPersistedCareerRows("items", characterID),
   holdTableFlush,
   write,
   remove,
@@ -2874,12 +3076,11 @@ module.exports = {
   setTransientPaths,
   isTransientPath,
   preloadAll,
-  // Requests the normal worker-backed flush immediately instead of waiting for
-  // the debounce. When no same-table operation is already in flight, the exact
-  // SQLite operation is journaled synchronously and the transaction remains
-  // off-thread when enabled.
-  flushTableAsync: flushTable,
-  flushTablesAsync,
+  // Deferred to the group save in a production owner, like flushTableSync; elsewhere they send
+  // the table to the worker now.
+  flushTableAsync: (table) => (productionOwner ? deferSaveCall("flushTableAsync", table) : flushTable(table)),
+  flushTablesAsync: (tables) => (productionOwner ? deferSaveCall("flushTablesAsync", tables) : flushTablesAsync(tables)),
+  flushDurable,
   flushTableDurable,
   flushTableSync,
   flushTablesSync,
@@ -2891,6 +3092,7 @@ module.exports = {
   shutdownForSignal,
   getShutdownNeeds,
   isShutdownInProgress,
+  isPersistenceOwnerFailure,
   onPersistenceOwnerLost,
   registerShutdownHook,
   // Internal hooks for migration tooling and tests.
@@ -2898,8 +3100,8 @@ module.exports = {
   _sqliteDbPath: SQLITE_DB_PATH,
   _sqliteTables: SQLITE_TABLES,
   _closeSqliteForTests: sqliteStore.close,
-  // Runs the normal debounced (worker-bound) flush immediately. Lets a test put
-  // a properly tracked operation in flight without waiting out FLUSH_DELAY_MS or
+  // Runs the normal worker-bound flush immediately. Lets a test put
+  // a properly tracked operation in flight without waiting for the flush timer or
   // fabricating a raw persistenceWorker.submitWrite the store never registered.
   _flushTableAsyncForTests: flushTable,
   _shutdownPersistenceWorkerForTests: persistenceWorker.shutdown,

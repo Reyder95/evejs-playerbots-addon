@@ -170,8 +170,8 @@ test("unknown opponent allows limited healthy ongoing defense, no new aggressive
     "engage",
   );
 });
-test("configuration defaults off; malformed thresholds rejected", () => {
-  assert.equal(config.validate({}).enabled, false);
+test("configuration defaults on; malformed thresholds rejected", () => {
+  assert.equal(config.validate({}).enabled, true);
   for (const policyValue of [
     { entryShield: 0.2 },
     { helpWaitMs: 16000 },

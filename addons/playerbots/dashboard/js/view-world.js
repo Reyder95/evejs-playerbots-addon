@@ -1,5 +1,5 @@
 // World: where pilots are (systems), fleets, wars, structures and
-// sovereignty (territory), and combat (killboard).
+// sovereignty (territory). Killmails have their own page (view-killmails.js).
 
 import { getJSON } from "./api.js";
 import { $, esc, num, isk, stat, emptyRow, security, corpLogo, pageHead, icon, notice } from "./ui.js";
@@ -8,7 +8,7 @@ let killboard = null;
 let killboardAt = 0;
 
 function tabs(active) {
-  const items = [["systems", "Systems", "map-pin"], ["territory", "Territory", "flag"], ["killboard", "Killboard", "target"]];
+  const items = [["systems", "Systems", "map-pin"], ["territory", "Territory", "flag"]];
   return `<nav class="tabs" aria-label="World sections">${items.map(([id, label, iconName]) => `<a href="#world${id === "systems" ? "" : `/${id}`}" class="${id === active ? "active" : ""}"${id === active ? ' aria-current="page"' : ""}>${icon(iconName, { size: 18 })}${label}</a>`).join("")}</nav>`;
 }
 
@@ -56,7 +56,7 @@ function shipIcon(typeID) {
   return id > 0 ? `<img src="/api/ship-render?typeID=${id}&amp;size=64" alt="" loading="lazy">` : "";
 }
 
-function killboardHtml(data) {
+export function killboardHtml(data) {
   const recent = data.recent || [];
   return `<div class="stats">${stat("Killmails", num(data.total), `${num(data.day)} in 24 h · ${num(data.week)} in 7 days`, "cyan", "target")}${stat("Playerbot losses", num(data.playerbotDeaths), `${num(data.playerbotFinalBlows)} playerbot final blows`, "amber", "ship")}${stat("NPC losses", num(data.npcDeaths), `${num(data.npcFinalBlows)} NPC final blows`, "violet", "shield")}${stat("Capsuleer losses", num(data.playerDeaths), `${num(data.pods)} pods`, "red", "user")}</div>
   <div class="panel"><div class="panel-head"><div><h2>${icon("target")}Latest kills</h2><p>NPCs can fly capsuleer hulls; the side comes from the pilot, not the ship</p></div></div><div class="table-wrap"><table>
@@ -78,7 +78,11 @@ function killboardHtml(data) {
 }
 
 export async function render(ctx) {
-  const tab = ["territory", "killboard"].includes(ctx.param) ? ctx.param : "systems";
+  if (ctx.param === "killboard") {
+    location.hash = "#killmails";
+    return;
+  }
+  const tab = ctx.param === "territory" ? "territory" : "systems";
   ctx.setCrumbs([{ label: "World", href: "#world" }, { label: tab[0].toUpperCase() + tab.slice(1) }]);
   const summary = await ctx.loadSummary(false);
   let body;

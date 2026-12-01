@@ -501,6 +501,28 @@ function createDashboardServer(options = {}) {
       const body = await readJsonBody(request);
       return proxyMutation(response, "/v1/dashboard/roster-reset", "POST", body);
     }
+    if (url.pathname === "/api/world-seed") {
+      if (request.method === "GET") {
+        const query = new URLSearchParams();
+        if (url.searchParams.get("plan") === "1") query.set("plan", "1");
+        const seed = String(url.searchParams.get("seed") || "").replace(/[^0-9]/g, "").slice(0, 10);
+        if (seed) query.set("seed", seed);
+        const gap = String(url.searchParams.get("gap") || "").replace(/[^0-9]/g, "").slice(0, 2);
+        if (gap) query.set("gap", gap);
+        const only = String(url.searchParams.get("only") || "").replace(/[^0-9,]/g, "").slice(0, 600);
+        if (only) query.set("only", only);
+        return proxyApi(response, "/v1/dashboard/world-seed", query.size ? `?${query}` : "");
+      }
+      if (request.method !== "POST") {
+        send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: "GET, POST" });
+        return;
+      }
+      if (!isSameOriginRequest(request)) {
+        send(response, 403, "application/json; charset=utf-8", JSON.stringify({ error: "Cross-origin dashboard updates are blocked." }));
+        return;
+      }
+      return proxyMutation(response, "/v1/dashboard/world-seed", "POST", await readJsonBody(request));
+    }
     if (url.pathname === "/api/seed-status") {
       if (request.method !== "GET") {
         send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: "GET" });
@@ -599,6 +621,104 @@ function createDashboardServer(options = {}) {
         memberCorporationIDs: Array.isArray(body.memberCorporationIDs) ? body.memberCorporationIDs.slice(0, 10).map(Number) : [],
         logo: typeof body.logo === "string" ? body.logo.slice(0, 600_000) : "",
       });
+    }
+    // The optional LLM brain container (addons/playerbots/brain).
+    if (url.pathname === "/api/brain" || url.pathname === "/api/brain-pause") {
+      const brainURL = String(process.env.EVEJS_PLAYER_BOTS_BRAIN_URL || "").replace(/\/+$/, "");
+      if (!brainURL) {
+        send(response, 200, "application/json; charset=utf-8", JSON.stringify({ configured: false }));
+        return;
+      }
+      const isPause = url.pathname === "/api/brain-pause";
+      if (request.method !== (isPause ? "POST" : "GET")) {
+        send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: isPause ? "POST" : "GET" });
+        return;
+      }
+      if (isPause && !isSameOriginRequest(request)) {
+        send(response, 403, "application/json; charset=utf-8", JSON.stringify({ error: "Cross-origin dashboard commands are blocked." }));
+        return;
+      }
+      const body = isPause ? await readJsonBody(request) : null;
+      try {
+        const upstream = await fetchImpl(`${brainURL}${isPause ? "/v1/pause" : "/v1/overview"}`, {
+          method: isPause ? "POST" : "GET",
+          headers: { accept: "application/json", "content-type": "application/json" },
+          body: isPause ? JSON.stringify({ paused: body && body.paused === true }) : undefined,
+          signal: timeoutSignal(5_000),
+        });
+        const payload = Buffer.from(await upstream.arrayBuffer());
+        if (payload.length > MAX_PROXY_BYTES) throw new Error("too large");
+        send(response, upstream.status, "application/json; charset=utf-8", payload);
+      } catch (error) {
+        send(response, 200, "application/json; charset=utf-8", JSON.stringify({ configured: true, reachable: false, error: String(error && error.message || error).slice(0, 160) }));
+      }
+      return;
+    }
+    // The brain's model server: local Ollama container or a remote Ollama.
+    if (url.pathname === "/api/brain-settings" || url.pathname === "/api/brain-test") {
+      const brainURL = String(process.env.EVEJS_PLAYER_BOTS_BRAIN_URL || "").replace(/\/+$/, "");
+      if (!brainURL) {
+        send(response, 200, "application/json; charset=utf-8", JSON.stringify({ configured: false }));
+        return;
+      }
+      const isTest = url.pathname === "/api/brain-test";
+      const isWrite = request.method === "POST";
+      if (request.method !== "GET" && !isWrite || (isTest && !isWrite)) {
+        send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: isTest ? "POST" : "GET, POST" });
+        return;
+      }
+      if (isWrite && !isSameOriginRequest(request)) {
+        send(response, 403, "application/json; charset=utf-8", JSON.stringify({ error: "Cross-origin dashboard commands are blocked." }));
+        return;
+      }
+      const body = isWrite ? await readJsonBody(request) : null;
+      try {
+        const upstream = await fetchImpl(`${brainURL}${isTest ? "/v1/test" : "/v1/settings"}`, {
+          method: isWrite ? "POST" : "GET",
+          headers: { accept: "application/json", "content-type": "application/json" },
+          body: isWrite ? JSON.stringify(body || {}) : undefined,
+          signal: timeoutSignal(isTest ? 12_000 : 5_000),
+        });
+        const payload = Buffer.from(await upstream.arrayBuffer());
+        if (payload.length > MAX_PROXY_BYTES) throw new Error("too large");
+        send(response, upstream.status, "application/json; charset=utf-8", payload);
+      } catch (error) {
+        send(response, 200, "application/json; charset=utf-8", JSON.stringify({ configured: true, reachable: false, error: String(error && error.message || error).slice(0, 160) }));
+      }
+      return;
+    }
+    if (url.pathname === "/api/war-economy") {
+      if (request.method !== "GET") {
+        send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: "GET" });
+        return;
+      }
+      return proxyApi(response, "/v1/dashboard/war-economy");
+    }
+    if (url.pathname === "/api/processes") {
+      if (request.method !== "GET") {
+        send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: "GET" });
+        return;
+      }
+      return proxyApi(response, "/v1/dashboard/processes");
+    }
+    if (url.pathname === "/api/director") {
+      if (request.method !== "GET") {
+        send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: "GET" });
+        return;
+      }
+      return proxyApi(response, "/v1/dashboard/director");
+    }
+    if (url.pathname === "/api/recall") {
+      if (request.method === "GET") return proxyApi(response, "/v1/dashboard/recall");
+      if (request.method !== "POST") {
+        send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: "GET, POST" });
+        return;
+      }
+      if (!isSameOriginRequest(request)) {
+        send(response, 403, "application/json; charset=utf-8", JSON.stringify({ error: "Cross-origin dashboard commands are blocked." }));
+        return;
+      }
+      return proxyMutation(response, "/v1/dashboard/recall", "POST", {});
     }
     if (url.pathname === "/api/reputation") {
       if (request.method !== "GET") {

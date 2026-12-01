@@ -46,6 +46,34 @@ const structureManagerCache = new Map();
 // pilot instead of on every director pass.
 const PURCHASE_PLAN_RETRY_MS = 60_000;
 const purchasePlanMissCache = new Map();
+let cachedItemTypesSource = null;
+let cachedPublishedItemTypeByID = null;
+let cachedPublishedFuelTypesByGroup = null;
+
+function getPublishedItemTypeIndex(itemTypes) {
+  if (cachedItemTypesSource !== itemTypes || !cachedPublishedItemTypeByID || !cachedPublishedFuelTypesByGroup) {
+    const byTypeID = new Map();
+    const byFuelGroupID = new Map();
+    for (const item of itemTypes.listItemTypes()) {
+      if (!item || item.published === false) continue;
+      const typeID = positiveID(item.typeID);
+      if (typeID) byTypeID.set(typeID, item);
+      const groupID = positiveID(item.groupID);
+      if (groupID && Number(item.volume) > 0) {
+        let groupList = byFuelGroupID.get(groupID);
+        if (!groupList) {
+          groupList = [];
+          byFuelGroupID.set(groupID, groupList);
+        }
+        groupList.push(item);
+      }
+    }
+    cachedItemTypesSource = itemTypes;
+    cachedPublishedItemTypeByID = byTypeID;
+    cachedPublishedFuelTypesByGroup = byFuelGroupID;
+  }
+  return { byTypeID: cachedPublishedItemTypeByID, byFuelGroupID: cachedPublishedFuelTypesByGroup };
+}
 
 function positiveID(value) {
   const number = Math.trunc(Number(value));
@@ -343,9 +371,9 @@ function findCoreInstallPlan(bot) {
   if (!bot) return null;
   const character = require("../character/characterState").getCharacterRecord(bot.characterID) || {};
   const corporationID = positiveID(character.corporationID || bot.corporationID);
-  if (!corporationID) return null;
+  if (!corporationID || !isStructureManager(bot)) return null;
   const states = require("../structure/structureConstants").STRUCTURE_STATE;
-  const structures = require("../structure/structureState").listStructures()
+  const structures = readStructuresForPlanning()
     .filter((structure) => Number(structure && (structure.ownerCorpID || structure.ownerID)) === corporationID)
     .filter((structure) => !structure.destroyedAt && !structure.unanchoring && structure.hasQuantumCore !== true)
     .filter((structure) => Number(structure.state) === Number(states.ONLINING_VULNERABLE));
@@ -361,7 +389,7 @@ function findCoreInstallPlan(bot) {
       return { structure, coreTypeID: positiveID(type && type.defaultQuantumCoreTypeID) };
     })
     .filter((candidate) => candidate.coreTypeID > 0);
-  if (!candidates.length || !isStructureManager(bot)) return null;
+  if (!candidates.length) return null;
 
   const itemStore = require("../inventory/itemStore");
   const ownedCores = itemStore.listCharacterItems(bot.characterID)
@@ -886,7 +914,7 @@ function findStructureMaintenancePlan(bot) {
     .filter((operation) => operation && operation.kind === "structure-service-provision" &&
       ["active", "holding", "review"].includes(operation.status))
     .map((operation) => positiveID(operation.structureID)));
-  const structures = structureState.listStructures()
+  const structures = readStructuresForPlanning()
     .filter((structure) => Number(structure && (structure.ownerCorpID || structure.ownerID)) === corporationID)
     .filter((structure) => !structure.destroyedAt && !structure.unanchoring && structure.hasQuantumCore === true)
     .filter((structure) => structureState.isDockingServiceOnline(structure))
@@ -903,9 +931,8 @@ function findStructureMaintenancePlan(bot) {
     .map((entry) => entry.structure);
   if (!structures.length) return null;
 
-  const itemTypeByID = new Map(itemTypes.listItemTypes()
-    .filter((item) => item && item.published !== false)
-    .map((item) => [positiveID(item.typeID), item]));
+  const itemTypeIndex = getPublishedItemTypeIndex(itemTypes);
+  const itemTypeByID = itemTypeIndex.byTypeID;
   const serviceModuleTypes = moduleRuntime.SERVICE_IDS_BY_MODULE_TYPE_ID || {};
   const moduleTypeIDs = Object.keys(serviceModuleTypes).map(positiveID).filter(Boolean);
   const allowedModuleTypes = (structure) => {
@@ -924,9 +951,7 @@ function findStructureMaintenancePlan(bot) {
     const cycleFuel = moduleRuntime.getStructureServiceModuleCycleFuelNeed(moduleTypeID);
     const onlineFuel = moduleRuntime.getStructureServiceModuleOnlineFuelNeed(moduleTypeID);
     if (fuelGroupID <= 0 || cycleFuel <= 0 || onlineFuel <= 0) return null;
-    const fuelTypes = [...itemTypeByID.values()].filter((item) =>
-      Number(item.groupID) === fuelGroupID && Number(item.volume) > 0,
-    );
+    const fuelTypes = itemTypeIndex.byFuelGroupID.get(fuelGroupID) || [];
     if (!fuelTypes.length) return null;
     const currentFuel = moduleRuntime.getStructureFuelCandidateItems(structureID, moduleTypeID)
       .reduce((total, item) => total + Math.max(0, Math.trunc(Number(item.stacksize ?? item.quantity) || 0)), 0);
@@ -1004,7 +1029,10 @@ function findStructureMaintenancePlan(bot) {
 
     let ownedModule = null;
     if (!moduleAlreadyInstalled) {
-      ownedModule = itemStore.listCharacterItems(bot.characterID).find((item) =>
+      const ownedModuleItems = typeof itemStore.listOwnedItems === "function"
+        ? itemStore.listOwnedItems(bot.characterID, { typeID: moduleTypeID })
+        : itemStore.listCharacterItems(bot.characterID, { typeID: moduleTypeID });
+      ownedModule = ownedModuleItems.find((item) =>
         Number(item.ownerID) === Number(bot.characterID) && Number(item.typeID) === moduleTypeID &&
         (Number(item.locationID) === sessionShipID && Number(item.flagID) === Number(itemStore.ITEM_FLAGS.CARGO_HOLD) ||
           Number(item.flagID) === Number(itemStore.ITEM_FLAGS.HANGAR) &&
@@ -1048,9 +1076,9 @@ function findStructureServiceProvisionPlan(bot) {
   if (!bot || bot.specialty !== "industry") return null;
   const character = require("../character/characterState").getCharacterRecord(bot.characterID) || {};
   const corporationID = positiveID(character.corporationID || bot.corporationID);
-  if (!corporationID) return null;
+  if (!corporationID || !isStructureManager(bot)) return null;
   const structureState = require("../structure/structureState");
-  const candidates = structureState.listStructures()
+  const candidates = readStructuresForPlanning()
     .filter((structure) => Number(structure && (structure.ownerCorpID || structure.ownerID)) === corporationID)
     .filter((structure) => !structure.destroyedAt && !structure.unanchoring && structure.hasQuantumCore === true)
     .filter((structure) => structureState.isDockingServiceOnline(structure));
@@ -1060,14 +1088,17 @@ function findStructureServiceProvisionPlan(bot) {
       ["active", "holding", "review"].includes(operation.status))
     .map((operation) => Number(operation.structureID)));
   const authorityCandidates = candidates.filter((structure) => !activeTargets.has(positiveID(structure.structureID)));
-  if (!authorityCandidates.length || !isStructureManager(bot)) return null;
+  if (!authorityCandidates.length) return null;
 
   const constants = require("../structure/structureConstants");
   const moduleRuntime = require("../structure/structureServiceModules");
   const itemTypes = require("../inventory/itemTypeRegistry");
   const itemStore = require("../inventory/itemStore");
   const session = require("./playerBotSpaceRuntime").getActorSession(bot);
-  const heldModule = itemStore.listCharacterItems(bot.characterID).find((item) =>
+  const heldModuleItems = typeof itemStore.listOwnedItems === "function"
+    ? itemStore.listOwnedItems(bot.characterID, { typeID: INDUSTRY_SERVICE_MODULE_TYPE_ID })
+    : itemStore.listCharacterItems(bot.characterID, { typeID: INDUSTRY_SERVICE_MODULE_TYPE_ID });
+  const heldModule = heldModuleItems.find((item) =>
     Number(item.ownerID) === Number(bot.characterID) &&
     Number(item.typeID) === INDUSTRY_SERVICE_MODULE_TYPE_ID &&
     (Number(item.locationID) === Number(session.shipID) && Number(item.flagID) === Number(itemStore.ITEM_FLAGS.CARGO_HOLD) ||
@@ -1097,9 +1128,7 @@ function findStructureServiceProvisionPlan(bot) {
     const cycleFuel = moduleRuntime.getStructureServiceModuleCycleFuelNeed(moduleTypeID);
     const onlineFuel = moduleRuntime.getStructureServiceModuleOnlineFuelNeed(moduleTypeID);
     if (fuelGroupID <= 0 || cycleFuel <= 0 || onlineFuel <= 0) continue;
-    const fuelTypes = itemTypes.listItemTypes().filter((item) =>
-      Number(item.groupID) === fuelGroupID && item.published !== false && Number(item.volume) > 0,
-    );
+    const fuelTypes = getPublishedItemTypeIndex(itemTypes).byFuelGroupID.get(fuelGroupID) || [];
     if (!fuelTypes.length) continue;
     const currentFuel = moduleRuntime.getStructureFuelCandidateItems(structure.structureID, moduleTypeID)
       .reduce((total, item) => total + Math.max(0, Math.trunc(Number(item.stacksize ?? item.quantity) || 0)), 0);
@@ -1212,7 +1241,7 @@ function findAccessibleManufacturingFacility(bot) {
   const activityID = require("../industry/industryConstants").INDUSTRY_ACTIVITY.MANUFACTURING;
   const serviceIDs = moduleRuntime.getStructureServiceIDsForModuleType(INDUSTRY_SERVICE_MODULE_TYPE_ID);
   const candidates = [];
-  for (const structure of structureState.listStructures()) {
+  for (const structure of readStructuresForPlanning()) {
     if (Number(structure && (structure.ownerCorpID || structure.ownerID)) !== corporationID ||
         structure.hasQuantumCore !== true || structure.destroyedAt || structure.unanchoring ||
         !structureState.isDockingServiceOnline(structure)) continue;
@@ -2012,7 +2041,7 @@ function deploymentDestinationPriority(bot, candidate) {
 
 function findDeploymentObjective(bot, typeID) {
   const systems = reachableNullSystems(bot);
-  const ownedStructures = require("../structure/structureState").listStructures().filter((structure) =>
+  const ownedStructures = readStructuresForPlanning().filter((structure) =>
     Number(structure.ownerCorpID || structure.ownerID) === Number((require("../character/characterState").getCharacterRecord(bot.characterID) || {}).corporationID || bot.corporationID),
   );
   const candidates = systems

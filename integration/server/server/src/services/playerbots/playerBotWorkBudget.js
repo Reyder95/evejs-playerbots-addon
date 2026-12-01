@@ -203,6 +203,9 @@ function createWorkBudget(options = {}) {
   return {
     budgetMs,
     enabled,
+    // Running totals of time spent parked after a yield and waiting on other
+    // processes (playerbots addition, for per-item timing).
+    waitedMs: () => totalParkedMs + totalExternalWaitMs,
     beginStage,
     checkpoint,
     forEachWithinBudget,

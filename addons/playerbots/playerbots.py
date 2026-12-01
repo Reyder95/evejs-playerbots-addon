@@ -111,8 +111,11 @@ def wait_until_healthy(target: Path, settings: dict, service: str = "server",
         if state.get("health") == "healthy" or (state.get("state") == "running" and not state.get("health")):
             print(f"{service} is healthy.", flush=True)
             return
-        if state.get("health") == "unhealthy" or state.get("state") in ("exited", "dead"):
-            raise RuntimeError(f"{service} stopped or became unhealthy. Check: python3 playerbots.py logs --server")
+        # A large world can take longer to load than Docker's health checks
+        # allow, so "unhealthy" while still running means keep waiting; only a
+        # stopped container (or the deadline) ends the wait.
+        if state.get("state") in ("exited", "dead"):
+            raise RuntimeError(f"{service} stopped. Check: python3 playerbots.py logs --server")
         if clock() >= deadline:
             raise RuntimeError(f"{service} was not healthy after {timeout} seconds. Check: python3 playerbots.py logs --server")
         sleep(5)
@@ -125,11 +128,29 @@ def warn_if_market_down(target: Path, settings: dict) -> None:
               "bots that trade will wait until it is up.", flush=True)
 
 
+def brain_configured(target: Path) -> bool:
+    """The brain container runs when .env names an Ollama address."""
+    env = target / ".env"
+    if not env.is_file():
+        return False
+    for line in env.read_text(encoding="utf-8", errors="replace").splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() == "BRAIN_OLLAMA_URL" and value.strip():
+            return True
+    return False
+
+
+def start_brain(target: Path, settings: dict, extra: list | None = None) -> None:
+    if brain_configured(target):
+        run(target, settings, "up", "-d", "--no-deps", *(extra or []), "playerbots-brain", check=False)
+
+
 def start(target: Path, settings: dict, timeout: int, recreate: bool = False) -> None:
     warn_if_market_down(target, settings)
     extra = ["--force-recreate"] if recreate else []
     run(target, settings, "up", "-d", "--no-deps", *extra, "server")
     wait_until_healthy(target, settings, "server", timeout)
+    start_brain(target, settings, extra)
     run(target, settings, "up", "-d", "--no-deps", *extra, "playerbots-addon")
     print(f"Playerbots is running. Dashboard: {DASHBOARD_URL}", flush=True)
 
@@ -152,6 +173,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--bots-only", action="store_true",
                         help="restart: recreate only the bots container; the server keeps running")
     parser.add_argument("-f", "--follow", action="store_true", help="logs: keep following")
+    parser.add_argument("--brain", action="store_true", help="logs: show the brain container")
     parser.add_argument("--server", action="store_true", help="logs: show the EveJS server instead of the bots")
     parser.add_argument("--wait-timeout", type=int, default=DEFAULT_WAIT_SECONDS,
                         help="seconds to wait for the server to become healthy (default 600)")
@@ -165,16 +187,20 @@ def main(argv: list[str] | None = None) -> int:
             start(target, settings, arguments.wait_timeout)
         elif arguments.command == "stop":
             run(target, settings, "stop", "playerbots-addon")
+            if brain_configured(target):
+                run(target, settings, "stop", "playerbots-brain", check=False)
             if arguments.all:
                 run(target, settings, "stop", "server")
             print("Stopped the bots." + (" Stopped the server." if arguments.all else " The server is still up for players."))
         elif arguments.command == "restart" and arguments.bots_only:
+            start_brain(target, settings, ["--force-recreate"])
             run(target, settings, "up", "-d", "--no-deps", "--force-recreate", "playerbots-addon")
             print(f"Recreated the bots container. Dashboard: {DASHBOARD_URL}")
         elif arguments.command == "restart":
             run(target, settings, "stop", "playerbots-addon")
             run(target, settings, "restart", "server")
             wait_until_healthy(target, settings, "server", arguments.wait_timeout)
+            start_brain(target, settings, ["--force-recreate"])
             run(target, settings, "up", "-d", "--no-deps", "playerbots-addon")
             print(f"Restarted. Dashboard: {DASHBOARD_URL}")
         elif arguments.command == "rebuild":
@@ -182,9 +208,9 @@ def main(argv: list[str] | None = None) -> int:
             run(target, settings, "build", "init")
             start(target, settings, arguments.wait_timeout, recreate=True)
         elif arguments.command == "status":
-            run(target, settings, "ps", "--all", "market", "server", "playerbots-addon")
+            run(target, settings, "ps", "--all", "market", "server", "playerbots-addon", "playerbots-brain")
         elif arguments.command == "logs":
-            service = "server" if arguments.server else "playerbots-addon"
+            service = "server" if arguments.server else "playerbots-brain" if getattr(arguments, "brain", False) else "playerbots-addon"
             run(target, settings, "logs", "--tail", "100", *(["-f"] if arguments.follow else []), service, check=False)
         return 0
     except FileNotFoundError:

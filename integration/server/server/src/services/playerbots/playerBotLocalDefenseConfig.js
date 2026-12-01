@@ -1,15 +1,17 @@
 "use strict";
 const defaults = Object.freeze({
-  enabled: false,
-  aggressive: false,
+  // On by default: bots defend each other everywhere (an empty system list
+  // means every system) and answer attackers aggressively.
+  enabled: true,
+  aggressive: true,
   miningRescue: true,
   generalRescue: true,
   systemIDs: [],
   responderIDs: [],
   agreements: [],
-  perIncident: 2,
-  systemLimit: 4,
-  globalLimit: 4,
+  perIncident: 4,
+  systemLimit: 8,
+  globalLimit: 60,
   playerReserve: 2,
   policy: {},
 });
@@ -40,9 +42,9 @@ function validate(value) {
   )
     throw new Error("INVALID_LOCAL_DEFENSE_MEMBERSHIP");
   for (const [key, max] of [
-    ["perIncident", 5],
-    ["systemLimit", 8],
-    ["globalLimit", 12],
+    ["perIncident", 10],
+    ["systemLimit", 20],
+    ["globalLimit", 200],
   ])
     if (!Number.isInteger(next[key]) || next[key] < 1 || next[key] > max)
       throw new Error("INVALID_LOCAL_DEFENSE_LIMIT");
@@ -74,4 +76,9 @@ function set(value) {
     throw new Error("DEFENSE_CONFIG_FLUSH_FAILED");
   return next;
 }
-module.exports = { get, set, validate };
+// True when local defense applies in this system.
+function covers(settings, systemID) {
+  const list = (settings && settings.systemIDs) || [];
+  return list.length === 0 || list.includes(Number(systemID));
+}
+module.exports = { get, set, validate, covers };

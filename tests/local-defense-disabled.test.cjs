@@ -10,8 +10,8 @@ const dir = path.resolve(
 const defaults = require(
   path.join(dir, "playerBotLocalDefenseConfig"),
 ).validate({});
-assert.equal(defaults.enabled, false);
-assert.equal(defaults.aggressive, false);
+assert.equal(defaults.enabled, true);
+assert.equal(defaults.aggressive, true);
 assert.deepEqual(defaults.systemIDs, []);
 assert.deepEqual(defaults.responderIDs, []);
 function fixture(settings, kind, npc) {
@@ -87,7 +87,7 @@ function fixture(settings, kind, npc) {
 (async () => {
   for (const kind of ["combat", "mine", "pi-collect", "haul", "industry"])
     for (const npc of [true, false]) {
-      const f = fixture(defaults, kind, npc);
+      const f = fixture({ ...defaults, enabled: false, aggressive: false }, kind, npc);
       await f.run();
       const expected =
         kind === "combat"
@@ -148,7 +148,7 @@ function fixture(settings, kind, npc) {
       setImmediate: () => queued++,
       require: (id) => {
         if (id === "./playerBotLocalDefenseConfig")
-          return { get: () => defaults };
+          return { get: () => ({ ...defaults, enabled: false, aggressive: false }) };
         if (id === "../../space/destiny/identity/interactionScope") return {};
         if (id === "./playerBotInterruptRuntime") return {};
         if (id === "../../gameStore/tableRepository")

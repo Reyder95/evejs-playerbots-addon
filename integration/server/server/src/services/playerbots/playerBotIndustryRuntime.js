@@ -319,7 +319,11 @@ function listBotIndustryJobs(botQuery) {
 }
 
 function hasPendingTask(kind, botID, dedupeKey) {
-  return getTaskRuntime().listTasks({ limit: 100 }).some((task) =>
+  const tasks = getTaskRuntime();
+  if (typeof tasks.hasPendingTaskForOwner === "function") {
+    return tasks.hasPendingTaskForOwner(kind, botID, dedupeKey);
+  }
+  return tasks.listTasks({ limit: 100 }).some((task) =>
     task && task.kind === kind &&
     ["queued", "leased"].includes(task.status) &&
     Number(task.resourceOwnerCharacterID) === Number(botID) &&
@@ -327,7 +331,7 @@ function hasPendingTask(kind, botID, dedupeKey) {
   );
 }
 
-function enqueueForPolicy(kind, bot, policy, cycleID, payload) {
+function enqueueForPolicy(kind, bot, policy, cycleID, payload, enqueueOptions = {}) {
   const stableKey = kind === MANUFACTURE_TASK_KIND
     ? `${kind}:${bot.characterID}:${policy.version}`
     : `${kind}:${bot.characterID}:${payload.jobID}`;
@@ -343,15 +347,14 @@ function enqueueForPolicy(kind, bot, policy, cycleID, payload) {
       policyVersion: Number(policy.version),
       cycleID: String(cycleID || Date.now()),
     },
-  });
+  }, enqueueOptions && enqueueOptions.flush === false ? { flush: false } : undefined);
   return result;
 }
 
-function scheduleAutoManufacturingTasks(bots = [], cycleID = Date.now()) {
-  const policies = listActiveAutoManufacturingPolicies();
-  const byID = new Map((Array.isArray(bots) ? bots : []).map((bot) => [Number(bot.characterID), bot]));
+function scheduleAutoManufacturingTasks(bots = [], cycleID = Date.now(), options = {}) {
+  const policyMap = readPolicyMap();
   const summary = {
-    activePolicies: policies.length,
+    activePolicies: 0,
     manufactureTasksQueued: 0,
     deliveryTasksQueued: 0,
     waitingJobs: 0,
@@ -359,10 +362,12 @@ function scheduleAutoManufacturingTasks(bots = [], cycleID = Date.now()) {
     overBudget: 0,
     skippedBots: 0,
   };
-  for (const policy of policies) {
-    const characterID = normalizePositiveInteger(policy && policy.characterID);
-    const bot = byID.get(characterID);
-    if (!bot || bot.specialty !== "industry" || bot.status === "paused" || bot.autonomyPaused === true) {
+  for (const bot of Array.isArray(bots) ? bots : []) {
+    const characterID = normalizePositiveInteger(bot && bot.characterID);
+    const policy = characterID ? policyMap[String(characterID)] : null;
+    if (!policy || policy.enabled !== true) continue;
+    summary.activePolicies += 1;
+    if (bot.specialty !== "industry" || bot.status === "paused" || bot.autonomyPaused === true) {
       summary.skippedBots += 1;
       continue;
     }
@@ -373,7 +378,7 @@ function scheduleAutoManufacturingTasks(bots = [], cycleID = Date.now()) {
     );
     if (activeJob) {
       if (Number(activeJob.status) === INDUSTRY_STATUS.READY) {
-        const queued = enqueueForPolicy(DELIVER_TASK_KIND, bot, policy, cycleID, { jobID: Number(activeJob.jobID) });
+        const queued = enqueueForPolicy(DELIVER_TASK_KIND, bot, policy, cycleID, { jobID: Number(activeJob.jobID) }, options && options.flush === false ? { flush: false } : undefined);
         if (queued.created) summary.deliveryTasksQueued += 1;
       } else {
         summary.waitingJobs += 1;
@@ -401,8 +406,18 @@ function scheduleAutoManufacturingTasks(bots = [], cycleID = Date.now()) {
       maxISKPerJob: Number(policy.maxISKPerJob),
       request: context.request,
       quotedTotalCost: Number(context.quote.totalCost),
-    });
+    }, options && options.flush === false ? { flush: false } : undefined);
     if (queued.created) summary.manufactureTasksQueued += 1;
+  }
+  return summary;
+}
+
+async function scheduleAutoManufacturingTasksDurable(bots = [], cycleID = Date.now()) {
+  const tasks = getTaskRuntime();
+  const canFlushDurable = typeof tasks.flushQueueTableDurable === "function";
+  const summary = scheduleAutoManufacturingTasks(bots, cycleID, canFlushDurable ? { flush: false } : undefined);
+  if (canFlushDurable && (summary.manufactureTasksQueued > 0 || summary.deliveryTasksQueued > 0)) {
+    await tasks.flushQueueTableDurable();
   }
   return summary;
 }
@@ -517,5 +532,6 @@ module.exports = {
   listBotIndustryJobs,
   normalizeIsk,
   scheduleAutoManufacturingTasks,
+  scheduleAutoManufacturingTasksDurable,
   setAutoManufacturingPolicy,
 };

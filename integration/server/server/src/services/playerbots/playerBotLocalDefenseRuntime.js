@@ -30,7 +30,7 @@ function createCoordinator({ load, save, now = Date.now, config, canAssist }) {
   function enabledFor(systemID) {
     const settings = config();
     return (
-      settings.enabled === true && settings.systemIDs.includes(Number(systemID))
+      settings.enabled === true && localDefenseCovers(settings, Number(systemID))
     );
   }
   function roleEnabled(role) {
@@ -427,7 +427,7 @@ function createCoordinator({ load, save, now = Date.now, config, canAssist }) {
       if (terminal.has(event.status) || event.status === "resolving") continue;
       const disabled =
         !settings.enabled ||
-        !settings.systemIDs.includes(event.systemID) ||
+        !localDefenseCovers(settings, event.systemID) ||
         Object.values(event.victims).some((v) => !roleEnabled(v.role));
       if (
         disabled ||
@@ -482,3 +482,9 @@ function createCoordinator({ load, save, now = Date.now, config, canAssist }) {
   };
 }
 module.exports = { createCoordinator };
+
+// Local defense applies in every system unless a list of systems is set.
+function localDefenseCovers(settings, systemID) {
+  const list = (settings && settings.systemIDs) || [];
+  return list.length === 0 || list.includes(Number(systemID));
+}

@@ -1,5 +1,14 @@
 "use strict";
 
+let fitDoctrinesMod;
+function fitDoctrines() {
+  if (fitDoctrinesMod === undefined) {
+    try { fitDoctrinesMod = require("./playerBotFitDoctrines") || null; }
+    catch (_) { fitDoctrinesMod = null; }
+  }
+  return fitDoctrinesMod;
+}
+
 // Player-issued Fleet attack broadcasts. The human's most recently acquired
 // lock is captured once, then every bot rechecks target identity, fleet
 // membership, fit readiness and Crimewatch legality before engaging it.
@@ -186,6 +195,7 @@ function beginRetreat(operation, bot, reason, kit, attached = null) {
     try { return kit.space.getActorSpace(bot); } catch (_) { return null; }
   })();
   if (actor && actor.scene && actor.entity) {
+    try { fitDoctrines()?.disengageCombat(bot, actor); } catch (_) {}
     const drones = controlledCombatDrones(actor.scene, actor.entity.itemID, operation.requiredDroneTypes);
     if (drones.length) {
       try {
@@ -365,15 +375,19 @@ async function advanceFleetAttack(operation, bot, dependencies = {}) {
     deployedDrones: drones,
   });
   const fit = fitResult.success ? fitResult.fit : { ready: false, readinessProblems: [fitResult.reason || "combat-fit-unavailable"] };
-  const safety = kit.combatDecision.assessSafety(spaceState, fit, drones.length, drones.length > 0);
+  const baseSafety = kit.combatDecision.assessSafety(spaceState, fit, drones.length, drones.length > 0);
+  const safety = fitDoctrines()
+    ? fitDoctrines().assessCombatSafety(bot, spaceState, fit, baseSafety, entity)
+    : baseSafety;
   if (!safety.safe) return beginRetreat(operation, bot, `Combat safety withdrew the pilot (${safety.reason}).`, kit, attached);
 
   const distance = spaceState.distanceTo(Number(target.itemID));
   if (!Number.isFinite(distance)) return { delayMs: COMBAT_POLL_MS };
   const effectiveDroneRange = Math.max(1_000, Math.min(15_000,
     Number(fit.droneAttackRange) || 15_000,
-    Number(fit.droneControlRange) || 15_000));
-  const maxTargetRange = Math.max(1_000, Number(entity.maxTargetRange) || effectiveDroneRange);
+    Number(fit.droneControlRange) || 15_000,
+    Number(fit.weaponRange) > 0 ? Number(fit.weaponRange) : Infinity));
+  const maxTargetRange = Math.max(1_000, Number(fit.lockRange) || Number(entity.maxTargetRange) || effectiveDroneRange);
   const approachRange = Math.max(1_000, Math.min(effectiveDroneRange * 0.7, maxTargetRange * 0.8));
   if (distance > WARP_RANGE_METERS) {
     const warp = kit.space.warp(bot, Number(target.itemID));
@@ -462,6 +476,12 @@ async function advanceFleetAttack(operation, bot, dependencies = {}) {
     }
     return { delayMs: COMBAT_POLL_MS };
   }
+  // The shared combat step leads; the tactical engine alone is the fallback.
+  let ownStep = false;
+  try { ownStep = require("./playerBotFightBackRuntime").gunSupport(bot, target.itemID); } catch (_) { ownStep = false; }
+  const fleetVolley = ownStep ? { delayMs: COMBAT_POLL_MS }
+    : fitDoctrines()?.engageCombatStep(bot, { session, scene, entity, target, space: kit.space, mode: operation.mode || "war" });
+  if (fleetVolley && !requiredDroneTypes.length) return { delayMs: COMBAT_POLL_MS };
   let currentDrones = drones;
   if (!currentDrones.length) {
     const launched = launchCombatDrones(bot, session, scene, entity.itemID, operation, kit);
@@ -470,6 +490,7 @@ async function advanceFleetAttack(operation, bot, dependencies = {}) {
     kit.record(operation, `Launched ${currentDrones.length} fitted combat drone(s) for locked target ${operation.targetID}.`);
     kit.save(operation);
   }
+  try { require("./playerBotFightBackRuntime").gunSupport(bot, target.itemID); } catch (_) { /* drones still fight */ }
   if (!currentDrones.some((drone) => Number(drone.targetID) === Number(target.itemID))) {
     const response = kit.droneRuntime.commandEngage(session,
       currentDrones.map((drone) => Number(drone.itemID)), Number(target.itemID));
@@ -491,6 +512,7 @@ async function advanceFleetAttackRetreat(operation, bot, dependencies = {}) {
   const dronesAPI = dependencies.droneRuntime || require("../drone/droneRuntime");
   const attached = space.getSpaceState(bot).inSpace ? space.getActorSpace(bot) : null;
   if (attached) {
+    try { fitDoctrines()?.disengageCombat(bot, attached); } catch (_) {}
     const drones = controlledCombatDrones(attached.scene, attached.entity.itemID, operation.requiredDroneTypes);
     if (drones.length) dronesAPI.commandReturnBay(attached.session, drones.map((drone) => Number(drone.itemID)));
   }

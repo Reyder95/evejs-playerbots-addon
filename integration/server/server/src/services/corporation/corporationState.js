@@ -1179,7 +1179,7 @@ function setCorporationRecord(record) {
   return writeTable(CORPORATIONS_TABLE, table);
 }
 
-function setCharacterAffiliation(characterID, corporationID, allianceID = null, { durable = false } = {}) {
+function setCharacterAffiliation(characterID, corporationID, allianceID = null) {
   const numericCharacterID = normalizePositiveInteger(characterID, 0) || 0;
   const numericCorporationID = normalizePositiveInteger(corporationID, 0) || 0;
   const normalizedAllianceID = normalizePositiveInteger(allianceID, null);
@@ -1202,14 +1202,12 @@ function setCharacterAffiliation(characterID, corporationID, allianceID = null, 
     require(path.join(__dirname, "../../utils/logger")).debug(`[CorporationState] bookmark access snapshot failed char=${numericCharacterID}: ${error.message}`);
   }
 
-  let stagedCareer = false;
   let previousCorporationID;
-  let beforeMilitiaMove = null;
+  // Set in the updater when this write moves the character into a capsuleer-run
+  // corporation: the new membership's start time is the join's achievement receipt.
+  let joinedStartDateTime = null;
   const updateResult = updateCharacterStateRecord(numericCharacterID, (record) => {
-    if (durable) beforeMilitiaMove = record;
-    // Replayed membership transitions must flush evidence left in the cache by
-    // an interrupted/refused durable checkpoint before acknowledging success.
-    stagedCareer = Number(record.careerActivityEvidence?.metrics?.["social:corporation"]?.value) > 0;
+    joinedStartDateTime = null;
     const nowFiletime = filetimeNowString();
     const currentCorporationID = normalizePositiveInteger(record.corporationID, 0);
     previousCorporationID = currentCorporationID;
@@ -1254,11 +1252,13 @@ function setCharacterAffiliation(characterID, corporationID, allianceID = null, 
     }
 
     updatedRecord.employmentHistory = employmentHistory;
+    if (corporationChanged && getCorporationRecord(numericCorporationID)?.isNPC === false) {
+      joinedStartDateTime = updatedRecord.startDateTime;
+    }
     if (corporationChanged) {
       const { getFactionIDForMilitiaCorporationID } = require("../faction/factionWarfareAuthority");
       const militia = getFactionIDForMilitiaCorporationID(numericCorporationID);
       if (militia || getFactionIDForMilitiaCorporationID(currentCorporationID)) {
-        beforeMilitiaMove = record;
         const faction = normalizePositiveInteger(record.directFactionID, null) || militia;
         updatedRecord.warFactionID = faction;
         if (Object.hasOwn(record, "warfactionid")) updatedRecord.warfactionid = faction;
@@ -1269,43 +1269,29 @@ function setCharacterAffiliation(characterID, corporationID, allianceID = null, 
         }
       }
     }
-    if (corporationChanged && currentCorporationID > 0 &&
-        getCorporationRecord(numericCorporationID)?.isNPC === false) {
-      const staged = require("../career/careerEventLedger").stageCharacter(updatedRecord, numericCharacterID,
-        { kind: "social", action: "corporation", id: "corporation:joined-player-corporation" });
-      if (!staged.success) throw new Error(staged.errorMsg || "CAREER_CORPORATION_EVIDENCE_FAILED");
-      stagedCareer = true;
-      return staged.data.record;
-    }
     return updatedRecord;
   });
   if (updateResult && updateResult.success) {
+    // Playerbots add-on: keep the members index current instead of rebuilding
+    // it from every character record on the next read.
     if (previousCorporationID === undefined) markCorporationMembersIndexDirty();
     else updateCorporationMembersIndex(numericCharacterID, previousCorporationID, numericCorporationID);
-    if (stagedCareer || beforeMilitiaMove) {
-      let flushed;
-      try {
-        flushed = database.flushTableSync(CHARACTERS_TABLE);
-      } catch (error) {
-        if (!beforeMilitiaMove) throw error;
-        flushed = { success: false, errorMsg: error.message };
-      }
-      if (!flushed?.success) {
-        if (beforeMilitiaMove) {
-          updateCharacterStateRecord(numericCharacterID, () => beforeMilitiaMove);
-          // The membership was rolled back; rebuild the members index from records.
-          markCorporationMembersIndexDirty();
-        }
-        return flushed || { success: false, errorMsg: beforeMilitiaMove
-          ? "CORPORATION_AFFILIATION_FLUSH_FAILED" : "CAREER_CORPORATION_FLUSH_FAILED" };
-      }
-      if (stagedCareer) require("../career/careerEventLedger").publishCommitted(numericCharacterID);
-    }
     if (bookmarkAccessBefore && bookmarkAccessBefore.size > 0) {
       try {
         require("../bookmark/bookmarkNotifications").notifyFolderAccessChanges(bookmarkAccessBefore);
       } catch (error) {
         require(path.join(__dirname, "../../utils/logger")).debug(`[CorporationState] bookmark access notice failed char=${numericCharacterID}: ${error.message}`);
+      }
+    }
+    // Join a Corporation ("Join a capsuleer run corporation"): every move into a
+    // capsuleer-run corporation counts, whether an accepted application, an
+    // invitation, a GM move or founding one. Best effort.
+    if (joinedStartDateTime) {
+      try {
+        require("../achievement/achievementRuntime")
+          .recordCorporationJoined(numericCharacterID, numericCorporationID, joinedStartDateTime);
+      } catch (error) {
+        require(path.join(__dirname, "../../utils/logger")).debug(`[CorporationState] join achievement failed char=${numericCharacterID}: ${error.message}`);
       }
     }
   }

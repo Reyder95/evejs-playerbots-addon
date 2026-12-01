@@ -1,5 +1,23 @@
 "use strict";
 
+// Heap used as a share of its limit (V8), for the roster-growth guard.
+const SEED_HEAP_LIMIT_PERCENT = () => Math.max(30, Math.min(95, Number(process.env.EVEJS_PLAYER_BOTS_SEED_HEAP_PERCENT) || 75));
+function seedHeapPercent() {
+  try {
+    const stats = require("node:v8").getHeapStatistics();
+    return Math.round((Number(stats.used_heap_size) / Math.max(1, Number(stats.heap_size_limit))) * 100);
+  } catch (_) {
+    return 0;
+  }
+}
+
+const UPKEEP_SPECIALTIES = new Set(["industry", "trade", "planetary"]);
+const UPKEEP_CHECK_IN_MS = 4 * 60 * 60_000;
+const MAX_UPKEEP_ADMITS = 500;
+const UPKEEP_GROUP_SIZE = 25;
+const lastUpkeepAt = new Map(); // characterID -> last upkeep cycle it joined
+const UPKEEP_SPREAD_MS = 15 * 60_000;
+
 const crypto = require("node:crypto");
 const http = require("node:http");
 const { monitorEventLoopDelay, performance } = require("node:perf_hooks");
@@ -122,6 +140,7 @@ function createPlayerBotAddonApiRuntime(options = {}) {
       processCpuPercent: Math.round(processCpuPercent * 10) / 10,
       completedCharacterIDs: [...cycle.results.keys()],
       startedAtMs: cycle.startedAtMs,
+      spreadMs: Number(cycle.spreadMs) || 0,
     };
   }
 
@@ -228,6 +247,39 @@ function createPlayerBotAddonApiRuntime(options = {}) {
         return;
       }
     }
+    // Territory Map add-on: static starmap and live bots and sovereignty.
+    if (request.method === "GET" && url.pathname === "/v1/map/static") {
+      sendJson(response, 200, require("./playerBotMapApiRuntime").buildStaticMap());
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/v1/map/live") {
+      sendJson(response, 200, require("./playerBotMapApiRuntime").buildLiveMap());
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/v1/map/intel") {
+      sendJson(response, 200, require("./playerBotMapIntelRuntime").buildIntel(url.searchParams.get("corp")));
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/v1/map/command") {
+      const body = await readBody(request);
+      const result = require("./playerBotMapIntelRuntime").commandBots(body.corporationID, body.systemID, body.action, body.count);
+      logger.info(`[PlayerBotsAddon] Map order ${String(body.action).slice(0, 10)} corp=${Number(body.corporationID) || 0} system=${Number(body.systemID) || 0}: ${String(result.message || "").slice(0, 160)}`);
+      sendJson(response, result.success ? 200 : Number(result.statusCode) || 400, result);
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/v1/map/corporations") {
+      sendJson(response, 200, require("./playerBotMapApiRuntime").listMapCorporations(url.searchParams.get("q") || ""));
+      return;
+    }
+    if (request.method === "POST" && (url.pathname === "/v1/map/claim" || url.pathname === "/v1/map/unclaim")) {
+      const body = await readBody(request);
+      const territory = require("./playerBotTerritoryClaimsRuntime");
+      const result = url.pathname === "/v1/map/claim"
+        ? territory.claim(body.corporationID, body.systemID)
+        : territory.unclaim(body.corporationID, body.systemID);
+      sendJson(response, result.success ? 200 : Number(result.statusCode) || 400, result);
+      return;
+    }
     if (request.method === "GET" && url.pathname === "/v1/roster") {
       const bots = playerBots.listBots();
       sendJson(response, 200, {
@@ -267,6 +319,29 @@ function createPlayerBotAddonApiRuntime(options = {}) {
       } else {
         sendJson(response, 200, summary);
       }
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/v1/dashboard/war-economy") {
+      const economy = require("./playerBotWarEconomyRuntime").overview();
+      let gangs = [];
+      let capitals = [];
+      try { gangs = require("./playerBotGangRuntime").status(); } catch (_) { gangs = []; }
+      try { capitals = require("./playerBotCapitalRuntime").status(); } catch (_) { capitals = []; }
+      sendJson(response, 200, { ...economy, gangs, capitals });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/v1/dashboard/processes") {
+      sendJson(response, 200, await require("./playerBotProcessTreeRuntime").build());
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/v1/dashboard/director") {
+      sendJson(response, 200, require("./playerBotDirectorProcessRuntime").status());
+      return;
+    }
+    if (url.pathname === "/v1/dashboard/recall") {
+      const recall = require("./playerBotRecallRuntime");
+      if (request.method === "POST") sendJson(response, 200, recall.start());
+      else sendJson(response, 200, recall.status());
       return;
     }
     if (request.method === "GET" && url.pathname === "/v1/dashboard/kills") {
@@ -450,6 +525,41 @@ function createPlayerBotAddonApiRuntime(options = {}) {
         return;
       }
     }
+    if (url.pathname === "/v1/dashboard/world-seed") {
+      const worldSeed = require("./playerBotWorldSeedRuntime");
+      if (request.method === "GET") {
+        const only = String(url.searchParams.get("only") || "").split(",").map(Number).filter(Boolean);
+        const wantPlan = url.searchParams.get("plan") === "1";
+        const seedValue = url.searchParams.has("seed") ? Number(url.searchParams.get("seed")) : (wantPlan ? worldSeed.nextSeed() : undefined);
+        const gapValue = url.searchParams.has("gap") ? Number(url.searchParams.get("gap")) : worldSeed.getStatus().minGapJumps;
+        const plan = wantPlan ? worldSeed.buildPlan({ onlyCorporationIDs: only, seed: seedValue, minGapJumps: gapValue }) : null;
+        sendJson(response, 200, { seed: worldSeed.getStatus(), plan, confirmation: worldSeed.CONFIRMATION });
+        return;
+      }
+      if (request.method === "POST") {
+        const body = await readBody(request);
+        if (body && body.action === "reroll") {
+          const rerolled = worldSeed.rerollSeed();
+          sendJson(response, rerolled.success ? 200 : 409, rerolled.success
+            ? { seed: worldSeed.getStatus(), message: rerolled.message }
+            : { error: rerolled.message });
+          return;
+        }
+        const result = worldSeed.startSeed({
+          seed: body && body.seed !== undefined ? Number(body.seed) : undefined,
+          refresh: Boolean(body && body.refresh === true),
+          minGapJumps: body && body.minGapJumps !== undefined ? Number(body.minGapJumps) : undefined,
+          confirmation: body && body.confirmation,
+          sovereignty: body && body.sovereignty !== false,
+          moveBots: body && body.moveBots !== false,
+          ordersAndJobs: body && body.ordersAndJobs !== false,
+          onlyCorporationIDs: Array.isArray(body && body.onlyCorporationIDs) ? body.onlyCorporationIDs.slice(0, 50) : [],
+        });
+        logger.info(`[PlayerBotsAddon] World seed requested: ${result.message}`);
+        sendJson(response, result.success ? 202 : 400, result.success ? { seed: result.status, message: result.message } : { error: result.message });
+        return;
+      }
+    }
     if (request.method === "GET" && url.pathname === "/v1/dashboard/seed-status") {
       sendJson(response, 200, rosterSeedStatus());
       return;
@@ -519,6 +629,20 @@ function createPlayerBotAddonApiRuntime(options = {}) {
         sendJson(response, 200, { success: true, ...lastRosterSeedBatch });
         return;
       }
+      // Growing the roster stops while the heap is past
+      // EVEJS_PLAYER_BOTS_SEED_HEAP_PERCENT (75) of its limit: each pilot
+      // adds skills, hangar and records the world holds in memory.
+      const heapPercent = seedHeapPercent();
+      if (heapPercent >= SEED_HEAP_LIMIT_PERCENT()) {
+        const rosterCount = typeof playerBots.getBotCount === "function" ? playerBots.getBotCount() : 0;
+        lastRosterSeedBatch = {
+          at: new Date().toISOString(), created: 0, rosterCount, target: Number(settings.rosterTarget) || 0,
+          backpressure: true, stopReason: `heap is ${heapPercent}% of its limit (growth stops at ${SEED_HEAP_LIMIT_PERCENT()}%)`,
+          retryAfterMs: 10 * 60_000,
+        };
+        sendJson(response, 429, { error: "PLAYERBOT_ROSTER_SEED_HEAP", retryAfterMs: lastRosterSeedBatch.retryAfterMs, seedStatus: rosterSeedStatus() });
+        return;
+      }
       const currentLoopP95Ms = currentEventLoopP95Ms();
       const limits = effectiveSeedLimits(settings);
       const playerPriorityLoad = loadController.getStatus();
@@ -566,6 +690,7 @@ function createPlayerBotAddonApiRuntime(options = {}) {
               const currentSettings = configuration.getSettings();
               const currentLimits = effectiveSeedLimits(currentSettings);
               return currentSettings.rosterSeedEnabled === true && !loadController.shouldPauseLowPriorityWork() &&
+                seedHeapPercent() < SEED_HEAP_LIMIT_PERCENT() &&
                 Boolean(isLoadTelemetryReady()) && currentEventLoopP95Ms() <= currentLimits.eventLoopP95Ms &&
                 processCpuPercent <= currentLimits.processCpuPercent;
             },
@@ -648,10 +773,51 @@ function createPlayerBotAddonApiRuntime(options = {}) {
       }
       const roster = playerBots.listBots();
       const connectedIDs = getConnectedCharacterIDs();
-      const connectedSet = connectedIDs instanceof Set ? connectedIDs : new Set(connectedIDs || []);
-      const characterIDs = roster
+      const connectedSet = new Set(connectedIDs || []); // a copy: owners are added below
+      // Upkeep (PI, market orders, industry tasks) only for pilots whose
+      // specialty has any; the first pilot also carries the roster-wide
+      // maintenance step. The add-on process spreads the steps over
+      // UPKEEP_SPREAD_MS instead of running them back to back.
+      const online = roster.filter((bot) => connectedSet.has(Math.trunc(Number(bot.characterID) || 0)));
+      // Owners of queued upkeep (their own PI colonies) join whatever their
+      // specialty, and are put online for it if they are not.
+      let owners = new Set();
+      try { owners = require("./playerBotTaskRuntime").listQueuedResourceOwners(); } catch (_) { owners = new Set(); }
+      const offlineOwners = [...owners].filter((id) => !connectedSet.has(id) && playerBots.getBotByCharacterID(id));
+      // Traders, builders and PI pilots logged off between job steps check
+      // in about every 4 hours for their upkeep, like a player checking
+      // orders a few times a day.
+      const nowMs = Date.now();
+      const dueOffline = roster
+        .filter((bot) => UPKEEP_SPECIALTIES.has(String(bot.specialty || "")))
         .map((bot) => Math.trunc(Number(bot.characterID) || 0))
-        .filter((id) => id > 0 && connectedSet.has(id));
+        .filter((id) => {
+          if (!(id > 0) || connectedSet.has(id) || owners.has(id)) return false;
+          // First seen (after a restart): spread the check-ins over 4 hours.
+          if (!lastUpkeepAt.has(id)) lastUpkeepAt.set(id, nowMs - (id * 7919) % UPKEEP_CHECK_IN_MS);
+          return nowMs - lastUpkeepAt.get(id) >= UPKEEP_CHECK_IN_MS;
+        });
+      const admit = [...offlineOwners, ...dueOffline].slice(0, MAX_UPKEEP_ADMITS);
+      if (admit.length) {
+        try { require("./playerBotSpaceRuntime").admitForWork(admit); } catch (_) { /* next cycle */ }
+        for (const id of admit) connectedSet.add(id);
+      }
+      const upkeep = roster.filter((bot) => connectedSet.has(Math.trunc(Number(bot.characterID) || 0)) &&
+        (UPKEEP_SPECIALTIES.has(String(bot.specialty || "")) || owners.has(Math.trunc(Number(bot.characterID) || 0))));
+      for (const bot of upkeep) lastUpkeepAt.set(Math.trunc(Number(bot.characterID) || 0), nowMs);
+      const carrier = upkeep[0] || online[0];
+      const memberIDs = [...new Set([carrier, ...upkeep].filter(Boolean)
+        .map((bot) => Math.trunc(Number(bot.characterID) || 0)))].filter((id) => id > 0);
+      // One step runs a group of pilots, so the roster-wide scans in each
+      // step (policies, task queue) run once per group. The first step (the
+      // fleet-wide maintenance) keeps its pilot alone.
+      const groups = new Map();
+      if (memberIDs.length) groups.set(memberIDs[0], [memberIDs[0]]);
+      for (let index = 1; index < memberIDs.length; index += UPKEEP_GROUP_SIZE) {
+        const group = memberIDs.slice(index, index + UPKEEP_GROUP_SIZE);
+        groups.set(group[0], group);
+      }
+      const characterIDs = [...groups.keys()];
       if (!characterIDs.length) {
         sendJson(response, 200, {
           cycleID: null,
@@ -667,12 +833,15 @@ function createPlayerBotAddonApiRuntime(options = {}) {
       cycle = {
         cycleID: `${now}-${crypto.randomBytes(8).toString("hex")}`,
         characterIDs,
+        groups,
+        memberCount: memberIDs.length,
         roster,
         rosterCount: roster.length,
         results: new Map(),
         running: new Set(),
         settings: cycleSettings,
         effectiveConcurrency: recommendedCycleConcurrency(cycleSettings),
+        spreadMs: UPKEEP_SPREAD_MS,
         globalMaintenanceStarted: false,
         startedAtMs: now,
         lastActivityAtMs: now,
@@ -723,7 +892,7 @@ function createPlayerBotAddonApiRuntime(options = {}) {
           cycle.cycleID,
           includeGlobalMaintenance,
           cycle.roster,
-          {},
+          { memberIDs: cycle.groups && cycle.groups.get(characterID) },
         );
         if (snapshot && snapshot.skipped === true) {
           if (includeGlobalMaintenance) cycle.globalMaintenanceStarted = false;
@@ -806,7 +975,9 @@ function createPlayerBotAddonApiRuntime(options = {}) {
         }),
       };
       autonomy.publishAutonomySnapshot(snapshot);
-      const finished = { cycleID: cycle.cycleID, completedBots: cycle.results.size, failedBots: failedCharacterIDs.length, elapsedMs };
+      const pilotsIn = (ids) => ids.reduce((sum, id) => sum + ((cycle.groups && cycle.groups.get(id)) || [id]).length, 0);
+      const finished = { cycleID: cycle.cycleID, completedBots: pilotsIn([...cycle.results.keys()]),
+        failedBots: pilotsIn(failedCharacterIDs), steps: cycle.results.size, elapsedMs };
       logger.info(`[PlayerBotsAddon] Cycle complete id=${finished.cycleID} bots=${finished.completedBots} failures=${finished.failedBots}`);
       cycle = null;
       sendJson(response, 200, { success: true, ...finished });

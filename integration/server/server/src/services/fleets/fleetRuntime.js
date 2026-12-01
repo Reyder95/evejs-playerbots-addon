@@ -1249,6 +1249,13 @@ function initFleet(session, fleetID, options = {}) {
     throwWrappedUserError("FleetError");
   }
 
+  const setupName = normalizeText(options.setupName, "").trim();
+  const setup = setupName ? getSavedFleetSetup(characterID, setupName) : null;
+  if (setupName && !setup) {
+    destroyFleet(fleet, { suppressNotification: true });
+    throwWrappedUserError("FleetError");
+  }
+
   const member = buildMemberSnapshot(characterID, session, {
     role: FLEET.FLEET_ROLE_LEADER,
     job: FLEET.FLEET_JOB_CREATOR,
@@ -1273,9 +1280,13 @@ function initFleet(session, fleetID, options = {}) {
   });
   updateCompositionCache(fleet);
 
-  const setupName = normalizeText(options.setupName, "").trim();
-  if (setupName) {
-    applyFleetSetup(session, fleet.fleetID, setupName);
+  if (setup) {
+    try {
+      applyFleetSetup(session, fleet, setup);
+    } catch (error) {
+      destroyFleet(fleet);
+      throw error;
+    }
   }
 
   const advertData = options.adInfoData || null;
@@ -1836,9 +1847,6 @@ function acceptInvite(session, fleetID, shipTypeID = null) {
     shipTypeID: shipTypeID ?? getSessionShipTypeID(session),
   });
   placeMemberInFleet(fleet, member, placement.wingID, placement.squadID, placement.role);
-  const careerJoin = require("../career/careerEventLedger").record(characterID,
-    { kind: "social", action: "fleet", id: "fleet:accepted-invitation" });
-  if (!careerJoin.success) throw new Error(careerJoin.errorMsg || "CAREER_FLEET_EVIDENCE_FAILED");
   fleet.members.set(characterID, member);
   runtimeState.characterToFleet.set(characterID, fleet.fleetID);
   require("../ship/safeLogoffRuntime").handleFleetJoined(session);
@@ -2538,14 +2546,7 @@ function resolveSetupTargetSquad(fleet, defaultSquadSetting) {
   return getSortedSquads(targetWing)[squadIndex] || null;
 }
 
-function applyFleetSetup(session, fleetID, setupName) {
-  const fleet = ensureFleetBoss(session, fleetID);
-  const characterID = getSessionCharacterID(session);
-  const setup = getSavedFleetSetup(characterID, setupName);
-  if (!setup) {
-    throwWrappedUserError("FleetError");
-  }
-
+function applyFleetSetup(session, fleet, setup) {
   const desiredWings = Array.isArray(setup.wings) ? setup.wings : [];
   while (getSortedWings(fleet).length < desiredWings.length) {
     createWing(session, fleet.fleetID);
@@ -2623,9 +2624,11 @@ function applyFleetSetup(session, fleetID, setupName) {
 }
 
 function loadFleetSetup(session, fleetID, setupName) {
-  ensureFleetBoss(session, fleetID);
+  const fleet = ensureFleetBoss(session, fleetID);
   log.info(`[Fleet] LoadFleetSetup requested for ${fleetID} name="${normalizeText(setupName, "")}"`);
-  return applyFleetSetup(session, fleetID, setupName);
+  const setup = getSavedFleetSetup(getSessionCharacterID(session), setupName);
+  if (!setup) throwWrappedUserError("FleetError");
+  return applyFleetSetup(session, fleet, setup);
 }
 
 /**

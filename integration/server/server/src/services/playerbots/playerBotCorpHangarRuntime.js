@@ -15,7 +15,7 @@
 
 const DIVISIONS = Object.freeze({ mining: 1, planetary: 2, industry: 3, trade: 4, combat: 5 });
 const DIVISION_NAMES = Object.freeze({ 1: "Mining", 2: "Planetary", 3: "Industry", 4: "Trade", 5: "Combat" });
-const KIND_DIVISION = Object.freeze({ mine: 1, "pi-collect": 2, industry: 3, "trade-run": 4, sell: 4, combat: 5 });
+const KIND_DIVISION = Object.freeze({ mine: 1, "pi-collect": 2, industry: 3, "industry-chain": 3, gather: 3, "trade-run": 4, sell: 4, combat: 5 });
 const FLAG_CORP_HANGAR_1 = 115;
 
 // Role bits for divisions 1-5 (client appConst): hangar take, hangar query,
@@ -167,14 +167,110 @@ async function prepareDeposit(bot, corporationID, stationID, kind) {
   };
 }
 
-// Director pass: every bot gets its hangar roles, in bot and player
-// corporations alike.
+function groupBotRoleCandidates(bots = []) {
+  const byCorp = new Map();
+  for (const bot of bots || []) {
+    try {
+      const corp = positive(bot && bot.corporationID);
+      const id = positive(bot && bot.characterID);
+      if (!corp || !id) continue;
+      let ids = byCorp.get(corp);
+      if (!ids) {
+        ids = [];
+        byCorp.set(corp, ids);
+      }
+      ids.push(id);
+    } catch { /* next pass */ }
+  }
+  return byCorp;
+}
+
+function grantRolesForCorporation(corp, candidateIDs) {
+  if (!corp || !Array.isArray(candidateIDs) || !candidateIDs.length) return 0;
+  const runtime = deps.runtime();
+  const now = Date.now();
+  const pending = [];
+  for (const id of candidateIDs) {
+    try {
+      if (!isBot(id)) continue;
+      const key = `${corp}:${id}`;
+      if (now - (checkedAt.get(key) || 0) < CHECK_MS) continue;
+      checkedAt.set(key, now);
+      pending.push(id);
+    } catch { /* next pass */ }
+  }
+  if (!pending.length) return 0;
+  let membersByID = null;
+  if (pending.length > 1 && typeof runtime.listCorporationMembers === "function") {
+    try {
+      const list = runtime.listCorporationMembers(corp);
+      if (Array.isArray(list)) {
+        membersByID = new Map();
+        for (const member of list) {
+          const memberID = positive(member && member.characterID);
+          if (memberID) membersByID.set(memberID, member);
+        }
+      }
+    } catch {
+      return 0;
+    }
+  }
+  const needsGrant = [];
+  for (const id of pending) {
+    try {
+      const member = membersByID
+        ? membersByID.get(id) || null
+        : runtime.getCorporationMember(corp, id);
+      if (!member) continue;
+      if (ROLE_FIELDS.every((field) => (toMask(member[field]) & BOT_HANGAR_ROLES) === BOT_HANGAR_ROLES)) continue;
+      needsGrant.push(id);
+    } catch { /* next pass */ }
+  }
+  if (!needsGrant.length) return 0;
+  const grantedIDs = [];
+  try {
+    runtime.updateCorporationRuntime(corp, (corporation) => {
+      const corpMembers = corporation && corporation.members;
+      if (!corpMembers) return corporation;
+      for (const id of needsGrant) {
+        const current = corpMembers[String(id)];
+        if (!current) continue;
+        if (ROLE_FIELDS.every((field) => (toMask(current[field]) & BOT_HANGAR_ROLES) === BOT_HANGAR_ROLES)) continue;
+        for (const field of ROLE_FIELDS) {
+          current[field] = (toMask(current[field]) | BOT_HANGAR_ROLES).toString();
+        }
+        grantedIDs.push(id);
+      }
+      return corporation;
+    });
+  } catch {
+    return 0;
+  }
+  for (const id of grantedIDs) {
+    try { runtime.syncMemberStateToCharacterRecord(corp, id); } catch { /* the runtime record is authoritative */ }
+  }
+  return grantedIDs.length;
+}
+
+// Director pass: every bot gets its hangar roles, batched per corporation so
+// startup and periodic passes mutate each corporation runtime at most once.
 function grantRolesToRoster(bots = []) {
   let changed = 0;
-  for (const bot of bots) {
+  for (const [corp, candidateIDs] of groupBotRoleCandidates(bots)) {
     try {
-      if (grantHangarRoles(bot.corporationID, bot.characterID)) changed += 1;
+      changed += grantRolesForCorporation(corp, candidateIDs);
     } catch { /* next pass */ }
+  }
+  return changed;
+}
+
+async function grantRolesToRosterAsync(bots = [], checkpoint = null) {
+  let changed = 0;
+  for (const [corp, candidateIDs] of groupBotRoleCandidates(bots)) {
+    try {
+      changed += grantRolesForCorporation(corp, candidateIDs);
+    } catch { /* next pass */ }
+    if (typeof checkpoint === "function") await checkpoint();
   }
   return changed;
 }
@@ -187,6 +283,7 @@ module.exports = {
   ensureOffice,
   grantHangarRoles,
   grantRolesToRoster,
+  grantRolesToRosterAsync,
   nameDivisions,
   prepareDeposit,
   _testing: { deps, reset() { checkedAt.clear(); } },

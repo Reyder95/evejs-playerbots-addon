@@ -1,0 +1,48 @@
+"use strict";
+
+// The director fills idle pilots at pace: a slow (waiting) batch no longer
+// holds it at 2 a tick, server lag still halves it; work is spread across
+// corporations by their share of pilots working.
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const path = require("node:path");
+
+const dir = path.resolve(__dirname, "../integration/server/server/src/services/playerbots");
+const { createPlanner } = require(path.join(dir, "playerBotDirectorPlanner.js"));
+const sighting = require(path.join(dir, "playerBotThreatSightingRuntime.js"));
+
+function snapshot(extra = {}) {
+  const idle = Array.from({ length: 3000 }, (_, i) => ({ id: i + 1, specialty: "mining", corporationID: i < 1500 ? 10 : 20 }));
+  return { now: 1_000_000, tickSeconds: 5, maxOnline: 25000, lagLimitMs: 1000, capFloor: 1000, load: { eventLoopP95Ms: 50 },
+    working: 0, idle, rosterBySpecialty: { mining: 3000 }, workingBySpecialty: {}, ...extra };
+}
+
+test("director: a batch that spent its time waiting does not throttle the next", () => {
+  const planner = createPlanner({ random: () => 0.5 });
+  const ids = planner.plan(snapshot({ lastBatchMs: 30_000 }));
+  assert.ok(ids.length >= 16, `planned ${ids.length}`);
+});
+
+test("director: server lag halves the batch, never below 5", () => {
+  const planner = createPlanner({ random: () => 0.5 });
+  const calm = createPlanner({ random: () => 0.5 }).plan(snapshot()).length;
+  const busy = planner.plan(snapshot({ load: { eventLoopP95Ms: 5_000 } })).length;
+  assert.ok(busy <= Math.ceil(calm / 2) && busy >= 5, `calm ${calm} busy ${busy}`);
+});
+
+test("director: the corporation with fewer pilots working goes first", () => {
+  const planner = createPlanner({ random: () => 0.5 });
+  const ids = planner.plan(snapshot({ rosterByCorp: { 10: 1500, 20: 1500 }, workingByCorp: { 10: 900, 20: 100 } }));
+  const corp20 = ids.filter((id) => id > 1500).length;
+  assert.equal(corp20, ids.length);
+});
+
+test("threat sighting: weak or alone flees a big ship; an outgunning fleet engages; highsec neutrals are watched", () => {
+  const base = { botSize: 2, threatSize: 5, friendlyStrength: 2, threatStrength: 5, isFighter: true, mayOpenFire: true, dangerous: true };
+  assert.equal(sighting.decide(base), "flee");
+  assert.equal(sighting.decide({ ...base, friendlyStrength: 8 }), "engage");
+  assert.equal(sighting.decide({ ...base, friendlyStrength: 20, isFighter: false }), "flee");
+  assert.equal(sighting.decide({ ...base, dangerous: false }), "watch");
+  assert.equal(sighting.decide({ ...base, threatSize: 1, botSize: 3, friendlyStrength: 0 }), "engage");
+  assert.equal(sighting.decide({ ...base, threatSize: 1, botSize: 3, isFighter: false }), "watch");
+});

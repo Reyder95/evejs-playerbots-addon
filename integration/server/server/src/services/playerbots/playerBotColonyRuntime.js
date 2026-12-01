@@ -413,10 +413,165 @@ function planetMeta(planet) {
 }
 
 // Sample the resource map and return the richest point (radians).
+const COLONY_SPOT_POOL_SYMBOL = Symbol.for("evejs.playerbots.computePool.v1");
+const COLONY_SPOT_CACHE_TTL_MS = 60_000;
+const COLONY_SPOT_CACHE_MAX = 512;
+const colonyBestSpotCache = new Map();
+const colonyBestSpotInFlight = new Set();
+
+function getColonyComputePool() {
+  try {
+    const pool = require("./playerBotWorkerPool").getSharedPool();
+    return pool && typeof pool.isEnabled === "function" && pool.isEnabled() && typeof pool.run === "function"
+      ? pool
+      : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function getColonyResourceLayer(runtime, planetID, resourceTypeID, resourceRecord) {
+  if (resourceRecord && resourceRecord.layersByTypeID &&
+      typeof resourceRecord.layersByTypeID === "object") {
+    const layer = resourceRecord.layersByTypeID[String(Number(resourceTypeID) || 0)];
+    if (layer && typeof layer === "object") return layer;
+  }
+  if (runtime && typeof runtime.getResourceLayer === "function") {
+    try {
+      const layer = runtime.getResourceLayer(Number(planetID) || 0, Number(resourceTypeID) || 0);
+      if (layer && typeof layer === "object") return layer;
+    } catch (_) {
+      return null;
+    }
+  }
+  return null;
+}
+
+function getColonyExistingPinsSig(runtime, planetID) {
+  if (!runtime || typeof runtime.listColoniesForPlanet !== "function") return "0";
+  try {
+    const colonies = runtime.listColoniesForPlanet(Number(planetID) || 0);
+    if (!Array.isArray(colonies) || !colonies.length) return "0";
+    let pinCount = 0;
+    for (const colony of colonies) {
+      pinCount += Array.isArray(colony && colony.pins) ? colony.pins.length : 0;
+    }
+    return `${colonies.length}:${pinCount}`;
+  } catch (_) {
+    return "0";
+  }
+}
+
+function buildColonySpotCacheKey(planetID, resourceTypeID, extractorTypeID, layer, existingPinsSig, options = {}) {
+  const spotCount = Array.isArray(layer && layer.hotspots) ? layer.hotspots.length : 0;
+  const eventCount = Array.isArray(layer && layer.depletionEvents) ? layer.depletionEvents.length : 0;
+  const origin = options && options.near ? options.near : null;
+  const maxAngularDistance = Math.max(0, Number(options && options.maxAngularDistance) || 0);
+  const nearSig = origin
+    ? `${Number(origin.latitude).toFixed(6)},${Number(origin.longitude).toFixed(6)},${maxAngularDistance.toFixed(6)}`
+    : "any";
+  return `${Number(planetID) || 0}:${Number(resourceTypeID) || 0}:${Number(extractorTypeID) || 0}:${spotCount}:${eventCount}:${existingPinsSig}:${nearSig}`;
+}
+
+function readColonyBestSpotCache(key, now = Date.now()) {
+  const entry = colonyBestSpotCache.get(key);
+  if (!entry) return null;
+  if (now - entry.at >= COLONY_SPOT_CACHE_TTL_MS) {
+    colonyBestSpotCache.delete(key);
+    return null;
+  }
+  colonyBestSpotCache.delete(key);
+  colonyBestSpotCache.set(key, entry);
+  return { ...entry.spot };
+}
+
+function writeColonyBestSpotCache(key, spot, now = Date.now()) {
+  if (!spot || typeof spot !== "object") return;
+  colonyBestSpotCache.delete(key);
+  while (colonyBestSpotCache.size >= COLONY_SPOT_CACHE_MAX) {
+    colonyBestSpotCache.delete(colonyBestSpotCache.keys().next().value);
+  }
+  colonyBestSpotCache.set(key, { at: now, spot: { ...spot } });
+}
+
+function getPlanetAbundanceMultiplierForWorker() {
+  try {
+    const mod = require("../planet/planetResourceAbundance");
+    const mult = mod && typeof mod.getPlanetResourceAbundanceMultiplier === "function"
+      ? Number(mod.getPlanetResourceAbundanceMultiplier())
+      : 1;
+    return Number.isFinite(mult) && mult > 0 ? mult : 1;
+  } catch (_) {
+    return 1;
+  }
+}
+
+function prewarmColonyBestSpot(planet, resourceTypeID, options = {}) {
+  const pool = getColonyComputePool();
+  if (!pool || !planet) return false;
+  const planetID = Number(planet.itemID) || 0;
+  const typeID = Number(resourceTypeID) || 0;
+  if (!planetID || !typeID) return false;
+  let scheduled = false;
+  try {
+    const runtime = getPlanetRuntime();
+    const resourceTypeIDs = getPlanetaryStaticData().getPlanetResourceTypeIDs(Number(planet.typeID));
+    const resourceRecord = runtime.getOrCreatePlanetResources(planetMeta(planet), resourceTypeIDs);
+    const existingPinsSig = getColonyExistingPinsSig(runtime, planetID);
+    const extractorTypeID = Number(options.extractorTypeID) || 0;
+    const abundanceMultiplier = getPlanetAbundanceMultiplierForWorker();
+    const targetTypes = options.prewarmAllResources
+      ? [...new Set([typeID, ...(Array.isArray(resourceTypeIDs) ? resourceTypeIDs.map(Number) : [])].filter(Boolean))]
+      : [typeID];
+    for (const candidateTypeID of targetTypes) {
+      const layer = getColonyResourceLayer(runtime, planetID, candidateTypeID, resourceRecord);
+      if (!layer) continue;
+      const opts = candidateTypeID === typeID ? options : {};
+      const cacheKey = buildColonySpotCacheKey(planetID, candidateTypeID, extractorTypeID, layer, existingPinsSig, opts);
+      if (readColonyBestSpotCache(cacheKey) || colonyBestSpotInFlight.has(cacheKey)) continue;
+      colonyBestSpotInFlight.add(cacheKey);
+      scheduled = true;
+      const nowMs = Date.now();
+      Promise.resolve(pool.run("colonyFindBestSpot", {
+        planetID,
+        resourceTypeID: candidateTypeID,
+        layer,
+        near: opts.near ? { latitude: Number(opts.near.latitude), longitude: Number(opts.near.longitude) } : null,
+        maxAngularDistance: Math.max(0, Number(opts.maxAngularDistance) || 0),
+        abundanceMultiplier,
+        nowMs,
+      })).then((spot) => {
+        if (spot && Number.isFinite(spot.latitude) && Number.isFinite(spot.longitude)) {
+          writeColonyBestSpotCache(cacheKey, spot, Date.now());
+        }
+      }).catch(() => {}).finally(() => {
+        colonyBestSpotInFlight.delete(cacheKey);
+      });
+    }
+  } catch (_) {
+    return false;
+  }
+  return scheduled;
+}
+
 function findBestSpot(planet, resourceTypeID = PLAN.resourceTypeID, options = {}) {
   const runtime = getPlanetRuntime();
   const resourceTypeIDs = getPlanetaryStaticData().getPlanetResourceTypeIDs(Number(planet.typeID));
-  runtime.getOrCreatePlanetResources(planetMeta(planet), resourceTypeIDs);
+  const resourceRecord = runtime.getOrCreatePlanetResources(planetMeta(planet), resourceTypeIDs);
+  const layer = typeof getColonyResourceLayer === "function"
+    ? getColonyResourceLayer(runtime, Number(planet.itemID), Number(resourceTypeID), resourceRecord)
+    : null;
+  const extractorTypeID = Number(options && options.extractorTypeID) || 0;
+  const existingPinsSig = typeof getColonyExistingPinsSig === "function"
+    ? getColonyExistingPinsSig(runtime, Number(planet.itemID))
+    : "0";
+  const cacheKey = layer && typeof buildColonySpotCacheKey === "function"
+    ? buildColonySpotCacheKey(planet.itemID, resourceTypeID, extractorTypeID, layer, existingPinsSig, options)
+    : null;
+  if (cacheKey) {
+    const cached = readColonyBestSpotCache(cacheKey);
+    if (cached) return cached;
+  }
   let best = { value: -1, latitude: Math.PI / 2, longitude: Math.PI };
   const origin = options.near || null;
   const maxAngularDistance = Math.max(0, Number(options.maxAngularDistance) || 0);
@@ -440,7 +595,11 @@ function findBestSpot(planet, resourceTypeID = PLAN.resourceTypeID, options = {}
     }
     step /= 2;
   }
-  if (best.value <= 0 && origin) return findBestSpot(planet, resourceTypeID);
+  if (best.value <= 0 && origin) return findBestSpot(planet, resourceTypeID, { extractorTypeID });
+  if (cacheKey) {
+    writeColonyBestSpotCache(cacheKey, best);
+    prewarmColonyBestSpot(planet, resourceTypeID, { ...options, extractorTypeID, prewarmAllResources: true });
+  }
   return best;
 }
 
@@ -598,6 +757,9 @@ function saveColonyTarget(operation, bot, solarSystemID, kit, selectedPlanet = n
     ...plan,
   });
   kit.save(operation);
+  if (typeof prewarmColonyBestSpot === "function") {
+    prewarmColonyBestSpot(planet, plan.resourceTypeID, { extractorTypeID: plan.extractorTypeID, prewarmAllResources: true });
+  }
   return planet;
 }
 
@@ -1027,9 +1189,12 @@ async function advanceColony(operation, bot, kit) {
     if (!commandCenter) return kit.block(operation, "review", "Command Center not found in the cargo hold.");
     const buildCandidate = (candidatePlan) => {
       const lines = candidatePlan.extractionLines || [{ resourceTypeID: candidatePlan.resourceTypeID }];
-      const spots = [findBestSpot(planet, lines[0].resourceTypeID)];
+      const spots = [findBestSpot(planet, lines[0].resourceTypeID, {
+        extractorTypeID: lines[0].extractorTypeID || candidatePlan.extractorTypeID,
+      })];
       for (let index = 1; index < lines.length; index += 1) {
         spots.push(findBestSpot(planet, lines[index].resourceTypeID, {
+          extractorTypeID: lines[index].extractorTypeID || candidatePlan.extractorTypeID,
           near: spots[0],
           maxAngularDistance: 0.25,
         }));
@@ -1153,5 +1318,5 @@ module.exports = {
   getCommandCenterTypeID,
   getNetworkPlan,
   hasColonySkill,
-  _testing: { getSystemColonyCoverage, planForOperation, buyOneWithQuoteRefresh },
+  _testing: { getSystemColonyCoverage, planForOperation, buyOneWithQuoteRefresh, findBestSpot, prewarmColonyBestSpot, clearBestSpotCache: () => colonyBestSpotCache.clear() },
 };

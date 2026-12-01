@@ -73,6 +73,43 @@ async function handleIncomingThreat(payload, dependencies = {}) {
   const attackerEntityID = positiveID(attacker && attacker.itemID);
   if (!attackerEntityID) return { handled: false, reason: "attacker-entity-unavailable" };
   let operation = operationRuntime.getOperation(bot.characterID);
+  // A miner, shot by a rat or a pilot, fights with its combat drones and
+  // calls for help; it leaves only when its tank runs low or it has nothing
+  // to fight with (playerBotMinerDefenseRuntime).
+  let minerDefense = dependencies.minerDefense || null;
+  if (!minerDefense) { try { minerDefense = require("./playerBotMinerDefenseRuntime"); } catch (_) { minerDefense = null; } }
+  if (minerDefense && operation && operation.kind === "mine" && ["active", "holding"].includes(operation.status) && minerDefense.enabled()) {
+    const details = { attackerCharacterID: characterIDForEntity(attacker) || null, receivedAtMs: Number(payload.whenMs) || Date.now(),
+      escortCharacterID: positiveID(operation.escortCharacterID) || null };
+    const action = minerDefense.respond(bot, attacker, payload.scene, operation, operationRuntime, details);
+    const escortID = positiveID(operation.escortCharacterID);
+    if (escortID) {
+      try {
+        const escortBot = playerBots.getBotByCharacterID(escortID);
+        const escortOperation = operationRuntime.getOperation(escortID);
+        if (escortBot && escortOperation && escortOperation.kind === "combat" && ["active", "holding"].includes(escortOperation.status)) {
+          const decision = combatRuntime.assessDefensiveResponse(escortBot, attacker, payload.scene, escortOperation);
+          if (decision.action === "engage") operationRuntime.setDefensiveCombatTarget(escortID, attackerEntityID, `protecting miner ${bot.characterName}`);
+          wake(escortID);
+        }
+      } catch (_) { /* the miner fights on its own */ }
+    }
+    wake(bot.characterID);
+    return { handled: true, action: `miner-${action}`, attackerEntityID };
+  }
+  // A pilot (not an NPC) shooting a bot: it calls for help, talks back and,
+  // when its ship can, fights with everything it has instead of running
+  // (playerBotFightBackRuntime). Corp security answers through local defense.
+  if (attacker.session && String(attacker.kind || "").toLowerCase() === "ship" &&
+      !(operation && operation.kind === "fleet-duty")) {
+    let fought = false;
+    try { fought = (dependencies.fightBack || require("./playerBotFightBackRuntime")).respond(bot, attacker, payload.scene, operation); } catch (_) { fought = false; }
+    if (fought) {
+      if (operation && operation.kind === "combat") operationRuntime.setDefensiveCombatTarget(bot.characterID, attackerEntityID, "fighting back");
+      wake(bot.characterID);
+      return { handled: true, action: "fight-back", attackerEntityID };
+    }
+  }
   // Fleet duty answers its own attackers: combat and escort pilots shoot back,
   // and every pilot stays with its fleet commander instead of running home.
   if (operation && operation.kind === "fleet-duty" && ["active", "holding"].includes(operation.status)) {
@@ -82,7 +119,7 @@ async function handleIncomingThreat(payload, dependencies = {}) {
   }
   const pirateNPC = require("./playerBotCombatPolicy").isPirateNpc(attacker);
   const localSettings = require("./playerBotLocalDefenseConfig").get();
-  if (localSettings.enabled && localSettings.systemIDs.includes(Number(payload.scene?.systemID))) {
+  if (localSettings.enabled && localDefenseCovers(localSettings, Number(payload.scene?.systemID))) {
     if (require("./playerBotLocalDefenseAdapter").hasLease(bot.characterID)) {
       wake(bot.characterID);
       return {handled:true,action:"rescue-owner-reassess",attackerEntityID};
@@ -116,7 +153,7 @@ async function handleIncomingThreat(payload, dependencies = {}) {
     // live damage. Reusing an earlier decision would suppress that update.
     // Preserve upstream duplicate reuse outside the configured local policy.
     const adaptiveDefense = localSettings.enabled && localSettings.aggressive === true &&
-      localSettings.systemIDs.includes(Number(payload.scene?.systemID));
+      localDefenseCovers(localSettings, Number(payload.scene?.systemID));
     if (!adaptiveDefense && previous && previous.attackerEntityID === attackerEntityID &&
         assessedAtMs - previous.atMs < NPC_ASSESSMENT_REUSE_MS && assessedAtMs >= previous.atMs) {
       return { handled: true, action: "wake-pve-response", attackerEntityID, reused: true };
@@ -290,7 +327,7 @@ function noteIncomingDamage(scene, attackerEntity, targetEntity, targetSession, 
 module.exports = {
   noteIncomingEwar(scene, attackerEntity, targetEntity, kind) {
     const localSettings = require("./playerBotLocalDefenseConfig").get();
-    if (!localSettings.enabled || !localSettings.systemIDs.includes(Number(scene?.systemID))) return false;
+    if (!localSettings.enabled || !localDefenseCovers(localSettings, Number(scene?.systemID))) return false;
     if (!["scram", "web", "neut"].includes(kind) || targetEntity?.session?._playerBotActor !== true) return false;
     const attacker = resolveAttacker(scene, attackerEntity);
     const characterID = characterIDForEntity(targetEntity), attackerID = positiveID(attacker?.itemID);
@@ -306,3 +343,9 @@ module.exports = {
   noteIncomingDamage,
   _testing: { resolveAttacker, characterIDForEntity },
 };
+
+// Local defense applies in every system unless a list of systems is set.
+function localDefenseCovers(settings, systemID) {
+  const list = (settings && settings.systemIDs) || [];
+  return list.length === 0 || list.includes(Number(systemID));
+}

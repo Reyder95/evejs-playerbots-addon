@@ -118,7 +118,10 @@ function findPendingMiningEscortRequest(bot, options = {}) {
     return null;
   }
   const operationRuntime = require("./playerBotOperationRuntime");
-  const activeOperations = operationRuntime.listActiveOperations();
+  // Read-only: the shared records avoid copying every operation for each
+  // security pilot the director considers.
+  const activeOperations = typeof operationRuntime.listActiveOperationRecords === "function"
+    ? operationRuntime.listActiveOperationRecords() : operationRuntime.listActiveOperations();
   const recentMiningOperations = activeOperations.filter((miningOperation) => {
     if (miningOperation.kind !== "mine" || !["active", "holding"].includes(miningOperation.status) ||
         miningOperation.stage !== "mining" || Number(miningOperation.lastVisiblePirateNpcCount) <= 0 ||
@@ -231,7 +234,7 @@ function ensureMiningEscort(miner, miningOperation) {
         require("./playerBotInterruptRuntime").hasPending(bot.characterID) ||
         require("./playerBotInterruptRuntime").isBusy(bot.characterID)) continue;
     const localSettings = require("./playerBotLocalDefenseConfig").get();
-    if (localSettings.enabled && localSettings.systemIDs.includes(systemID) &&
+    if (localSettings.enabled && localDefenseCovers(localSettings, systemID) &&
         (!localSettings.responderIDs.includes(Number(bot.characterID)) ||
          !require("./playerBotLocalDefenseAdapter").related(bot.characterID, miner.characterID) ||
          Number((require("../character/characterState").getCharacterRecord(bot.characterID) || {}).solarSystemID) !== systemID)) continue;
@@ -285,3 +288,9 @@ module.exports = {
   _testing: { isActiveEscort, systemIDForStation, MINING_RAT_REQUEST_MAX_AGE_MS,
     MINING_ESCORT_ON_GRID_RANGE_METERS },
 };
+
+// Local defense applies in every system unless a list of systems is set.
+function localDefenseCovers(settings, systemID) {
+  const list = (settings && settings.systemIDs) || [];
+  return list.length === 0 || list.includes(Number(systemID));
+}

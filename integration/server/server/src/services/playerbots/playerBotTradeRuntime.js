@@ -23,7 +23,8 @@ const activeTradeBots = new Set();
 // non-Jita stock in the accessible region, but never sell there.
 const JITA_SYSTEM_ID = 30000142;
 
-function stationIsInJita(stationID, worldData = require("../../space/worldData")) {
+let tradeWorldDataRef = null;
+function stationIsInJita(stationID, worldData = tradeWorldDataRef || (tradeWorldDataRef = require("../../space/worldData"))) {
   const station = worldData.getStationByID(Number(stationID));
   if (Number(station && station.solarSystemID) === JITA_SYSTEM_ID) return true;
   let structure = null;
@@ -153,13 +154,40 @@ function readTradeScheduleMarker() {
     : {};
 }
 
-function saveTradeScheduleMarker(marker) {
+async function flushTradeTableDurable(failCode = "PLAYERBOT_TRADE_SCHEDULE_FLUSH_FAILED") {
+  if (process.env.EVEJS_PLAYER_BOTS_DURABLE_ASYNC_FLUSH !== "0" && process.env.EVEJS_MOD_EVEJS_PLAYERBOTS_DURABLE_ASYNC_FLUSH !== "0") {
+    try {
+      const persistenceWorker = require("../../gameStore/persistenceWorker");
+      const gameStore = require("../../gameStore");
+      if (persistenceWorker?.isEnabled?.() === true && typeof gameStore.flushTableDurable === "function") {
+        const flush = await gameStore.flushTableDurable(TABLE);
+        if (!flush || flush.success !== true) throw new Error((flush && flush.errorMsg) || failCode);
+        return;
+      }
+    } catch (err) {
+      if (err && String(err.message || "").includes("FLUSH")) throw err;
+    }
+  }
+  const flush = repo.flushTableSync(TABLE);
+  if (!flush || flush.success !== true) {
+    throw new Error((flush && flush.errorMsg) || failCode);
+  }
+}
+
+function saveTradeScheduleMarker(marker, options = {}) {
   const result = repo.write(TABLE, SCHEDULE_PATH, marker);
   if (!result.success) throw new Error(result.errorMsg || "PLAYERBOT_TRADE_SCHEDULE_WRITE_FAILED");
+  if (options && options.flush === false) return marker;
   const flush = repo.flushTableSync(TABLE);
   if (!flush || flush.success !== true) {
     throw new Error(flush && flush.errorMsg || "PLAYERBOT_TRADE_SCHEDULE_FLUSH_FAILED");
   }
+  return marker;
+}
+
+async function saveTradeScheduleMarkerDurable(marker) {
+  saveTradeScheduleMarker(marker, { flush: false });
+  await flushTradeTableDurable("PLAYERBOT_TRADE_SCHEDULE_FLUSH_FAILED");
   return marker;
 }
 
@@ -607,7 +635,7 @@ async function scheduleTradeTasks(bots, cycleID) {
   if (String(previousMarker.lastCycleID || "") === normalizedCycleID) {
     return { scheduled: 0, autoSellScheduled: 0, autoBuyScheduled: 0, skippedReplay: true, quoteFailures: 0 };
   }
-  saveTradeScheduleMarker({
+  await saveTradeScheduleMarkerDurable({
     lastCycleID: normalizedCycleID,
     markedAt: new Date().toISOString(),
   });
@@ -648,7 +676,7 @@ async function scheduleTradeTasks(bots, cycleID) {
     );
     if (quantity <= 0) continue;
 
-    const task = tasks.enqueueTask({
+    const task = await (typeof tasks.enqueueTaskDurable === "function" ? tasks.enqueueTaskDurable : tasks.enqueueTask)({
       kind: "playerbot.trade.autosell",
       capability: "trade",
       resourceOwnerCharacterID: Number(bot.characterID),
@@ -700,7 +728,7 @@ async function scheduleTradeTasks(bots, cycleID) {
       continue;
     }
 
-    const task = tasks.enqueueTask({
+    const task = await (typeof tasks.enqueueTaskDurable === "function" ? tasks.enqueueTaskDurable : tasks.enqueueTask)({
       kind: "playerbot.trade.autobuy",
       capability: "trade",
       resourceOwnerCharacterID: Number(bot.characterID),

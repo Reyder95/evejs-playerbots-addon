@@ -10,7 +10,6 @@ const { cloneValue: cloneJsonValue } = require("../../common/clone");
 const {
   createTableRepository,
 } = require(path.join(__dirname, "../../gameStore/tableRepository"));
-const gameStore = require(path.join(__dirname, "../../gameStore"));
 const {
   isRetiredMissionTemplateIdentifier,
 } = require(path.join(__dirname, "../../config/productionMissionPolicy"));
@@ -88,23 +87,12 @@ let coldPendingSiteHazardEntries = null;
 // Only reuse the cache as a persistence mirror after a fully successful write.
 let persistedMirrorTrusted = false;
 
-// The durable copy comes from gameStore memory (see gameStore.readDurable), not a
-// SQLite read back through the instance view.
+// A private copy of the stored table value. This process owns the table, so the
+// store's memory holds every write, including those the next save slot will write.
 function readPersistedTable(table, pathArg) {
-  if (repo && typeof repo.readPersisted === "function") {
-    return repo.readPersisted(table, pathArg);
-  }
-  if (gameStore && typeof gameStore.readDurable === "function") {
-    return gameStore.readDurable(table, pathArg);
-  }
-  if (gameStore && typeof gameStore.readPersisted === "function") {
-    return gameStore.readPersisted(table, pathArg);
-  }
-  return {
-    success: false,
-    errorMsg: "DUNGEON_DURABLE_READ_UNAVAILABLE",
-    data: null,
-  };
+  const result = repo.read(table, pathArg);
+  if (!result || result.success !== true) return result;
+  return { ...result, data: cloneValue(result.data) };
 }
 
 function toInt(value, fallback = 0) {
@@ -768,11 +756,9 @@ function peekPendingSiteHazardEntry(instanceID) {
   return peekPendingSiteHazardIndex().get(Math.max(0, toInt(instanceID, 0))) || null;
 }
 
-// Preserve per-row persistence for shared dungeon users. A normal
-// mutation only updates the changed instance/scalar rows and lets gameStore's
-// worker flush them asynchronously. Callers that explicitly request durability
-// add one synchronous table flush, but never replace the table root or read the
-// full table back on the event loop.
+// Preserve per-row persistence for shared dungeon users. A mutation only
+// updates the changed instance/scalar rows and lets gameStore's save slot write
+// them. It never replaces the table root or reads the full table back.
 function readPersistedDiffPath(state, pathSuffix) {
   const segments = String(pathSuffix || "").split("/").filter(Boolean);
   let current = state;
@@ -789,7 +775,7 @@ function readPersistedDiffPath(state, pathSuffix) {
   return { exists: true, value: cloneValue(current) };
 }
 
-function rollbackPersistedDiff(currentState, pathSuffixes, options = {}) {
+function rollbackPersistedDiff(currentState, pathSuffixes) {
   const errors = [];
   const uniquePaths = [...new Set(pathSuffixes)].reverse();
   for (const pathSuffix of uniquePaths) {
@@ -816,29 +802,8 @@ function rollbackPersistedDiff(currentState, pathSuffixes, options = {}) {
     }
   }
 
-  let flushResult = null;
-  if (
-    errors.length === 0 &&
-    options.durable === true &&
-    repo &&
-    typeof repo.flushTableSync === "function"
-  ) {
-    try {
-      flushResult = repo.flushTableSync(DUNGEON_RUNTIME_TABLE);
-    } catch (error) {
-      flushResult = {
-        success: false,
-        errorMsg: error && error.message || "ROLLBACK_FLUSH_THROWN",
-      };
-    }
-    if (!flushResult || flushResult.success !== true) {
-      errors.push(`flush:${flushResult && flushResult.errorMsg || "ROLLBACK_FLUSH_FAILED"}`);
-    }
-  }
-
   return {
     success: errors.length === 0,
-    durable: Boolean(flushResult && flushResult.success === true),
     errors,
   };
 }
@@ -848,11 +813,8 @@ function buildPersistedDiffFailure(
   cause,
   currentState,
   pathSuffixes,
-  options = {},
 ) {
-  const rollback = rollbackPersistedDiff(currentState, pathSuffixes, {
-    durable: options.durable === true,
-  });
+  const rollback = rollbackPersistedDiff(currentState, pathSuffixes);
   return {
     changed: 0,
     success: false,
@@ -969,7 +931,6 @@ function applyPersistedDiff(nextState, options = {}, knownCurrentState = null, c
         error && error.message,
         current,
         affectedPaths,
-        options,
       );
     }
     if (!writeResult || writeResult.success !== true) {
@@ -978,7 +939,6 @@ function applyPersistedDiff(nextState, options = {}, knownCurrentState = null, c
         writeResult && writeResult.cause,
         current,
         affectedPaths,
-        options,
       );
     }
   }
@@ -992,7 +952,6 @@ function applyPersistedDiff(nextState, options = {}, knownCurrentState = null, c
         error && error.message,
         current,
         affectedPaths,
-        options,
       );
     }
     if (!(
@@ -1004,56 +963,16 @@ function applyPersistedDiff(nextState, options = {}, knownCurrentState = null, c
         null,
         current,
         affectedPaths,
-        options,
       );
     }
   }
 
   const changed = writes.length + removes.length;
-  if (options.durable !== true) {
-    persistedMirrorTrusted = true;
-    return {
-      changed,
-      success: true,
-      durable: false,
-      unchanged: changed === 0,
-    };
-  }
-  if (!repo || typeof repo.flushTableSync !== "function") {
-    return buildPersistedDiffFailure(
-      "DUNGEON_DURABLE_COMMIT_UNAVAILABLE",
-      null,
-      current,
-      affectedPaths,
-      options,
-    );
-  }
-  let flushResult;
-  try {
-    flushResult = repo.flushTableSync(DUNGEON_RUNTIME_TABLE);
-  } catch (error) {
-    return buildPersistedDiffFailure(
-      "DUNGEON_RUNTIME_STATE_FLUSH_FAILED",
-      error && error.message,
-      current,
-      affectedPaths,
-      options,
-    );
-  }
-  if (!flushResult || flushResult.success !== true) {
-    return buildPersistedDiffFailure(
-      flushResult && flushResult.errorMsg || "DUNGEON_RUNTIME_STATE_FLUSH_FAILED",
-      null,
-      current,
-      affectedPaths,
-      options,
-    );
-  }
   persistedMirrorTrusted = true;
   return {
     changed,
     success: true,
-    durable: true,
+    durable: options.durable === true,
     unchanged: changed === 0,
   };
 }

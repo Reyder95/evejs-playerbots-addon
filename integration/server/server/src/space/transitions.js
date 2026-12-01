@@ -77,7 +77,6 @@ const {
   clearDeferredDockedShipSessionChange,
   flushCharacterSessionNotificationPlan,
   getCharacterRecord,
-  peekCharacterRecord,
   getCharacterShips,
   findCharacterShip,
   getActiveShipRecord,
@@ -95,7 +94,6 @@ const {
   listContainerItems,
   moveShipToSpace,
   moveShipToSpaceIdempotent,
-  getShipSpaceMoveReceipt,
   dockShipToLocation,
   dockShipToStation,
   normalizeShipConditionState,
@@ -1079,19 +1077,6 @@ function beginTransition(session, kind, targetID = 0, options = {}) {
     return false;
   }
 
-  // An accepted gate handoff may still need its character checkpoint. Settle
-  // that intent before another location-changing action can replace the ship
-  // location used to recover it. Never inspect it during an in-flight handoff.
-  if (options[SHIP_DESTRUCTION_ABYSSAL_TRANSITION_BYPASS] !== true &&
-      peekCharacterRecord(session.characterID)?.careerPendingGateArrival) {
-    const arrival = require("../services/career/careerExplorationSources")
-      .reconcileGateArrival(session.characterID);
-    if (!arrival?.success) {
-      log.warn(`[SpaceTransition] Pending stargate arrival prevents ${kind}: ${arrival?.errorMsg}`);
-      return false;
-    }
-  }
-
   session._transitionState = {
     kind,
     transitionID: String(transitionIDProvider()),
@@ -1858,23 +1843,6 @@ function completeStargateJump(
     };
   }
 
-  const gateCareerSource = require("../services/career/careerExplorationSources");
-  const priorArrival = gateCareerSource.reconcileGateArrival(session.characterID);
-  if (!priorArrival?.success) {
-    endTransition(session, "stargate-jump");
-    return priorArrival;
-  }
-  const preparedArrival = gateCareerSource.prepareGateArrival(session.characterID, {
-    transitionID: session._transitionState.transitionID,
-    shipID: activeShip.itemID,
-    sourceSystemID: sourceGate.solarSystemID,
-    destinationSystemID: destinationGate.solarSystemID,
-  });
-  if (!preparedArrival?.success) {
-    endTransition(session, "stargate-jump");
-    return preparedArrival;
-  }
-
   const spawnState = buildGateSpawnState(destinationGate, activeShip);
   const sourceSimTimeMs =
     session && session._space
@@ -1901,26 +1869,14 @@ function completeStargateJump(
     lifecycleReason: "stargate-jump",
   });
 
-  const move = preparedArrival.skipped ? moveShipToSpace : moveShipToSpaceIdempotent;
-  let moveResult = move(activeShip.itemID, destinationGate.solarSystemID, {
+  const moveResult = moveShipToSpace(activeShip.itemID, destinationGate.solarSystemID, {
     position: spawnState.position,
     direction: spawnState.direction,
     velocity: { x: 0, y: 0, z: 0 },
     speedFraction: 0,
     mode: "STOP",
     targetPoint: spawnState.position,
-  }, preparedArrival.identity, { nullifierCooldowns });
-  if (!moveResult.success && moveResult.mutationResult?.success) {
-    // The inventory command may have committed before its acknowledgement was
-    // lost. Preserve the exact native move result; reconciliation reads its
-    // durable receipt before deciding whether arrival can be presented.
-    gateCareerSource.reconcileGateArrival(session.characterID);
-    // Successful reconciliation may only be holding an in-flight intent, or
-    // may already have cleared it. Only the exact permanent inventory receipt
-    // proves that this ambiguous movement was actually accepted.
-    const proof = getShipSpaceMoveReceipt(preparedArrival.identity);
-    if (proof?.success && proof.found && proof.durable === true) moveResult = moveResult.mutationResult;
-  }
+  }, undefined, { nullifierCooldowns });
   if (!moveResult.success) {
     endTransition(session, "stargate-jump");
     return moveResult;
@@ -1941,16 +1897,16 @@ function completeStargateJump(
     },
   );
 
-  const arrivalCheckpoint = gateCareerSource.reconcileGateArrival(session.characterID);
-  if (!arrivalCheckpoint?.success && arrivalCheckpoint?.arrived !== true) {
+  const updateResult = updateCharacterRecord(session.characterID, (record) =>
+    buildLocationIdentityPatch(record, destinationGate.solarSystemID, {
+      stationID: null,
+      structureID: null,
+    }),
+    { expectedLocationTransitionReason: "stargate-jump" },
+  );
+  if (!updateResult.success) {
     endTransition(session, "stargate-jump");
-    return arrivalCheckpoint;
-  }
-  if (!arrivalCheckpoint.success) {
-    // The ship owner durably accepted arrival. Keep its prepared character
-    // receipt and finish presentation; AIR queries/reconnect replay the same
-    // transition instead of stranding the pilot or inventing another jump.
-    log.warn(`[SpaceTransition] Accepted stargate arrival awaits career checkpoint: ${arrivalCheckpoint.errorMsg}`);
+    return updateResult;
   }
 
   const previousLocalChannelID = Number(
@@ -2098,8 +2054,7 @@ function createStargateDestinationCheck(systemID) {
       }
       return 0;
     } catch (error) {
-      const retryableSaveFailure = error.code === "DYNAMIC_RESOURCE_FLUSH_ERROR" ||
-        (error.orbitalPositionMigration && error.code === "FLUSH_ERROR");
+      const retryableSaveFailure = error.orbitalPositionMigration && error.code === "FLUSH_ERROR";
       if (!retryableSaveFailure || attempts >= STARGATE_JUMP_DESTINATION_MAX_ATTEMPTS) throw error;
       log.warn(`[SpaceTransition] Retrying stargate destination system=${systemID} after attempt ${attempts}: ${error.message}`);
       return STARGATE_JUMP_DESTINATION_RETRY_DELAY_MS;
@@ -3177,7 +3132,7 @@ function ejectSession(session, options = {}) {
     };
   }
 
-  if (!beginTransition(session, "eject", activeShip.itemID, options)) {
+  if (!beginTransition(session, "eject", activeShip.itemID)) {
     return {
       success: false,
       errorMsg: "EJECT_IN_PROGRESS",
@@ -4253,12 +4208,6 @@ function rebuildDockedSessionAtStation(session, stationID, options = {}) {
   }
 
   const capsuleShip = capsuleResult.data;
-  // Recovery must persist a newly provisioned capsule before the character
-  // points at it. A restart can then reuse the same destination capsule.
-  if (options.durableRecovery === true) {
-    const flush = require("../gameStore").flushTableSync("items");
-    if (!flush.success) return flush;
-  }
   if (options.homeCloneSelfDestructGeneration) {
     require("../services/character/homeStationSelfDestructRuntime").recordReplacementCapsule(
       session.characterID, options.homeCloneSelfDestructGeneration, capsuleShip,
@@ -4317,14 +4266,6 @@ function rebuildDockedSessionAtStation(session, stationID, options = {}) {
     return updateResult;
   }
 
-  if (options.airDeathKey || options.durablePodDeathKey) {
-    const flushed = require("../gameStore").flushTableSync("characters");
-    if (!flushed.success) {
-      const rolledBack = updateCharacterRecord(session.characterID, () => currentRecord);
-      return rolledBack.success ? flushed : rolledBack;
-    }
-  }
-
   const applyResult = applyCharacterToSession(session, session.characterID, {
     emitNotifications: false,
     logSelection: options.logSelection !== false,
@@ -4346,7 +4287,6 @@ function rebuildDockedSessionAtStation(session, stationID, options = {}) {
         emitNotifications: false,
         logSelection: false,
         repairExistingShip: true,
-        durableRecovery: options.durableRecovery === true,
         logLabel: options.newbieShipLogLabel || "PodRespawn",
       });
       if (!newbieShipResult.success) {
@@ -5147,7 +5087,7 @@ function jumpSessionToSolarSystem(session, solarSystemID, options = {}) {
       deferUniverseSiteReconcile: true,
       universeSiteReconcileReason: "solar-jump",
     });
-    if (replayTransfer && (!attachedShip || !require("../gameStore").flushTableSync("characters").success)) {
+    if (replayTransfer && !attachedShip) {
       return { success: false, errorMsg: "VOID_REPLAY_TRANSFER_PENDING" };
     }
     presentCynosuralArrival(session, moveResult.data.itemID, options.cynosuralArrivalEffectGuid);
@@ -5542,6 +5482,7 @@ module.exports = {
   stopPendingTransitionsForShutdown,
   repairSameSceneSessionViewState,
   sendMachoObjectDisconnects,
+  sendPodOrCorvetteAssembly,
 };
 module.exports._testing = {
   schedulePendingTransitionTimer,

@@ -119,10 +119,7 @@ function allocateMarketSagaIDDurable() {
   if (!writeResult.success) {
     return { success: false, errorMsg: writeResult.errorMsg || "WRITE_ERROR" };
   }
-  const flushResult = flushEscrowTableSync();
-  return flushResult.success
-    ? { success: true, sagaID, idempotencyNamespace }
-    : { success: false, errorMsg: flushResult.errorMsg || "FLUSH_ERROR" };
+  return { success: true, sagaID, idempotencyNamespace };
 }
 
 function getEscrowRecord(orderId) {
@@ -162,19 +159,8 @@ function putEscrowRecord(record) {
   return result;
 }
 
-function flushEscrowTableSync() {
-  return database.flushTableSync(TABLE);
-}
-
 function putEscrowRecordDurable(record) {
-  const writeResult = putEscrowRecord(record);
-  if (!writeResult.success) {
-    return writeResult;
-  }
-  const flushResult = flushEscrowTableSync();
-  return flushResult.success
-    ? { success: true, errorMsg: null, flushed: true }
-    : { success: false, errorMsg: flushResult.errorMsg || "FLUSH_ERROR" };
+  return putEscrowRecord(record);
 }
 
 function removeEscrowRecord(orderId) {
@@ -192,14 +178,7 @@ function removeEscrowRecord(orderId) {
 }
 
 function removeEscrowRecordDurable(orderId) {
-  const removeResult = removeEscrowRecord(orderId);
-  if (!removeResult.success) {
-    return removeResult;
-  }
-  const flushResult = flushEscrowTableSync();
-  return flushResult.success
-    ? { success: true, errorMsg: null, flushed: true }
-    : { success: false, errorMsg: flushResult.errorMsg || "FLUSH_ERROR" };
+  return removeEscrowRecord(orderId);
 }
 
 module.exports = {

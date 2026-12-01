@@ -37,12 +37,12 @@ const MAX_BOTS_PER_PLAYER_CORPORATION = Number.isInteger(configuredCorpLimit) &&
 const DEFAULT_ROSTER_SEED_BATCH_SIZE = 5;
 const MAX_ROSTER_SEED_BATCH_SIZE = 25;
 const SPECIALTIES = Object.freeze([
-  { id: "trade", name: "Trade", corpName: "EVEJS Independent Traders" },
-  { id: "industry", name: "Industry", corpName: "EVEJS Industrial Union" },
-  { id: "planetary", name: "Planetary", corpName: "EVEJS Planetary Combine" },
-  { id: "security", name: "Security", corpName: "EVEJS Security Fleet" },
-  { id: "piracy", name: "Piracy", corpName: "EVEJS Freebooters" },
-  { id: "sovereignty", name: "Sovereignty", corpName: "EVEJS Frontier Compact" },
+  { id: "trade", name: "Trade", corpName: "Independent Traders" },
+  { id: "industry", name: "Industry", corpName: "Industrial Union" },
+  { id: "planetary", name: "Planetary", corpName: "Planetary Combine" },
+  { id: "security", name: "Security", corpName: "Security Fleet" },
+  { id: "piracy", name: "Piracy", corpName: "Freebooters" },
+  { id: "sovereignty", name: "Sovereignty", corpName: "Frontier Compact" },
 ]);
 const CORP_INVITED_BY_CORPORATION = 8;
 const CORP_ACCEPTED_BY_CHARACTER = 2;
@@ -72,6 +72,40 @@ function readBots() {
     ? result.data
     : {};
 }
+
+let identityDirectoryCache = null;
+function identityDirectory() {
+  if (!botProfilesCache) loadBotProfiles();
+  const store = require("../../gameStore");
+  const generation = typeof store.getTableWriteGeneration === "function"
+    ? store.getTableWriteGeneration("characters") : null;
+  const characters = typeof store.readShared === "function"
+    ? store.readShared("characters", "/")
+    : store.read("characters", "/");
+  const root = characters && characters.success ? characters.data : null;
+  if (generation !== null && identityDirectoryCache &&
+      identityDirectoryCache.profiles === botProfilesCache &&
+      identityDirectoryCache.generation === generation && identityDirectoryCache.root === root) {
+    return identityDirectoryCache;
+  }
+  const profiles = botProfilesCache;
+  const bots = hydrateBotProfiles(profiles, true);
+  const owners = new Set();
+  const byExactName = new Map();
+  for (const bot of bots) {
+    const lowerName = typeof bot.characterName === "string" ? bot.characterName.toLocaleLowerCase() : "";
+    if (lowerName) {
+      byExactName.set(lowerName, byExactName.has(lowerName) ? null : bot);
+    }
+    for (const value of [bot.characterID, bot.specialtyCorporationID, bot.corporationID]) {
+      const id = Number(value) || 0;
+      if (id > 0) owners.add(id);
+    }
+  }
+  // Capture before hydration: normalization writes must invalidate this snapshot.
+  return (identityDirectoryCache = { profiles, generation, root, bots, owners, byExactName });
+}
+function getMarketBotOwnerIDs() { return new Set(identityDirectory().owners); }
 
 function listBots() {
   if (!botProfilesCache) loadBotProfiles();
@@ -107,10 +141,17 @@ function hasBotProfile(characterID) {
   return botProfilesByCharacterID.has(Number(characterID));
 }
 
+let planningRosterCacheProfiles = null;
+let planningRosterCacheBotsGen = null;
+let planningRosterCacheCharsGen = null;
+let planningRosterCacheHasCharsRoot = false;
+let planningRosterCacheCharsRoot = null;
+
 function hydrateBotProfiles(profiles, freeze) {
-  const { readSharedCharacterRecord } = require("../character/characterState");
+  const charMod = require("../character/characterState");
+  const readLite = charMod.peekCharacterRecord || charMod.readSharedCharacterRecord || charMod.getCharacterRecord;
   return profiles.map((record) => {
-    const character = readSharedCharacterRecord(record.characterID) || {};
+    const character = (typeof readLite === "function" ? readLite(record.characterID) : null) || {};
     const bot = {
       ...record,
       characterName: character.characterName || record.characterName || `Bot ${record.characterID}`,
@@ -121,13 +162,45 @@ function hydrateBotProfiles(profiles, freeze) {
 }
 
 function getPlanningRoster() {
+  let store = null;
+  try { store = require("../../gameStore"); } catch (_) { store = null; }
+  const hasGenFn = Boolean(store && typeof store.getTableWriteGeneration === "function");
+  const botsGen = hasGenFn ? store.getTableWriteGeneration("playerBots") : null;
+  const charsGen = hasGenFn ? store.getTableWriteGeneration("characters") : null;
+  const hasWriteGen = Number.isFinite(botsGen) && Number.isFinite(charsGen);
+  const charsRead = hasWriteGen
+    ? (typeof store.readShared === "function"
+        ? store.readShared("characters", "/")
+        : typeof store.read === "function"
+          ? store.read("characters", "/")
+          : null)
+    : null;
+  const hasCharsRoot = Boolean(charsRead && charsRead.success);
+  const charsRoot = hasCharsRoot ? charsRead.data : null;
   const now = Date.now();
-  if (planningRosterCache && now - planningRosterCacheAt < PLANNING_ROSTER_CACHE_TTL_MS) {
-    return planningRosterCache;
+  if (planningRosterCache) {
+    if (hasWriteGen) {
+      if (!botProfilesCache) loadBotProfiles();
+      if (
+        planningRosterCacheProfiles === botProfilesCache &&
+        planningRosterCacheBotsGen === botsGen &&
+        planningRosterCacheCharsGen === charsGen &&
+        (!hasCharsRoot || (planningRosterCacheHasCharsRoot && planningRosterCacheCharsRoot === charsRoot))
+      ) {
+        return planningRosterCache;
+      }
+    } else if (now - planningRosterCacheAt < PLANNING_ROSTER_CACHE_TTL_MS) {
+      return planningRosterCache;
+    }
   }
   if (!botProfilesCache) loadBotProfiles();
   planningRosterCache = Object.freeze(hydrateBotProfiles(botProfilesCache, true));
   planningRosterCacheAt = now;
+  planningRosterCacheProfiles = botProfilesCache;
+  planningRosterCacheBotsGen = botsGen;
+  planningRosterCacheCharsGen = charsGen;
+  planningRosterCacheHasCharsRoot = hasCharsRoot;
+  planningRosterCacheCharsRoot = charsRoot;
   return planningRosterCache;
 }
 
@@ -142,8 +215,9 @@ function getBotByCharacterID(characterID) {
   ensureBotProfileIndex();
   const record = botProfilesByCharacterID && botProfilesByCharacterID.get(id);
   if (!record) return null;
-  const { readSharedCharacterRecord } = require("../character/characterState");
-  const character = readSharedCharacterRecord(id) || {};
+  const charMod = require("../character/characterState");
+  const readLite = charMod.peekCharacterRecord || charMod.readSharedCharacterRecord || charMod.getCharacterRecord;
+  const character = (typeof readLite === "function" ? readLite(id) : null) || {};
   return {
     ...record,
     characterName: character.characterName || record.characterName || `Bot ${id}`,
@@ -151,7 +225,14 @@ function getBotByCharacterID(characterID) {
   };
 }
 
+const noFlushBotRepo = {
+  write: (table, pth, data) => repo.write(table, pth, data),
+  flushTableSync: () => ({ success: true, flushed: false }),
+};
 function saveBot(record, options = {}) {
+  return saveBotWithRepo(record, options, options && options.flush === false ? noFlushBotRepo : repo);
+}
+function saveBotWithRepo(record, options = {}, repo) {
   const characterID = Number(record && record.characterID);
   if (!Number.isSafeInteger(characterID) || characterID <= 0) {
     throw new Error("PLAYERBOT_CHARACTER_ID_REQUIRED");
@@ -186,7 +267,7 @@ function removeBotRecord(characterID) {
   return result && result.success === false ? result : { success: true };
 }
 
-function setBotAutonomyState(characterID, state = {}) {
+function setBotAutonomyState(characterID, state = {}, options = {}) {
   const normalizedCharacterID = Number(characterID) || 0;
   if (!Number.isSafeInteger(normalizedCharacterID) || normalizedCharacterID <= 0) {
     return { success: false, message: "PLAYERBOT_CHARACTER_ID_REQUIRED" };
@@ -208,7 +289,12 @@ function setBotAutonomyState(characterID, state = {}) {
     next.lastTaskAssignedAtMs = Math.max(0, Math.trunc(Number(state.lastTaskAssignedAtMs)));
   }
   if (typeof state.lastTaskID === "string") next.lastTaskID = state.lastTaskID;
-  saveBot(next);
+  const saveOptions = options && typeof options === "object" && Object.prototype.hasOwnProperty.call(options, "flush")
+    ? options
+    : typeof state.flush === "boolean"
+      ? { ...(options && typeof options === "object" ? options : {}), flush: state.flush }
+      : options;
+  saveBot(next, saveOptions);
   return { success: true, bot: next };
 }
 
@@ -376,7 +462,9 @@ function createBotSession(bot, character = getCharacterRecord(bot.characterID)) 
 // minute; a change of corporation or docking location always reads again.
 // EveJS still checks persisted authority when a corporation action runs.
 const BOT_ROLE_STATE_REUSE_MS = 60_000;
-const BOT_ROLE_STATE_MAX_ENTRIES = 5_000;
+// Room for the largest roster: a full cache used to be cleared on the next
+// insert, so with 5,000 bots online nearly every lookup missed.
+const BOT_ROLE_STATE_MAX_ENTRIES = 20_000;
 const botRoleStateCache = new Map();
 
 function readBotCorporationRoleState(corporationID, characterID, record) {
@@ -388,7 +476,10 @@ function readBotCorporationRoleState(corporationID, characterID, record) {
     return cached.roleState;
   }
   const roleState = getCorporationSessionRoleState(corporationID, characterID);
-  if (botRoleStateCache.size >= BOT_ROLE_STATE_MAX_ENTRIES) botRoleStateCache.clear();
+  botRoleStateCache.delete(characterID);
+  if (botRoleStateCache.size >= BOT_ROLE_STATE_MAX_ENTRIES) {
+    botRoleStateCache.delete(botRoleStateCache.keys().next().value);
+  }
   botRoleStateCache.set(characterID, { corporationID, locationKey, readAtMs: now, roleState });
   return roleState;
 }
@@ -527,7 +618,8 @@ function createBotInTeam(specialty, corporationID, founder = false, shardIndex =
     !findCorporationByFoundingOperationID(foundingOperationIDForShard(specialty.id, shardIndex));
   const selectedName = newCorporation
     ? require("./playerBotNameLibraryRuntime").getRuntime().chooseName(origin?.raceID || 1, "corporations") ||
-      require("./playerBotSciFiCorporationNames").chooseCorporationName()
+      require("./playerBotSciFiCorporationNames").chooseCorporationName() ||
+      require("./playerBotSciFiCorporationNames").generateCorporationName(specialty.id)
     : null;
   const characterResult = require("../character/charService").createPlayerBotCharacter(
     characterName,
@@ -889,11 +981,16 @@ function getStatusMessage() {
 function resolveBot(query) {
   const normalized = String(query || "").trim().toLocaleLowerCase();
   if (!normalized) return null;
-  const bots = listBots();
-  const exact = bots.find((bot) => bot.characterName.toLocaleLowerCase() === normalized);
-  if (exact) return exact;
+  const directory = identityDirectory();
+  const exactHit = directory.byExactName.get(normalized);
+  if (exactHit) return { ...exactHit };
+  const bots = directory.bots;
+  if (exactHit === null) {
+    const exactDup = bots.find((bot) => bot.characterName.toLocaleLowerCase() === normalized);
+    if (exactDup) return { ...exactDup };
+  }
   const matches = bots.filter((bot) => bot.characterName.toLocaleLowerCase().includes(normalized));
-  return matches.length === 1 ? matches[0] : null;
+  return matches.length === 1 ? { ...matches[0] } : null;
 }
 
 function getSessionCharacterID(session) {
@@ -938,6 +1035,76 @@ function inviteBotToPlayerCorporation(session, botQuery) {
   return acceptBotCorporationInvitation(getCorpService(), session, bot, targetCorporationID, true);
 }
 
+// Bot corporations founded before name generation existed were called
+// "EVEJS <specialty> <n>" (and their seeded alliances "... Dominion"). Give
+// each bot-run one a generated name and ticker; player corporations are left
+// alone. Idempotent: nothing matches once renamed.
+function renameLegacyBotCorporations() {
+  const names = require("./playerBotSciFiCorporationNames");
+  const runtimeState = require("../corporation/corporationRuntimeState");
+  const corporationState = require("../corporation/corporationState");
+  const { readSharedCharacterRecord } = require("../character/characterState");
+  const ids = new Set();
+  for (const profile of listBotProfiles()) {
+    const character = readSharedCharacterRecord(Number(profile.characterID)) || {};
+    const id = Number(character.corporationID || profile.corporationID) || 0;
+    if (id && !corporationState.isNpcCorporationID(id)) ids.add(id);
+  }
+  const renamed = [];
+  for (const corporationID of ids) {
+    const record = getCorporationRecord(corporationID);
+    if (!record || record.deleted || !names.isLegacyName(record.corporationName)) continue;
+    if (!repo.read(TABLE, `/${Number(record.ceoID)}`).success) continue; // player-run
+    const specialty = SPECIALTIES.find((entry) => String(record.corporationName).toLowerCase().includes(entry.corpName.toLowerCase()));
+    const chosen = names.generateCorporationName(specialty ? specialty.id : "");
+    if (!chosen) continue;
+    const result = runtimeState.updateCorporationRecord(corporationID, { corporationName: chosen.name, tickerName: chosen.ticker });
+    if (!result.success) continue;
+    renamed.push([record.corporationName, chosen.name]);
+    const allianceID = Number(record.allianceID) || 0;
+    const alliance = allianceID ? corporationState.getAllianceRecord(allianceID) : null;
+    if (alliance && names.isLegacyName(alliance.allianceName) &&
+        Number(alliance.executorCorpID || alliance.executorCorporationID || corporationID) === corporationID) {
+      const allianceName = `${chosen.name} Dominion`;
+      const shortName = names.tickerCandidates(allianceName).find((candidate) =>
+        !corporationState.findAllianceByShortName(candidate) && !corporationState.findCorporationByTickerName(candidate));
+      if (!corporationState.findAllianceByExactName(allianceName)) {
+        runtimeState.updateAllianceRecord(allianceID, { allianceName, ...(shortName ? { shortName } : {}) });
+      }
+    }
+  }
+  if (renamed.length) {
+    require("../../utils/logger").info(`[PlayerBots] Renamed ${renamed.length} legacy bot corporations: ${renamed.map(([from, to]) => `${from} -> ${to}`).join(", ")}`);
+  }
+  return renamed;
+}
+
+// Bots never relinquish roles on their own (a player would before quitting), so a
+// non-CEO bot in a bot-run corporation drops its roles and titles when it accepts
+// an invitation elsewhere. Corporations run by players keep their role control.
+function releaseBotCorporationRoles(corporationID, characterID) {
+  const runtimeState = require("../corporation/corporationRuntimeState");
+  const corporation = getCorporationRecord(corporationID);
+  const ceoID = Number(corporation?.ceoID || 0);
+  if (!ceoID || ceoID === characterID || !repo.read(TABLE, `/${ceoID}`).success) return false;
+  const member = runtimeState.getCorporationMember(corporationID, characterID);
+  if (!member) return false;
+  const fields = ["roles", "grantableRoles", "rolesAtHQ", "grantableRolesAtHQ", "rolesAtBase",
+    "grantableRolesAtBase", "rolesAtOther", "grantableRolesAtOther"];
+  const held = fields.some((field) => String(member[field] ?? "0") !== "0") || Number(member.titleMask || 0) !== 0;
+  if (!held) return false;
+  runtimeState.updateCorporationRuntime(corporationID, (runtime) => {
+    const row = runtime.members?.[String(characterID)];
+    if (row) {
+      for (const field of fields) row[field] = "0";
+      row.titleMask = 0;
+    }
+    return runtime;
+  });
+  runtimeState.syncMemberStateToCharacterRecord(corporationID, characterID);
+  return true;
+}
+
 function acceptBotCorporationInvitation(service, session, bot, targetCorporationID, resetTask = false) {
   const { isNpcCorporationID } = require("../corporation/corporationState");
   const { getCorporationRuntime } = require("../corporation/corporationRuntimeState");
@@ -961,8 +1128,17 @@ function acceptBotCorporationInvitation(service, session, bot, targetCorporation
     }
     const botSession = createBotSession(bot);
     if (!isNpcCorporationID(character.corporationID)) {
+      releaseBotCorporationRoles(Number(character.corporationID), characterID);
       const [canLeave, reason] = service.Handle_CanLeaveCurrentCorporation([], botSession);
-      if (!canLeave) return { success: false, ineligible: true, message: reason || "The bot cannot leave its corporation." };
+      if (!canLeave) {
+        const source = getCorporationRecord(Number(character.corporationID));
+        const message = reason === "CrpCEOCanNotQuit"
+          ? `${bot.characterName} is the CEO of ${source?.corporationName || "its corporation"} and cannot leave it.`
+          : reason === "CrpCantQuitNotInStasis"
+            ? `${bot.characterName} still holds roles in ${source?.corporationName || "its corporation"}, which is not bot-run, so the roles must be removed there first.`
+            : reason || "The bot cannot leave its corporation.";
+        return { success: false, ineligible: true, message };
+      }
     }
 
     const runtime = getCorporationRuntime(targetCorporationID) || {};
@@ -1076,6 +1252,8 @@ function invitePlayerToBotFleet(session, botQuery) {
 }
 
 module.exports = {
+  renameLegacyBotCorporations,
+  releaseBotCorporationRoles,
   removeBotRecord,
   DEFAULT_TARGET,
   getConfiguredTarget,
@@ -1090,6 +1268,7 @@ module.exports = {
   SPECIALTIES,
   createBotSession,
   getBotByCharacterID,
+  getMarketBotOwnerIDs,
   getPlanningRoster,
   getBotCount,
   forgetBotCorporationRoleState,
@@ -1115,3 +1294,4 @@ module.exports = {
   balancedCorporationTargets,
   findTeamCorporations,
 };
+

@@ -198,9 +198,9 @@ const DEFAULT_MOTD_MESSAGE = [
   "A lot already works, but you <color=0xffff8080>will</color> still find bugs.<br><br>",
   "<b><color=0xff80d8ff>@Icey</color></b> founded this project. Without him, none of this exists.<br><br>",
   "<b><color=0xffffc266>@John Elysian</color></b> is the reason you can undock, warp, fire missiles, use the market, experience time dilation, and touch a long list of other core systems. A lot of this took weeks of 24/7 work to get running against the latest client, and some of it simply had not been done properly before.<br><br>",
-  "Big respect as well to <b><color=0xffd7bde2>EvE-MU</color></b> for proving this path was possible long before AI tools existed.<br><br>",
   "<b><color=0xff9be564>@Deer_Hunter</color></b> helped keep development alive when the costs were make-or-break. Thank you.<br><br>",
-  "<color=0xffff8080>If you hit a bug, please report it in the EveJS Discord at https://discord.gg/qrdfam8Mz and include exact steps to reproduce it.</color>",
+  "<b><color=0xffffc266>@Farmer</color></b> and Code Contributor Team picked up in June 2026 and pushed mechanics forward to implement many systems and content. You can join the team as well to help!<br><br></br>",
+  "<color=0xffff8080>If you hit a bug, please report it in Discord.</color>",
 ].join(" ");
 const DEER_HUNTER_MESSAGE =
   "Thank you, Deer_Hunter on Discord, for helping make EveJS Elysian possible with your contribution to rising AI development costs.";
@@ -607,7 +607,7 @@ const COMMANDS_HELP_TEXT = [
   "/botlocal [all] (alias /botlocali) — bot count and locations in your system, or grouped by system",
   "/follow [me|fleet character|stop] and /escort [me|fleet character|stop] — order the playerbots in your fleet to follow or escort an online human fleet member",
   "/attack [all|bot name] — in Fleet chat, order fitted playerbots to attack your most recently locked, legally authorized ship; /attack stop [all|bot name] recalls drones and returns them to base",
-  "/playerbots [status|ops [page|systems [page]|system <solarSystemID>]|list|inspect|tasks] | autowork [on|off|status] | orders | haul <bot> <itemID|typeID> <fromStation> <toStation> [qty] | courier post <issuerBot> <carrierBot> <startStation> <endStation> <itemID> <qty> <rewardISK> <collateralISK> | mine <bot> [trips] [station <id>] [norefine] [nosell] | fit <bot> <fittingID|fitting-link> [maxISK] | upgrade <bot> [mining|logistics|security|piracy|sovereignty|trade] [force] | colony <bot> | combat <bot> [security|war|piracy|nullsec-conflict|gate-camp] | sovereignty <bot> | alliance found <CEO bot> | build <bot> <structurePackageItemID> [nullSystemID] | op status|stop|resume <bot> | industry cycle start|status|stop|resume <bot> ... | industry list|jobs <bot> | industry auto set <bot> <blueprintItemID> <runs> <maxISK> | industry auto status|off <bot> | invite|join <bot> | fleet add|join <bot> | fund <bot> <ISK> | pi export ... | undock|warp|route|dock <bot> ... | task pi <bot>|cancel <taskID> | pause|resume <bot> | seed [30-15,000] (staff; enables gradual seeding within configured ceiling)",
+  "/playerbots [status|ops [page|systems [page]|system <solarSystemID>]|list|inspect|tasks] | autowork [on|off|status] | orders | haul <bot> <itemID|typeID> <fromStation> <toStation> [qty] | courier post <issuerBot> <carrierBot> <startStation> <endStation> <itemID> <qty> <rewardISK> <collateralISK> | mine <bot> [trips] [station <id>] [norefine] [nosell] | fit <bot> <fittingID|fitting-link> [maxISK] | upgrade <bot> [mining|logistics|security|piracy|sovereignty|trade] [force] | colony <bot> | combat <bot> [security|war|piracy|nullsec-conflict|gate-camp] | sovereignty <bot> | alliance found <CEO bot> | build <bot> <structurePackageItemID> [nullSystemID] | op status|stop|resume <bot> | industry cycle start|status|stop|resume <bot> ... | industry list|jobs <bot> | industry auto set <bot> <blueprintItemID> <runs> <maxISK> | industry auto status|off <bot> | invite|join <bot> | fleet add|join <bot> | fund <bot> <ISK> | pi export ... | undock|warp|route|dock <bot> ... | task pi <bot>|cancel <taskID> | pause|resume <bot> | seed [30-25,000] (staff; enables gradual seeding within configured ceiling)",
   "/bots corp <recall|work|status|hq|deposit|help> [corporationID] (alias /playerbots corp) - whole-corporation orders: recall every pilot to the corporation HQ (NPC station or corporation-owned structure), dock and hold them, then put them to work; /bots help lists every form",
   "/bots corp inviteall [status|cancel] - recruit eligible playerbots into the corporation configured in Launcher",
   "/fitbot <fittingID|fitting-link> [maxISK] (send this command in the playerbot's private chat)",
@@ -720,7 +720,7 @@ const COMMANDS_HELP_TEXT = [
   "/iteminfo <itemID>",
   "/typeinfo <ship name|typeID>",
   "/session",
-  "/health [scenes|history|incidents|captures] | /health watch [minutes|off]",
+  "/health [scenes|history|incidents|captures|saves] | /health watch [minutes|off] | /health saves reset",
   "/announce <message>",
   "/teal",
   "/yellow",
@@ -1471,6 +1471,20 @@ function executeChatCommand(session, rawMessage, chatHub, options = {}) {
     if (!argumentText || /^(status|info)$/i.test(argumentText)) {
       return handledResult(chatHub, session, options, playerBots.getStatusMessage());
     }
+    if (/^recall(?:\s+status)?$/i.test(argumentText)) {
+      if (!hasStaffDebugRole(session)) return handledResult(chatHub, session, options, "/playerbots recall needs a staff/admin role.");
+      const recall = require("../playerbots/playerBotRecallRuntime");
+      const result = /status/i.test(argumentText) ? recall.status() : recall.start();
+      return handledResult(chatHub, session, options, `Recall: ${result.running ? "running" : "idle"}, ${result.done} of ${result.total} done, ${result.moved} home, ${result.failed} failed.`);
+    }
+    // In-game tests (staff): /playerbots test <diag|say|spawn <role>|clear>
+    const testMatch = argumentText.match(/^test(?:\s+(.*))?$/i);
+    if (testMatch) {
+      if (!hasStaffDebugRole(session)) return handledResult(chatHub, session, options, "/playerbots test needs a staff/admin role.");
+      return Promise.resolve(require("../playerbots/playerBotTestCommands").handle(session, testMatch[1] || "", chatHub, options))
+        .then((message) => handledResult(chatHub, session, options, message))
+        .catch((error) => handledResult(chatHub, session, options, `Test command failed: ${error && error.message}`));
+    }
     if (/^orders$/i.test(argumentText)) {
       return handledResult(chatHub, session, options, require("../playerbots/playerBotDirectorRuntime").formatPlayerOrders());
     }
@@ -2178,7 +2192,7 @@ function executeChatCommand(session, rawMessage, chatHub, options = {}) {
       chatHub,
       session,
       options,
-      "Usage: /playerbots status | ops | ops [page] | ops systems [page] | ops system <solarSystemID> | list [filter] | inspect <bot> | tasks [status] | autowork [on|off|status] | orders | haul <bot> <itemID|typeID> <fromStation> <toStation> [quantity] | courier post <issuerBot> <carrierBot> <startStation> <endStation> <itemID> <qty> <rewardISK> <collateralISK> | mine <bot> [trips] [station <id>] [norefine] [nosell] | upgrade <bot> [mining|logistics|security|piracy|sovereignty|trade] [force] | colony <bot> | combat <bot> [security|war|piracy|nullsec-conflict|gate-camp] | sovereignty <bot> | alliance found <CEO bot> | build <bot> <structurePackageItemID> [nullSystemID] | op status|stop|resume <bot> | industry cycle start <bot> <blueprintTypeID> <runs> <maxISK> [station <id>] [floor <ISK>] | industry cycle status|stop|resume <bot> | industry list|jobs <bot> | industry auto set <bot> <blueprintItemID> <runs> <maxISK> | industry auto status|off <bot> | invite|join <bot> | corp inviteall [status|cancel] | fleet add|join <bot> | corp pause|resume | fund <bot> <ISK> | pi export set <bot> <planetID> <maxUnits> <maxTaxISK> | pi export status|off <bot> <planetID> | trade quote <bot> <typeID> | trade buy <bot> <typeID> <quantity> <maxUnitPrice> | trade sell <bot> <itemID> [quantity] <minUnitPrice> | trade autosell set <bot> <typeID> <minUnitPrice> <maxUnits> | trade autosell status|off <bot> | trade autobuy set <bot> <typeID> <maxUnitPrice> <targetStock> <maxSpendPerCycle> | trade autobuy status|off <bot> | undock <bot> | warp <bot> <entityID> | dock <bot> <stationID> | task pi <bot> | task cancel|retry <taskID> | pause|resume <bot> | seed [30-15,000] (staff; enables gradual seeding within configured ceiling)." + (() => {
+      "Usage: /playerbots status | ops | ops [page] | ops systems [page] | ops system <solarSystemID> | list [filter] | inspect <bot> | tasks [status] | autowork [on|off|status] | orders | haul <bot> <itemID|typeID> <fromStation> <toStation> [quantity] | courier post <issuerBot> <carrierBot> <startStation> <endStation> <itemID> <qty> <rewardISK> <collateralISK> | mine <bot> [trips] [station <id>] [norefine] [nosell] | upgrade <bot> [mining|logistics|security|piracy|sovereignty|trade] [force] | colony <bot> | combat <bot> [security|war|piracy|nullsec-conflict|gate-camp] | sovereignty <bot> | alliance found <CEO bot> | build <bot> <structurePackageItemID> [nullSystemID] | op status|stop|resume <bot> | industry cycle start <bot> <blueprintTypeID> <runs> <maxISK> [station <id>] [floor <ISK>] | industry cycle status|stop|resume <bot> | industry list|jobs <bot> | industry auto set <bot> <blueprintItemID> <runs> <maxISK> | industry auto status|off <bot> | invite|join <bot> | corp inviteall [status|cancel] | fleet add|join <bot> | corp pause|resume | fund <bot> <ISK> | pi export set <bot> <planetID> <maxUnits> <maxTaxISK> | pi export status|off <bot> <planetID> | trade quote <bot> <typeID> | trade buy <bot> <typeID> <quantity> <maxUnitPrice> | trade sell <bot> <itemID> [quantity] <minUnitPrice> | trade autosell set <bot> <typeID> <minUnitPrice> <maxUnits> | trade autosell status|off <bot> | trade autobuy set <bot> <typeID> <maxUnitPrice> <targetStock> <maxSpendPerCycle> | trade autobuy status|off <bot> | undock <bot> | warp <bot> <entityID> | dock <bot> <stationID> | task pi <bot> | task cancel|retry <taskID> | pause|resume <bot> | seed [30-25,000] (staff; enables gradual seeding within configured ceiling)." + (() => {
         try { return require("../playerbots/playerBotCorpCommands").usageSuffix(argumentText); } catch (error) { return ""; }
       })(),
     );

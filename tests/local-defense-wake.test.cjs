@@ -3,7 +3,7 @@
 // Without EVEJS_ROOT the script reports itself as skipped.
 if (!process.env.EVEJS_ROOT) {
   require("node:test").test(__filename.split(/[\\/]/).pop(), {
-    skip: "set EVEJS_ROOT to a compatible EveJS 261125.3 checkout to run this",
+    skip: "set EVEJS_ROOT to a compatible EveJS 261130.2 checkout to run this",
   }, () => {});
   return;
 }
@@ -57,7 +57,7 @@ vm.runInNewContext(
       if (id.endsWith("processLifecycle"))
         return { installProcessLifecycleLogging() {} };
       if (id.endsWith("ownerProcessShutdown"))
-        return { installOwnerProcessShutdown() {} };
+        return { installOwnerProcessShutdown: () => ({ shutdownAndExit() {} }) };
       if (id.endsWith("orderedProcessHost"))
         return {
           createOrderedProcessHost: (v) => {
@@ -65,10 +65,14 @@ vm.runInNewContext(
           },
         };
       if (id.endsWith("gameStore")) return db;
+      if (id.endsWith("utils/logger")) return { info() {}, warn() {}, error() {}, debug() {} };
       return require(id);
     },
   },
 );
+// Commands run in the worker's job lane and answer asynchronously.
+const command = (name, payload) => host.handleCommand(name, payload, { metadata: { startByMs: Number.POSITIVE_INFINITY } });
+(async () => {
 for (let n = 0; n < 100; n++) {
   rows = {
     job: {
@@ -81,14 +85,14 @@ for (let n = 0; n < 100; n++) {
       leaseToken: null,
     },
   };
-  const first = host.handleCommand("wakeEarlier", {
+  const first = await command("wakeEarlier", {
     jobID: "job",
     dueAtMs: 50000,
   });
   assert.equal(first.dueAtMs, 50000);
   assert.equal(first.attempt, 3);
   const before = writes;
-  host.handleCommand("wakeEarlier", { jobID: "job", dueAtMs: 80000 });
+  await command("wakeEarlier", { jobID: "job", dueAtMs: 80000 });
   assert.equal(writes, before, "wake never delays work");
   // Deterministic list/claim interleaving: the owner has acquired a live lease
   // before the caller's wake command arrives at the scheduler process.
@@ -99,20 +103,21 @@ for (let n = 0; n < 100; n++) {
     leaseUntilMs: 90000,
   };
   const snapshot = clone(rows.job);
-  host.handleCommand("wakeEarlier", { jobID: "job", dueAtMs: 1 });
+  await command("wakeEarlier", { jobID: "job", dueAtMs: 1 });
   assert.deepEqual(rows.job, snapshot);
   assert.equal(
-    host.handleCommand("validateLease", { jobID: "job", leaseToken: "owned" }),
+    await command("validateLease", { jobID: "job", leaseToken: "owned" }),
     true,
   );
   rows.job.state = "dead-letter";
-  host.handleCommand("wakeEarlier", { jobID: "job", dueAtMs: 1 });
+  await command("wakeEarlier", { jobID: "job", dueAtMs: 1 });
   assert.equal(rows.job.state, "dead-letter");
   assert.equal(
-    host.handleCommand("wakeEarlier", { jobID: "absent", dueAtMs: 1 }),
+    await command("wakeEarlier", { jobID: "absent", dueAtMs: 1 }),
     null,
   );
 }
+})().then(() => {
 const moduleObject = { exports: {} };
 let listed = 0,
   woken = 0,
@@ -185,3 +190,4 @@ Promise.all(
     console.error(e);
     process.exitCode = 1;
   });
+}).catch((error) => { console.error(error); process.exitCode = 1; });

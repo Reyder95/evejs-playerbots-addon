@@ -19,7 +19,18 @@ export function errorText(code, fallback) {
 }
 
 // Throws an Error with a readable message, the HTTP status and the raw code.
+// The last answer of each API path, for the Developer details block.
+export const recentResponses = new Map();
+
 export async function getJSON(path) {
+  const data = await fetchJSON(path);
+  if (recentResponses.size > 40) recentResponses.delete(recentResponses.keys().next().value);
+  recentResponses.delete(path);
+  recentResponses.set(path, { at: new Date().toISOString(), data });
+  return data;
+}
+
+async function fetchJSON(path) {
   const response = await fetch(path, { headers: { accept: "application/json" }, cache: "no-store" });
   if (!response.ok) {
     let code = "";

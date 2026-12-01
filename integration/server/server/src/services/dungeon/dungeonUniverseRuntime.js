@@ -26,6 +26,11 @@ const {
   getSovProspectingRepairTemplateName,
   isValidSovProspectingClientNameTemplate,
 } = require("./sovProspectingNameRepair");
+const sovUpgradeSiteRules = require("./sovUpgradeSiteRules");
+const {
+  EXPLORATION_DETECTOR_FAMILY_SEQUENCE,
+  THREAT_DETECTION_TABLE,
+} = sovUpgradeSiteRules;
 const wormholeAuthority = require(path.join(__dirname, "../exploration/wormholes/wormholeAuthority"));
 const {
   buildAnchorRelativeSignaturePlacement,
@@ -149,162 +154,6 @@ const DRONE_REGION_IDS = new Set([
   10000066, // Perrigen Falls
 ]);
 
-const THREAT_DETECTION_TABLE = Object.freeze({
-  pirate: Object.freeze([
-    Object.freeze({
-      key: "0.0_to_-0.25",
-      minSecurity: -0.25,
-      maxSecurity: 0,
-      minor: Object.freeze({
-        1: Object.freeze([["Refuge", 2], ["Den", 2], ["Hidden Den", 1]]),
-        2: Object.freeze([["Refuge", 1], ["Den", 3], ["Hidden Den", 1], ["Forsaken Den", 1], ["Forlorn Den", 1], ["Rally Point", 2], ["Hidden Rally Point", 1]]),
-        3: Object.freeze([["Refuge", 2], ["Den", 4], ["Hidden Den", 3], ["Forsaken Den", 2], ["Forlorn Den", 1], ["Rally Point", 2], ["Hidden Rally Point", 1]]),
-      }),
-      major: Object.freeze({
-        1: Object.freeze([["Hub", 2], ["Hidden Hub", 3], ["Forsaken Hub", 2]]),
-        2: Object.freeze([["Hub", 3], ["Hidden Hub", 3], ["Forsaken Hub", 2], ["Forlorn Hub", 2], ["Haven", 1]]),
-        3: Object.freeze([["Hub", 4], ["Hidden Hub", 3], ["Forsaken Hub", 3], ["Forlorn Hub", 3], ["Haven", 2]]),
-      }),
-    }),
-    Object.freeze({
-      key: "-0.25_to_-0.45",
-      minSecurity: -0.45,
-      maxSecurity: -0.25,
-      minor: Object.freeze({
-        1: Object.freeze([["Refuge", 1], ["Den", 2], ["Hidden Den", 1], ["Forsaken Den", 1]]),
-        2: Object.freeze([["Refuge", 1], ["Den", 3], ["Hidden Den", 2], ["Forsaken Den", 1], ["Forlorn Den", 1], ["Rally Point", 2], ["Hidden Rally Point", 1]]),
-        3: Object.freeze([["Refuge", 2], ["Den", 4], ["Hidden Den", 2], ["Forsaken Den", 2], ["Forlorn Den", 1], ["Rally Point", 2], ["Hidden Rally Point", 2], ["Forsaken Rally Point", 1]]),
-      }),
-      major: Object.freeze({
-        1: Object.freeze([["Hub", 2], ["Hidden Hub", 2], ["Forsaken Hub", 2], ["Forlorn Hub", 1]]),
-        2: Object.freeze([["Hub", 2], ["Hidden Hub", 3], ["Forsaken Hub", 2], ["Forlorn Hub", 2], ["Haven", 2]]),
-        3: Object.freeze([["Hub", 2], ["Hidden Hub", 3], ["Forsaken Hub", 3], ["Forlorn Hub", 3], ["Haven", 4], ["Sanctum", 1]]),
-      }),
-    }),
-    Object.freeze({
-      key: "-0.45_to_-0.65",
-      minSecurity: -0.65,
-      maxSecurity: -0.45,
-      minor: Object.freeze({
-        1: Object.freeze([["Refuge", 1], ["Den", 2], ["Hidden Den", 2], ["Forsaken Den", 1]]),
-        2: Object.freeze([["Refuge", 1], ["Den", 2], ["Hidden Den", 2], ["Forsaken Den", 2], ["Forlorn Den", 1], ["Rally Point", 2], ["Hidden Rally Point", 1]]),
-        3: Object.freeze([["Refuge", 1], ["Den", 4], ["Hidden Den", 2], ["Forsaken Den", 2], ["Forlorn Den", 2], ["Rally Point", 2], ["Hidden Rally Point", 1], ["Forsaken Rally Point", 2], ["Forlorn Rally Point", 1]]),
-      }),
-      major: Object.freeze({
-        1: Object.freeze([["Hidden Hub", 2], ["Forsaken Hub", 2], ["Forlorn Hub", 2], ["Haven", 1]]),
-        2: Object.freeze([["Hidden Hub", 3], ["Forsaken Hub", 3], ["Forlorn Hub", 3], ["Haven", 3]]),
-        3: Object.freeze([["Hidden Hub", 3], ["Forsaken Hub", 3], ["Forlorn Hub", 3], ["Haven", 6], ["Sanctum", 2]]),
-      }),
-    }),
-    Object.freeze({
-      key: "-0.65_to_-0.85",
-      minSecurity: -0.85,
-      maxSecurity: -0.65,
-      minor: Object.freeze({
-        1: Object.freeze([["Den", 2], ["Hidden Den", 1], ["Forsaken Den", 2], ["Forlorn Den", 1]]),
-        2: Object.freeze([["Den", 2], ["Hidden Den", 2], ["Forsaken Den", 2], ["Forlorn Den", 2], ["Rally Point", 3], ["Hidden Rally Point", 1]]),
-        3: Object.freeze([["Den", 2], ["Hidden Den", 2], ["Forsaken Den", 2], ["Forlorn Den", 2], ["Rally Point", 4], ["Hidden Rally Point", 2], ["Forsaken Rally Point", 2], ["Forlorn Rally Point", 2]]),
-      }),
-      major: Object.freeze({
-        1: Object.freeze([["Hidden Hub", 2], ["Forsaken Hub", 2], ["Forlorn Hub", 2], ["Haven", 2]]),
-        2: Object.freeze([["Hidden Hub", 2], ["Forsaken Hub", 2], ["Forlorn Hub", 2], ["Haven", 4], ["Sanctum", 2]]),
-        3: Object.freeze([["Hidden Hub", 2], ["Forsaken Hub", 3], ["Forlorn Hub", 2], ["Haven", 7], ["Sanctum", 3], ["Forsaken Sanctum", 1]]),
-      }),
-    }),
-    Object.freeze({
-      key: "-0.85_to_-1.0",
-      minSecurity: -1,
-      maxSecurity: -0.85,
-      minor: Object.freeze({
-        1: Object.freeze([["Den", 2], ["Hidden Den", 1], ["Forsaken Den", 2], ["Forlorn Den", 2]]),
-        2: Object.freeze([["Den", 2], ["Hidden Den", 2], ["Forsaken Den", 2], ["Forlorn Den", 2], ["Rally Point", 2], ["Hidden Rally Point", 1], ["Forsaken Rally Point", 2]]),
-        3: Object.freeze([["Den", 2], ["Hidden Den", 2], ["Forsaken Den", 2], ["Forlorn Den", 2], ["Rally Point", 2], ["Hidden Rally Point", 3], ["Forsaken Rally Point", 3], ["Forlorn Rally Point", 3]]),
-      }),
-      major: Object.freeze({
-        1: Object.freeze([["Forsaken Hub", 3], ["Forlorn Hub", 2], ["Haven", 2], ["Sanctum", 1]]),
-        2: Object.freeze([["Forsaken Hub", 3], ["Forlorn Hub", 3], ["Haven", 5], ["Sanctum", 2]]),
-        3: Object.freeze([["Forsaken Hub", 2], ["Forlorn Hub", 2], ["Haven", 8], ["Sanctum", 4], ["Forsaken Sanctum", 3]]),
-      }),
-    }),
-  ]),
-  drone: Object.freeze([
-    Object.freeze({
-      key: "0.0_to_-0.25",
-      minSecurity: -0.25,
-      maxSecurity: 0,
-      minor: Object.freeze({
-        1: Object.freeze([["Drone Assembly", 4], ["Drone Gathering", 1]]),
-        2: Object.freeze([["Drone Assembly", 5], ["Drone Gathering", 2], ["Drone Surveillance", 2], ["Drone Menagerie", 2], ["Drone Herd", 1]]),
-        3: Object.freeze([["Drone Assembly", 5], ["Drone Gathering", 3], ["Drone Surveillance", 2], ["Drone Menagerie", 3], ["Drone Herd", 2], ["Drone Squad", 1]]),
-      }),
-      major: Object.freeze({
-        1: Object.freeze([["Drone Patrol", 2], ["Drone Horde", 2]]),
-        2: Object.freeze([["Drone Patrol", 3], ["Drone Horde", 3], ["Teeming Drone Horde", 1]]),
-        3: Object.freeze([["Drone Patrol", 4], ["Drone Horde", 4], ["Teeming Drone Horde", 2]]),
-      }),
-    }),
-    Object.freeze({
-      key: "-0.25_to_-0.45",
-      minSecurity: -0.45,
-      maxSecurity: -0.25,
-      minor: Object.freeze({
-        1: Object.freeze([["Drone Assembly", 3], ["Drone Gathering", 2]]),
-        2: Object.freeze([["Drone Assembly", 5], ["Drone Gathering", 2], ["Drone Surveillance", 2], ["Drone Menagerie", 3], ["Drone Herd", 2]]),
-        3: Object.freeze([["Drone Assembly", 5], ["Drone Gathering", 3], ["Drone Surveillance", 3], ["Drone Menagerie", 3], ["Drone Herd", 3], ["Drone Squad", 1]]),
-      }),
-      major: Object.freeze({
-        1: Object.freeze([["Drone Patrol", 2], ["Drone Horde", 3]]),
-        2: Object.freeze([["Drone Patrol", 3], ["Drone Horde", 3], ["Teeming Drone Horde", 2]]),
-        3: Object.freeze([["Drone Patrol", 4], ["Drone Horde", 4], ["Teeming Drone Horde", 3]]),
-      }),
-    }),
-    Object.freeze({
-      key: "-0.45_to_-0.65",
-      minSecurity: -0.65,
-      maxSecurity: -0.45,
-      minor: Object.freeze({
-        1: Object.freeze([["Drone Assembly", 2], ["Drone Gathering", 3]]),
-        2: Object.freeze([["Drone Assembly", 4], ["Drone Gathering", 3], ["Drone Surveillance", 3], ["Drone Menagerie", 3], ["Drone Herd", 2]]),
-        3: Object.freeze([["Drone Assembly", 5], ["Drone Gathering", 3], ["Drone Surveillance", 3], ["Drone Menagerie", 4], ["Drone Herd", 3], ["Drone Squad", 2]]),
-      }),
-      major: Object.freeze({
-        1: Object.freeze([["Drone Patrol", 1], ["Drone Horde", 4]]),
-        2: Object.freeze([["Drone Patrol", 2], ["Drone Horde", 3], ["Teeming Drone Horde", 3]]),
-        3: Object.freeze([["Drone Patrol", 3], ["Drone Horde", 4], ["Teeming Drone Horde", 4]]),
-      }),
-    }),
-    Object.freeze({
-      key: "-0.65_to_-0.85",
-      minSecurity: -0.85,
-      maxSecurity: -0.65,
-      minor: Object.freeze({
-        1: Object.freeze([["Drone Assembly", 1], ["Drone Gathering", 4]]),
-        2: Object.freeze([["Drone Assembly", 3], ["Drone Gathering", 3], ["Drone Surveillance", 4], ["Drone Menagerie", 3], ["Drone Herd", 3]]),
-        3: Object.freeze([["Drone Assembly", 4], ["Drone Gathering", 3], ["Drone Surveillance", 3], ["Drone Menagerie", 5], ["Drone Herd", 3], ["Drone Squad", 3]]),
-      }),
-      major: Object.freeze({
-        1: Object.freeze([["Drone Horde", 4], ["Teeming Drone Horde", 2]]),
-        2: Object.freeze([["Drone Patrol", 2], ["Drone Horde", 2], ["Teeming Drone Horde", 4]]),
-        3: Object.freeze([["Drone Patrol", 2], ["Drone Horde", 3], ["Teeming Drone Horde", 5]]),
-      }),
-    }),
-    Object.freeze({
-      key: "-0.85_to_-1.0",
-      minSecurity: -1,
-      maxSecurity: -0.85,
-      minor: Object.freeze({
-        1: Object.freeze([["Drone Gathering", 4], ["Drone Surveillance", 1]]),
-        2: Object.freeze([["Drone Assembly", 2], ["Drone Gathering", 3], ["Drone Surveillance", 3], ["Drone Menagerie", 4], ["Drone Herd", 4]]),
-        3: Object.freeze([["Drone Assembly", 3], ["Drone Gathering", 4], ["Drone Surveillance", 3], ["Drone Menagerie", 4], ["Drone Herd", 4], ["Drone Squad", 4]]),
-      }),
-      major: Object.freeze({
-        1: Object.freeze([["Drone Horde", 4], ["Teeming Drone Horde", 3]]),
-        2: Object.freeze([["Drone Patrol", 1], ["Drone Horde", 2], ["Teeming Drone Horde", 5]]),
-        3: Object.freeze([["Drone Patrol", 2], ["Drone Horde", 2], ["Teeming Drone Horde", 6]]),
-      }),
-    }),
-  ]),
-});
 const COMBAT_ANOMALY_LABELS = Object.freeze([
   "Teeming Drone Horde",
   "Forsaken Rally Point",
@@ -332,20 +181,6 @@ const COMBAT_ANOMALY_LABELS = Object.freeze([
   "Hub",
   "Den",
 ]);
-const PROSPECTING_MINERAL_ORE_NAMES = Object.freeze({
-  tritanium: Object.freeze(["Veldspar"]),
-  pyerite: Object.freeze(["Mordunium", "Kylixium"]),
-  mexallon: Object.freeze(["Kylixium", "Mordunium"]),
-  isogen: Object.freeze(["Griemeer", "Hezorime"]),
-  nocxium: Object.freeze(["Nocxite"]),
-  zydrine: Object.freeze(["Hezorime"]),
-  megacyte: Object.freeze(["Ueganite"]),
-});
-const EXPLORATION_DETECTOR_FAMILY_SEQUENCE = Object.freeze([
-  "data",
-  "relic",
-  "combat_hacking",
-]);
 let systemUniverseReconcileTimer = null;
 const systemUniverseReconcileJobs = new Map();
 let compiledSpawnFamiliesCache = null;
@@ -355,7 +190,9 @@ const bandTemplateCandidatesCache = new Map();
 const policyEligibleTemplateCandidatesCache = new Map();
 const systemWakeReconcileState = new Map();
 const combatAnomalyTemplatesByLabelCache = new Map();
-const prospectingOreTemplatesByKeyCache = new Map();
+const prospectingOreTemplatesByTypeIDCache = new Map();
+const reportedMissingProspectingDungeons = new Set();
+const lastMercoxitChanceWindowBySlot = new Map();
 let stargateAdjacencyCache = null;
 
 function toInt(value, fallback = 0) {
@@ -1894,62 +1731,44 @@ function resolveThreatDetectionSecurityBracket(systemID) {
   )) || table[table.length - 1];
 }
 
-function parseNumberedUpgradeName(name, pattern) {
-  const match = pattern.exec(normalizeText(name, ""));
-  if (!match) {
-    return null;
-  }
-  return {
-    kind: normalizeLowerText(match[1], ""),
-    tier: Math.max(1, Math.min(3, toInt(match[2], 1))),
-  };
-}
-
 function parseThreatDetectionUpgrade(upgrade) {
-  const parsed = parseNumberedUpgradeName(
-    upgrade && upgrade.name,
-    /\b(minor|major)\s+threat detection array\s+([123])\b/i,
-  );
-  if (!parsed || !["minor", "major"].includes(parsed.kind)) {
+  const rule = sovUpgradeSiteRules.findUpgradeRuleInCategory(upgrade, "threat_detection");
+  if (!rule) {
     return null;
   }
   return {
-    ...parsed,
+    kind: rule.kind,
+    tier: rule.tier,
     category: "threat_detection",
+    rule,
     upgrade,
   };
 }
 
 function parseProspectingUpgrade(upgrade) {
-  const match = /\b([a-z]+)\s+prospecting array\s+([123])\b/i
-    .exec(normalizeText(upgrade && upgrade.name, ""));
-  if (!match) {
-    return null;
-  }
-  const mineral = normalizeLowerText(match[1], "");
-  if (!PROSPECTING_MINERAL_ORE_NAMES[mineral]) {
+  const rule = sovUpgradeSiteRules.findProspectingRule(upgrade);
+  if (!rule) {
     return null;
   }
   return {
     category: "prospecting",
-    mineral,
-    tier: Math.max(1, Math.min(3, toInt(match[2], 1))),
+    mineral: rule.mineral,
+    tier: rule.tier,
+    rule,
     upgrade,
   };
 }
 
 function parseExplorationDetectorUpgrade(upgrade) {
-  const parsed = parseNumberedUpgradeName(
-    upgrade && upgrade.name,
-    /\b(exploration detector)\s+([123])\b/i,
-  );
-  if (!parsed) {
+  const rule = sovUpgradeSiteRules.findUpgradeRuleInCategory(upgrade, "exploration_detector");
+  if (!rule) {
     return null;
   }
   return {
     category: "exploration_detector",
     kind: "exploration_detector",
-    tier: parsed.tier,
+    tier: rule.tier,
+    rule,
     upgrade,
   };
 }
@@ -2073,55 +1892,82 @@ function pickDeterministicTemplate(candidates, seedText) {
   return list[hashText(seedText) % list.length] || list[0] || null;
 }
 
-function prospectingSizeTermsForTier(tier) {
-  switch (Math.max(1, Math.min(3, toInt(tier, 1)))) {
-    case 1:
-      return ["small", ""];
-    case 2:
-      return ["", "large", "average"];
-    case 3:
-      return ["large", "enormous", ""];
-    default:
-      return [""];
+// Only the client dungeons the array's rule names: an array's tier gives one
+// deposit size (see sovUpgradeSiteRules). A missing dungeon spawns nothing
+// rather than a site of another size.
+function listProspectingOreTemplates(mineral, tier) {
+  const rule = sovUpgradeSiteRules.findProspectingRuleFor(mineral, tier);
+  if (!rule) {
+    return Object.freeze([]);
   }
+  return listRuleOreTemplates(`ore:${rule.typeID}`, rule.typeName, rule.dungeonIDs);
 }
 
-function listProspectingOreTemplates(mineral, tier) {
-  const cacheKey = `${normalizeLowerText(mineral, "")}:${Math.max(1, Math.min(3, toInt(tier, 1)))}`;
-  if (prospectingOreTemplatesByKeyCache.has(cacheKey)) {
-    return prospectingOreTemplatesByKeyCache.get(cacheKey);
+// The Mercoxit deposits one of the array's Mercoxit entries names.
+function listProspectingMercoxitTemplates(mineral, tier, role) {
+  const rule = sovUpgradeSiteRules.findProspectingRuleFor(mineral, tier);
+  const entry = findProspectingMercoxitEntry(rule, role);
+  if (!entry) {
+    return Object.freeze([]);
   }
-  const oreNames = PROSPECTING_MINERAL_ORE_NAMES[normalizeLowerText(mineral, "")] || [];
-  const sizeTerms = prospectingSizeTermsForTier(tier);
-  const candidates = dungeonAuthority
-    .listTemplatesByFamily("ore")
-    .filter((template) => normalizeLowerText(template && template.siteKind, "") === "anomaly")
-    // Reference-only ore templates cannot supply the client's localized anomaly
-    // name. Keep them out of both initial prospecting slots and later rotations.
-    .filter((template) => (
-      toInt(template && template.sourceDungeonID, 0) > 0 &&
-      toInt(template && template.dungeonNameID, 0) > 0
-    ))
-    .filter((template) => {
-      const name = normalizeLowerText(template && (template.resolvedName || template.name || ""), "");
-      return oreNames.some((oreName) => name.includes(normalizeLowerText(oreName, "")));
-    })
-    .sort((left, right) => {
-      const leftName = normalizeLowerText(left && (left.resolvedName || left.name), "");
-      const rightName = normalizeLowerText(right && (right.resolvedName || right.name), "");
-      const leftRank = sizeTerms.findIndex((term) => term === "" || leftName.includes(term));
-      const rightRank = sizeTerms.findIndex((term) => term === "" || rightName.includes(term));
-      return (
-        (leftRank < 0 ? Number.MAX_SAFE_INTEGER : leftRank) -
-        (rightRank < 0 ? Number.MAX_SAFE_INTEGER : rightRank)
-      ) || (
-        toInt(left && left.sourceDungeonID, Number.MAX_SAFE_INTEGER) -
-        toInt(right && right.sourceDungeonID, Number.MAX_SAFE_INTEGER)
-      ) || String(left && left.templateID || "").localeCompare(String(right && right.templateID || ""));
-    });
-  const result = Object.freeze(candidates);
-  prospectingOreTemplatesByKeyCache.set(cacheKey, result);
+  return listRuleOreTemplates(`mercoxit:${rule.typeID}:${entry.role}`, rule.typeName, entry.dungeonIDs);
+}
+
+function findProspectingMercoxitEntry(rule, role) {
+  const normalizedRole = normalizeLowerText(role, "");
+  return (rule && Array.isArray(rule.mercoxit) ? rule.mercoxit : [])
+    .find((entry) => entry.role === normalizedRole) || null;
+}
+
+function listRuleOreTemplates(cacheKey, typeName, dungeonIDs) {
+  if (prospectingOreTemplatesByTypeIDCache.has(cacheKey)) {
+    return prospectingOreTemplatesByTypeIDCache.get(cacheKey);
+  }
+  const templates = [];
+  for (const dungeonID of dungeonIDs) {
+    const template = dungeonAuthority.getClientDungeonTemplate(dungeonID);
+    if (
+      template &&
+      normalizeLowerText(template.siteFamily, "") === "ore" &&
+      normalizeLowerText(template.siteKind, "") === "anomaly" &&
+      toInt(template.dungeonNameID, 0) > 0
+    ) {
+      templates.push(template);
+    } else if (!reportedMissingProspectingDungeons.has(dungeonID)) {
+      reportedMissingProspectingDungeons.add(dungeonID);
+      log.warn(
+        `[DungeonUniverse] ${typeName} has no usable client dungeon ${dungeonID}; that site will not spawn`,
+      );
+    }
+  }
+  const result = Object.freeze(templates);
+  prospectingOreTemplatesByTypeIDCache.set(cacheKey, result);
   return result;
+}
+
+// A chance Mercoxit slot rolls once per roll window while it is empty. The
+// window index is the site's rotation index, so a kept site keeps its
+// definition, and a site mined out or expired in a window is not rolled for
+// again in that window. Only the last window is remembered, in memory.
+function getMercoxitChanceSlotKey(systemID, slotIndex, typeID) {
+  return `${getSovSlotKey("sov_prospecting", systemID, slotIndex)}:${toInt(typeID, 0)}`;
+}
+
+function resolveMercoxitChanceRotationIndex(systemID, slotIndex, rule, entry, nowMs, options) {
+  const slotKey = getSovSlotKey("sov_prospecting", systemID, slotIndex);
+  const existing = options && options.existingRotationBySlot instanceof Map
+    ? options.existingRotationBySlot
+    : null;
+  if (existing && existing.has(slotKey)) {
+    return Math.max(0, toInt(existing.get(slotKey), 0));
+  }
+  const windowIndex = Math.floor(Math.max(0, toInt(nowMs, Date.now())) / entry.rollWindowMs);
+  const chanceKey = getMercoxitChanceSlotKey(systemID, slotIndex, rule.typeID);
+  if (lastMercoxitChanceWindowBySlot.get(chanceKey) === windowIndex) {
+    return null;
+  }
+  const roll = hashText(`sov-mercoxit-chance:${systemID}:${rule.typeID}:${windowIndex}`) % 10000;
+  return roll < Math.round(entry.chance * 10000) ? windowIndex : null;
 }
 
 function getStargateAdjacency() {
@@ -3137,6 +2983,62 @@ function buildProspectingDefinitionsForSystem(systemID, context, nowMs, slotAllo
       definitions.push(definition);
     }
   }
+
+  // Mercoxit slots come after every ore slot, so the ore slots keep their
+  // indexes whatever Mercoxit the arrays supply.
+  for (const upgrade of upgrades) {
+    for (const entry of upgrade.rule.mercoxit) {
+      const slotIndex = allocateSovSlotIndex(slotAllocations, "sov_prospecting", systemID);
+      const rotationIndex = entry.role === "chance"
+        ? resolveMercoxitChanceRotationIndex(systemID, slotIndex, upgrade.rule, entry, nowMs, options)
+        : resolveDesiredSovSlotRotationIndex(options, "sov_prospecting", systemID, slotIndex);
+      if (rotationIndex === null) {
+        continue;
+      }
+      const template = pickDeterministicTemplate(
+        listProspectingMercoxitTemplates(upgrade.mineral, upgrade.tier, entry.role),
+        `sov-mercoxit:${systemID}:${upgrade.rule.typeID}:${entry.role}:${rotationIndex}`,
+      );
+      if (!template) {
+        continue;
+      }
+      const sovHub = {
+        provider: "sov_hub",
+        upgradeCategory: "prospecting",
+        mineral: upgrade.mineral,
+        upgradeTier: upgrade.tier,
+        upgradeTypeID: toInt(upgrade.upgrade && upgrade.upgrade.typeID, 0) || null,
+        upgradeName: normalizeText(upgrade.upgrade && upgrade.upgrade.name, ""),
+        mercoxitRole: entry.role,
+        mercoxitSize: entry.size,
+        sourceSystemID: systemID,
+        sourceHubID: normalizedContext.sovereignty.hubID,
+        targetSystemID: systemID,
+        jumpsFromSource: 0,
+        sourceRefs: ["ccpSovHub", "ccpEquinoxSovUpdates"],
+      };
+      const definition = buildSovGuaranteedDefinition(
+        template,
+        "sov_prospecting",
+        systemID,
+        slotIndex,
+        nowMs,
+        sovHub,
+        {
+          rotationIndex,
+          policyKey: "sov_prospecting_guaranteed",
+          label: normalizeText(template.resolvedName, "Mercoxit Deposit"),
+          tags: ["prospecting", "mercoxit"],
+          assumptions: entry.role === "chance"
+            ? ["CCP gives no Mercoxit chance figure; the emulator rolls an assumed chance once per chance respawn time."]
+            : [],
+        },
+      );
+      if (definition) {
+        definitions.push(definition);
+      }
+    }
+  }
   return definitions;
 }
 
@@ -3219,7 +3121,7 @@ function buildExplorationDetectorDefinitions(targetSystemIDs, nowMs, slotAllocat
     }
     const upgrades = listParsedOnlineUpgrades(normalizedContext, parseExplorationDetectorUpgrade);
     for (const upgrade of upgrades) {
-      const slotCount = Math.max(1, Math.min(3, upgrade.tier));
+      const slotCount = upgrade.rule.signatureCount;
       for (let slotOrdinal = 0; slotOrdinal < slotCount; slotOrdinal += 1) {
         const target = pickExplorationDetectorTarget(sourceSystemID, upgrade.tier, slotOrdinal);
         if (!target || !targetSet.has(target.systemID)) {
@@ -3408,7 +3310,10 @@ function buildExistingSovRotationBySlot(systemIDs) {
 }
 
 function preserveRepairedProspectingDefinition(definition) {
-  if (getInstanceSpawnFamilyKey(definition) !== "sov_prospecting") {
+  if (
+    getInstanceSpawnFamilyKey(definition) !== "sov_prospecting" ||
+    normalizeText(definition.metadata && definition.metadata.sovHub && definition.metadata.sovHub.mercoxitRole, "")
+  ) {
     return definition;
   }
   const existing = dungeonRuntimeState.findInstanceSummaryBySiteKey(definition.siteKey);
@@ -3446,6 +3351,11 @@ function preserveRepairedProspectingDefinition(definition) {
     normalizeLowerText(previousHub.upgradeCategory, "") !== "prospecting" ||
     normalizeLowerText(previousHub.mineral, "") !== normalizeLowerText(desiredHub.mineral, "")
   ) {
+    return definition;
+  }
+  // A site of a size the array's rule does not allow is replaced, not kept.
+  const rule = sovUpgradeSiteRules.findProspectingRuleFor(desiredHub.mineral, desiredHub.upgradeTier);
+  if (!rule || !rule.dungeonIDs.some((dungeonID) => marker.clientTemplateID === `client-dungeon:${dungeonID}`)) {
     return definition;
   }
 
@@ -3906,10 +3816,25 @@ function buildSovereigntyRotationDefinitionFromInstance(
     if (!matchingUpgrade || sourceSystemID !== targetSystemID) {
       return null;
     }
-    template = pickDeterministicTemplate(
-      listProspectingOreTemplates(sovHub.mineral, sovHub.upgradeTier),
-      `sov-prospecting:${targetSystemID}:${sovHub.mineral}:${sovHub.upgradeTier}:${nextRotationIndex}`,
-    );
+    const mercoxitRole = normalizeLowerText(sovHub.mercoxitRole, "");
+    if (mercoxitRole === "chance") {
+      // A chance site is not replaced at once: the slot empties and rolls
+      // again from the next roll window (see resolveMercoxitChanceRotationIndex).
+      lastMercoxitChanceWindowBySlot.set(
+        getMercoxitChanceSlotKey(targetSystemID, slotIndex, matchingUpgrade.rule.typeID),
+        currentRotationIndex,
+      );
+      return null;
+    }
+    template = mercoxitRole === "guaranteed"
+      ? pickDeterministicTemplate(
+        listProspectingMercoxitTemplates(sovHub.mineral, sovHub.upgradeTier, mercoxitRole),
+        `sov-mercoxit:${targetSystemID}:${matchingUpgrade.rule.typeID}:${mercoxitRole}:${nextRotationIndex}`,
+      )
+      : pickDeterministicTemplate(
+        listProspectingOreTemplates(sovHub.mineral, sovHub.upgradeTier),
+        `sov-prospecting:${targetSystemID}:${sovHub.mineral}:${sovHub.upgradeTier}:${nextRotationIndex}`,
+      );
   } else if (spawnFamilyKey === "sov_exploration_detector") {
     const upgrades = listParsedOnlineUpgrades(normalizedContext, parseExplorationDetectorUpgrade);
     const matchingUpgrade = upgrades.find((upgrade) => (
@@ -5817,7 +5742,7 @@ function stopTicker() {
 
 function clearPolicyCandidateCachesForTests() {
   policyEligibleTemplateCandidatesCache.clear();
-  prospectingOreTemplatesByKeyCache.clear();
+  prospectingOreTemplatesByTypeIDCache.clear();
   combatAnomalyTemplatesByLabelCache.clear();
 }
 

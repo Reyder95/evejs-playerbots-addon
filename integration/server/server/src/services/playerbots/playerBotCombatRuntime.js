@@ -1,5 +1,14 @@
 "use strict";
 
+let fitDoctrinesMod;
+function fitDoctrines() {
+  if (fitDoctrinesMod === undefined) {
+    try { fitDoctrinesMod = require("./playerBotFitDoctrines") || null; }
+    catch (_) { fitDoctrinesMod = null; }
+  }
+  return fitDoctrinesMod;
+}
+
 const worldData = require("../../space/worldData");
 const combatPolicy = require("./playerBotCombatPolicy");
 const combatDecision = require("./playerBotCombatDecisionRuntime");
@@ -26,6 +35,11 @@ const FAILED_SITE_COOLDOWN_MS = 60 * 60 * 1000;
 const combatSiteCache = new Map();
 const combatBaseCache = new Map();
 
+function rosterForReading() {
+  const runtime = require("./playerBotRuntime");
+  return typeof runtime.getPlanningRoster === "function" ? runtime.getPlanningRoster() : runtime.listBots();
+}
+
 function selectAvailableAnomaly(candidates, bot, excludedSiteInstanceIDs = []) {
   const capacity = require("./playerBotCapacityRuntime");
   const controlled = capacity.getHumanControlledBotIDs();
@@ -39,7 +53,8 @@ function selectAvailableAnomaly(candidates, bot, excludedSiteInstanceIDs = []) {
     if (!loads.has(id)) loads.set(id, new Set());
     loads.get(id).add(pilotID);
   };
-  for (const pilot of require("./playerBotRuntime").listBots()) {
+  // The cached read-only roster: this runs for every anomaly choice.
+  for (const pilot of rosterForReading()) {
     add(capacity.getBotSystemID(pilot), Number(pilot.characterID));
   }
   const claims = new Set();
@@ -74,13 +89,15 @@ function getCurrentSystemID(bot) {
   return normalizeID(character.solarSystemID);
 }
 
-function getCombatBaseLocations(bot, systemID) {
+function getCombatBaseLocations(bot, systemID, actorSession) {
   const locations = worldData.getStationsForSystem(systemID)
     .map((station) => ({ ...station, stationID: normalizeID(station.stationID || station.itemID), kind: "station" }))
     .filter((station) => station.stationID > 0);
   const space = require("./playerBotSpaceRuntime");
-  let session;
-  try { session = space.getActorSession(bot); } catch (_) { session = null; }
+  let session = actorSession;
+  if (session === undefined) {
+    try { session = space.getActorSession(bot); } catch (_) { session = null; }
+  }
   if (session) {
     const structureState = require("../structure/structureState");
     for (const structure of worldData.getStructuresForSystem(systemID)) {
@@ -435,7 +452,7 @@ function findNearestWarBase(bot, maxHops = 20) {
   const startSystemID = getCurrentSystemID(bot);
   if (!startSystemID) return { success: false, message: "Could not determine the bot's current system." };
   // With bot-versus-bot combat on, bot war opponents are targets too.
-  const managedIDs = botVersusBotCombatEnabled() ? new Set() : new Set(require("./playerBotRuntime").listBots()
+  const managedIDs = botVersusBotCombatEnabled() ? new Set() : new Set(rosterForReading()
     .map((entry) => Number(entry.characterID) || 0));
   const wars = require("../corporation/warRuntimeState");
   const characterState = require("../character/characterState");
@@ -457,8 +474,31 @@ function findNearestWarBase(bot, maxHops = 20) {
     candidates.push({ success: true, mode: "war", systemID, stationID,
       opponentCharacterID: characterID, hops: route.hops, risk: route.risk });
   }
-  candidates.sort((left, right) => left.hops - right.hops ||
+  // Territory Map: opponents in systems the bot's corporation contests come
+  // first; with none online, patrol the nearest contested system.
+  let contested = new Set();
+  try {
+    const corporationID = normalizeID((characterState.getCharacterRecord(bot.characterID) || {}).corporationID);
+    contested = new Set(require("./playerBotTerritoryClaimsRuntime").getContestedSystemsForCorporation(corporationID));
+  } catch (_) { contested = new Set(); }
+  candidates.sort((left, right) => Number(contested.has(right.systemID)) - Number(contested.has(left.systemID)) ||
+    left.hops - right.hops ||
     left.opponentCharacterID - right.opponentCharacterID || left.stationID - right.stationID);
+  if (!candidates.length && contested.size) {
+    const patrols = [];
+    for (const systemID of contested) {
+      const stationID = worldData.getStationsForSystem(systemID)
+        .map((station) => normalizeID(station.stationID || station.itemID))
+        .filter(Boolean)
+        .sort((left, right) => left - right)[0];
+      if (!stationID) continue;
+      const route = space.previewSystemRoute(bot, systemID);
+      if (!route.success || route.hops > maxHops) continue;
+      patrols.push({ success: true, mode: "war", systemID, stationID, territory: true, hops: route.hops, risk: route.risk });
+    }
+    patrols.sort((left, right) => left.hops - right.hops || left.systemID - right.systemID);
+    if (patrols[0]) return patrols[0];
+  }
   return candidates[0] || {
     success: false,
     message: "No reachable online legal war opponent is currently in a system with a station and asteroid belt.",
@@ -512,7 +552,7 @@ function listCombatAnomaliesInSystem(systemID) {
   if (cached && cached.expiresAt > Date.now()) return cached.sites;
   const runtime = require("../dungeon/dungeonRuntime");
   const authority = require("../dungeon/dungeonAuthority");
-  const sites = runtime.listActiveInstancesBySystem(numericSystemID, { full: true })
+  const sites = runtime.listActiveInstancesBySystem(numericSystemID, { full: true, readOnly: true })
     .map((instance) => {
       const template = authority.getTemplateByIDReadOnly(instance.templateID) || null;
       return { instance, template };
@@ -553,6 +593,8 @@ function findNearestCombatAnomalyBase(bot, fitProfile, maxHops = 20, options = {
     Number(fitProfile.maxWaveThreatScore) || 0,
     Number(fitProfile.maxSiteWaves) || 0,
     fitProfile.shieldResistances || {},
+    fitProfile.tankResistances || {},
+    Number(fitProfile.weapons) || 0,
     fitProfile.droneDamageTypeByID || {},
   ]);
   const targetDifficulty = normalizeID(options.targetDifficulty);
@@ -573,10 +615,13 @@ function findNearestCombatAnomalyBase(bot, fitProfile, maxHops = 20, options = {
   const queue = [{ systemID: startSystemID, hops: 0 }];
   const seen = new Set([startSystemID]);
   const candidates = [];
+  // Sync the pilot's actor session once before scanning candidate systems.
+  let searchSession;
+  try { searchSession = require("./playerBotSpaceRuntime").getActorSession(bot); } catch (_) { searchSession = null; }
   for (let index = 0; index < queue.length; index += 1) {
     const current = queue[index];
     const system = worldData.getSolarSystemByID(current.systemID);
-    const stations = getCombatBaseLocations(bot, current.systemID);
+    const stations = getCombatBaseLocations(bot, current.systemID, searchSession);
     if (stations.length) {
       for (const site of listCombatAnomaliesInSystem(current.systemID)) {
         const eligibility = combatDecision.siteEligibility({
@@ -649,7 +694,8 @@ function getControlledDrones(scene, shipID) {
   if (!(entities instanceof Map)) return [];
   const owner = Number(shipID);
   const drones = [];
-  if (scene.droneEntityIDs instanceof Set && scene.droneEntityIDs.size > 0) {
+  if (scene.droneEntityIDs instanceof Set) {
+    if (scene.droneEntityIDs.size === 0) return [];
     for (const id of scene.droneEntityIDs) {
       const entity = entities.get(id);
       if (entity?.kind === "drone" && Number(entity.controllerID) === owner) drones.push(entity);
@@ -670,17 +716,43 @@ function getDroneBayItems(bot, shipID) {
   });
 }
 
+// Mining (101), salvage (1159) and logistic (640) drones cannot attack. A
+// pilot under fire recalls them and puts its combat drones out instead.
+const NON_COMBAT_DRONE_GROUPS = new Set([101, 1159, 640]);
+const droneGroupCache = new Map();
+function isCombatDroneType(typeID) {
+  const id = Number(typeID) || 0;
+  if (!id) return true; // unknown type: never hold a drone back from a fight
+  if (droneGroupCache.has(id)) return droneGroupCache.get(id);
+  let combat = true;
+  try {
+    const type = require("../inventory/itemTypeRegistry").resolveItemByTypeID(id) || {};
+    combat = !NON_COMBAT_DRONE_GROUPS.has(Number(type.groupID));
+  } catch (_) { combat = true; }
+  droneGroupCache.set(id, combat);
+  return combat;
+}
+
+function getControlledCombatDrones(scene, shipID) {
+  return getControlledDrones(scene, shipID).filter((drone) => isCombatDroneType(drone.typeID));
+}
+
 function launchDrones(bot, session, scene, shipID, selectedTypeID = 0) {
   // selectedTypeID was formerly used to launch only the faction-preferred
   // drone. A site flight is checked as a complete, validated set; launch the
   // complete set so the bot does not enter a wave with one drone's DPS.
   void selectedTypeID;
-  const bay = getDroneBayItems(bot, shipID);
+  // Mining drones out: bring them home first, they hold the bandwidth.
+  const workers = getControlledDrones(scene, shipID).filter((drone) => !isCombatDroneType(drone.typeID));
+  if (workers.length) {
+    try { require("../drone/droneRuntime").commandReturnBay(session, workers.map((drone) => Number(drone.itemID))); } catch (_) { /* retried next step */ }
+  }
+  const bay = getDroneBayItems(bot, shipID).filter((item) => isCombatDroneType(item.typeID));
   if (!bay.length) return { success: false, message: "The ship has no combat drones in its bay." };
   const inventory = require("./playerBotInventoryRuntime");
   const requests = bay.map((item) => [Number(item.itemID), inventory.unitsOf(item)]);
   const result = require("../drone/droneRuntime").launchDronesForSession(session, requests);
-  const launched = getControlledDrones(scene, shipID);
+  const launched = getControlledCombatDrones(scene, shipID);
   return launched.length
     ? { success: true, drones: launched, requested: requests, response: result && result.response }
     : { success: false, message: "The drone service did not launch a controllable drone.", response: result && result.response };
@@ -914,7 +986,7 @@ function findWarpTackler(scene, shipEntity, bot, operation) {
     ? [...shipEntity.hostileModuleState.incomingEffects.values()]
     : [];
   const sources = records
-    .filter((record) => record && ["scram", "disrupt"].includes(String(record.family || "").toLowerCase()))
+    .filter((record) => record && (["scram", "disrupt"].includes(String(record.family || "").toLowerCase()) || Boolean(fitDoctrines()?.isTackle(bot, shipEntity, record))))
     .map((record) => scene.getEntityByID(Number(record.sourceBallID)))
     .filter((entity) => entity && (
       eligibleDefensiveTarget(bot,entity,scene,shipEntity,operation) ||
@@ -1170,7 +1242,351 @@ async function repairAtStation(operation, bot, kit, options = {}) {
   return { success: true, repaired: true, amount };
 }
 
-async function advanceCombat(operation, bot, kit) {
+// ---------------------------------------------------------------- offline simulation
+//
+// A PvE security patrol in a system no real player can see is resolved docked
+// (playerBotFidelityRuntime): it replays a recent live patrol of the same kind
+// and rejoins the pipeline at "return" (repair, sell loot, corp share). PvP
+// modes, anomaly sites, escorts and defensive responses always fly live: they
+// involve other pilots or shared site state.
+// Out of sight, every combat job but defending a target is simulated:
+// patrols and anomaly clears, belt piracy, mining escorts, gate camps, war
+// and null-sec conflict roams. Out of sight there is nobody for a camp or a
+// roam to catch, so those earn nothing but can still lose ships.
+const NO_BOUNTY_MODES = new Set(["gate-camp", "war", "nullsec-conflict"]);
+function isSimulatablePatrol(operation) {
+  return ["security", "piracy", "gate-camp", "war", "nullsec-conflict"].includes(operation.mode) && !operation.defensiveTargetID;
+}
+
+function cargoCounts(inventory, bot) {
+  const counts = {};
+  for (const item of inventory.listCargo(bot)) {
+    counts[String(item.typeID)] = (counts[String(item.typeID)] || 0) + inventory.unitsOf(item);
+  }
+  return counts;
+}
+
+function patrolKey(operation) {
+  const system = worldData.getSolarSystemByID(Number(operation.targetSystemID)) || {};
+  const mode = operation.siteInstanceID ? `anomaly-t${Number(operation.siteDifficulty) || 1}` : operation.mode;
+  return require("./playerBotFidelityRuntime").combatKey(mode, system.security);
+}
+
+function startSimulatedPatrol(operation, bot, kit, character) {
+  if (!isSimulatablePatrol(operation)) return null;
+  const fidelity = require("./playerBotFidelityRuntime");
+  if (!fidelity.shouldSimulate(operation.targetSystemID, { characterID: bot.characterID })) return null;
+  if (!(Number(character.stationID || character.structureID) > 0) ||
+      Number(character.solarSystemID) !== Number(operation.targetSystemID)) return null;
+  const plan = fidelity.planCombatTrip(patrolKey(operation));
+  if (NO_BOUNTY_MODES.has(operation.mode)) { plan.kills = 0; plan.isk = 0; plan.loot = {}; }
+  const sim = require("./playerBotSimJobRuntime");
+  const risk = sim.plan(`combat-${operation.miningEscortBeltID || operation.miningEscortGroupKey ? "escort" : operation.mode}`, operation.targetSystemID);
+  plan.lost = risk.lost;
+  if (operation.siteInstanceID && plan.prior) {
+    // No live clear of this tier recorded yet: scale the patrol prior by tier.
+    const tier = Math.max(1, Number(operation.siteDifficulty) || 1);
+    plan.kills = Math.round(plan.kills * tier);
+    plan.isk = Math.round(plan.isk * tier * tier);
+    plan.durationMs = Math.round(plan.durationMs * Math.max(1, tier / 2));
+  }
+  const now = Date.now();
+  operation.simTrip = { startedAt: now, endsAt: now + plan.durationMs, kills: plan.kills, isk: plan.isk, loot: plan.loot,
+    shipID: Number(character.shipID) || 0, lost: plan.lost === true };
+  operation.tripStartedAt = now;
+  operation.stage = "sim-patrol";
+  // Enemy war roams already here on paper: the fight is resolved on paper.
+  try { require("./playerBotPaperFightRuntime").engage(bot, operation).catch(() => {}); } catch (_) { /* no fight */ }
+  record(operation, kit, `Security patrol in system ${operation.targetSystemID} is simulated (no player nearby): about ${plan.kills} kill(s) over ${Math.round(plan.durationMs / 60_000)} min.`);
+  return { delayMs: Math.min(plan.durationMs, 60_000) };
+}
+
+async function finishSimulatedPatrol(operation, bot, kit) {
+  const fidelity = require("./playerBotFidelityRuntime");
+  const sim = operation.simTrip;
+  const now = Date.now();
+  const promoted = !fidelity.shouldSimulate(operation.targetSystemID, { characterID: bot.characterID });
+  if (sim && now < Number(sim.endsAt) && !promoted) return { delayMs: Math.min(Number(sim.endsAt) - now, 60_000) };
+  delete operation.simTrip;
+  const jobs = require("./playerBotSimJobRuntime");
+  const jobKind = `combat-${operation.miningEscortBeltID || operation.miningEscortGroupKey ? "escort" : operation.mode}`;
+  if (sim && sim.lost && !promoted) {
+    jobs.noteSimulated(jobKind, operation.targetSystemID, { lost: true, durationMs: Number(sim.endsAt) - Number(sim.startedAt) });
+    // A paper fight already made the killmail and charged the ship.
+    if (!sim.charged) await jobs.paperLoss(bot, { systemID: operation.targetSystemID, reason: `${operation.mode} patrol` });
+    operation.stage = "return";
+    record(operation, kit, "Lost the ship on a simulated patrol; the replacement is in the hangar.");
+    return { delayMs: 5_000 };
+  }
+  const span = Math.max(1, Number(sim && sim.endsAt) - Number(sim && sim.startedAt));
+  const fraction = sim ? Math.min(1, Math.max(0, (now - Number(sim.startedAt)) / span)) : 0;
+  // An anomaly clear that a player cuts short pays nothing here: its rats are
+  // still on site and the live clear pays their real bounties, so the same
+  // site is never paid twice.
+  const forfeit = promoted && operation.siteInstanceID && now < Number(sim && sim.endsAt);
+  const kills = forfeit ? 0 : Math.floor(Number(sim && sim.kills || 0) * fraction);
+  const isk = forfeit ? 0 : Math.floor(Number(sim && sim.isk || 0) * fraction);
+  const loot = sim && !forfeit ? fidelity.portion(sim.loot, fraction) : {};
+  const character = require("../character/characterState").getCharacterRecord(bot.characterID) || {};
+  const shipID = Number(character.shipID) || 0;
+  if ((!kills && !isk && !Object.keys(loot).length) || !shipID || shipID !== Number(sim.shipID)) {
+    operation.stage = "undock";
+    if (promoted && !operation.siteInstanceID && shipID && shipID === Number(sim && sim.shipID)) operation.appearOnArrival = true;
+    record(operation, kit, promoted ? "A player came nearby; the patrol is flown live." : "Simulated patrol found nothing; patrolling again.");
+    return { delayMs: 5_000 };
+  }
+  if (isk > 0) {
+    const wallet = require("../account/walletState");
+    await wallet.adjustCharacterBalanceAsync(bot.characterID, isk,
+      { description: `Bounty prizes, system ${operation.targetSystemID} (simulated patrol)` },
+      { source: "playerbot-simulated-bounty", idempotencyKey: `playerbots.sim-bounty:${operation.operationID}:${sim.startedAt}` });
+  }
+  const grants = Object.entries(loot).map(([typeID, quantity]) => ({ itemType: Number(typeID), quantity }));
+  if (grants.length) {
+    const granted = require("../inventory/itemStore").grantItemsToCharacterLocation(bot.characterID, shipID, kit.inventory.FLAG_CARGO, grants);
+    if (!granted || granted.success === false) kit.record(operation, `Simulated loot could not be delivered (${granted && granted.errorMsg || "unknown"}).`);
+  }
+  operation.kills = Number(operation.kills || 0) + kills;
+  operation.simulatedTrip = true;
+  jobs.noteSimulated(jobKind, operation.targetSystemID, { isk, durationMs: Number(sim.endsAt) - Number(sim.startedAt) });
+  // Cut short by a player: carry on the patrol live from here, appearing on
+  // the belt or gate the simulation had the pilot at.
+  operation.stage = promoted && now < Number(sim.endsAt) ? "undock" : "return";
+  if (operation.stage === "undock" && !operation.siteInstanceID) operation.appearOnArrival = true;
+  record(operation, kit, `Simulated patrol: ${kills} kill(s), ${isk.toLocaleString("en-US")} ISK bounty, loot ${JSON.stringify(loot)}${promoted ? " (cut short: a player came nearby)" : ""}.`);
+  return { delayMs: 5_000 };
+}
+
+// Salvage: a patrol salvages its wrecks for what its corporation's industry
+// plan needs (rig materials), about one piece every other kill. It is sold or
+// filed with the rest of the loot.
+function salvagePatrolWrecks(operation, bot, kit) {
+  if (operation.salvaged || !(Number(operation.kills) > 0)) return;
+  operation.salvaged = true;
+  try {
+    const demand = require("./playerBotIndustryChainRuntime").rawDemand(operation.corporationID).salvage || {};
+    const types = Object.keys(demand);
+    if (!types.length) return;
+    const haul = {};
+    for (let kill = 0; kill < Number(operation.kills); kill += 1) {
+      if (Math.random() >= 0.5) continue;
+      const typeID = types[Math.floor(Math.random() * types.length)];
+      haul[typeID] = (haul[typeID] || 0) + 1 + (Math.random() < 0.3 ? 1 : 0);
+    }
+    const grants = Object.entries(haul).map(([typeID, quantity]) => ({ itemType: Number(typeID), quantity }));
+    const shipID = Number((require("../character/characterState").getCharacterRecord(bot.characterID) || {}).shipID) || 0;
+    if (!grants.length || !shipID) return;
+    const result = require("../inventory/itemStore").grantItemsToCharacterLocation(bot.characterID, shipID, kit.inventory.FLAG_CARGO, grants);
+    if (result && result.success !== false) kit.record(operation, `Salvaged the patrol's wrecks: ${JSON.stringify(haul)}.`);
+  } catch (_) { /* salvage is a bonus */ }
+}
+
+// A live patrol reports what it earned so simulated patrols replay it.
+function observeLivePatrol(operation, bot, kit) {
+  const baseline = operation.liveTripBaseline;
+  delete operation.liveTripBaseline;
+  if (operation.simulatedTrip) {
+    delete operation.simulatedTrip;
+    return;
+  }
+  if (baseline && isSimulatablePatrol(operation)) {
+    try {
+      require("./playerBotSimJobRuntime").observeLive(
+        `combat-${operation.miningEscortBeltID || operation.miningEscortGroupKey ? "escort" : operation.mode}`, operation.targetSystemID,
+        { seconds: (Date.now() - Number(operation.tripStartedAt || Date.now())) / 1000, lost: operation.combatHullLost === true,
+          isk: operation.combatHullLost === true ? 0 : Math.max(0, require("./playerBotSimJobRuntime").earnings(bot.characterID) - (Number(baseline.earnings) || 0)) });
+    } catch (_) { /* learning only */ }
+  }
+  if (!baseline || operation.combatHullLost || !isSimulatablePatrol(operation)) return;
+  try {
+    const kills = Math.max(0, Number(operation.kills || 0) - Number(baseline.kills || 0));
+    const pending = require("../bounty/bountyRuntime").listPendingBuckets()
+      .filter((bucket) => Number(bucket.characterID) === Number(bot.characterID));
+    const pendingKills = pending.reduce((sum, bucket) => sum + (Number(bucket.kills) || 0), 0);
+    const pendingAmount = pending.reduce((sum, bucket) => sum + (Number(bucket.amount) || 0), 0);
+    const perKill = pendingKills > 0 ? pendingAmount / pendingKills : 0;
+    const loot = {};
+    for (const [typeID, units] of Object.entries(cargoCounts(kit.inventory, bot))) {
+      const gained = Number(units) - Number(baseline.cargo && baseline.cargo[typeID] || 0);
+      if (gained > 0) loot[typeID] = gained;
+    }
+    require("./playerBotFidelityRuntime").observeCombatTrip(patrolKey(operation), {
+      seconds: (Date.now() - Number(operation.tripStartedAt || Date.now())) / 1000,
+      kills,
+      isk: kills * perKill,
+      loot,
+    });
+  } catch (_) { /* calibration is best effort */ }
+}
+
+async function advanceCombat(operation, bot, rawKit) {
+  if (
+    !rawKit ||
+    (typeof rawKit.saveDurable !== "function" &&
+      typeof rawKit.flushDurable !== "function" &&
+      typeof rawKit.blockDurable !== "function" &&
+      typeof rawKit.finishDurable !== "function")
+  ) {
+    return advanceCombatInner(operation, bot, rawKit);
+  }
+  const hasCoalescedHooks =
+    typeof rawKit.saveNoFlush === "function" &&
+    typeof rawKit.flushDurable === "function";
+  let dirtyOp = null;
+  let tableDirty = false;
+  let historyDirty = false;
+  const markSaved = (entity, saved) => {
+    dirtyOp = entity;
+    tableDirty = true;
+    if (saved && saved.historyDirty) historyDirty = true;
+  };
+  const flushPending = async () => {
+    if (!tableDirty && !historyDirty) return;
+    const opToFlush = dirtyOp || operation;
+    const shouldFlushTable = tableDirty;
+    const shouldFlushHistory = historyDirty;
+    dirtyOp = null;
+    tableDirty = false;
+    historyDirty = false;
+    if (hasCoalescedHooks) {
+      await rawKit.flushDurable({
+        operation: opToFlush,
+        tableDirty: shouldFlushTable,
+        historyDirty: shouldFlushHistory,
+      });
+    } else if (shouldFlushTable && typeof rawKit.saveDurable === "function") {
+      await rawKit.saveDurable(opToFlush);
+    } else if (shouldFlushTable && typeof rawKit.save === "function") {
+      rawKit.save(opToFlush);
+    }
+  };
+  const combatStore = hasCoalescedHooks
+    ? {
+        save: (entity) => {
+          markSaved(entity, rawKit.saveNoFlush(entity));
+          return entity;
+        },
+        saveAsync: (entity) => {
+          markSaved(entity, rawKit.saveNoFlush(entity));
+          return entity;
+        },
+        block: (entity, status, reason) => {
+          if (typeof rawKit.blockNoFlush === "function") {
+            const out = rawKit.blockNoFlush(entity, status, reason);
+            markSaved(entity, out);
+            return out.result;
+          }
+          return rawKit.block(entity, status, reason);
+        },
+        blockAsync: (entity, status, reason) => {
+          if (typeof rawKit.blockNoFlush === "function") {
+            const out = rawKit.blockNoFlush(entity, status, reason);
+            markSaved(entity, out);
+            return out.result;
+          }
+          return rawKit.block(entity, status, reason);
+        },
+      }
+    : undefined;
+  const kit = {
+    ...rawKit,
+    save: (entity) => {
+      if (hasCoalescedHooks) {
+        markSaved(entity, rawKit.saveNoFlush(entity));
+        return entity;
+      }
+      dirtyOp = entity;
+      tableDirty = true;
+      return entity;
+    },
+    block: (entity, status, reason) => {
+      if (hasCoalescedHooks && typeof rawKit.blockNoFlush === "function") {
+        const out = rawKit.blockNoFlush(entity, status, reason);
+        markSaved(entity, out);
+        return out.result;
+      }
+      if (typeof rawKit.blockDurable === "function") {
+        tableDirty = false;
+        historyDirty = false;
+        dirtyOp = null;
+        return rawKit.blockDurable(entity, status, reason);
+      }
+      return rawKit.block(entity, status, reason);
+    },
+    finish: (entity, message) => {
+      if (hasCoalescedHooks && typeof rawKit.finishNoFlush === "function") {
+        const out = rawKit.finishNoFlush(entity, message);
+        markSaved(entity, out);
+        return out.result;
+      }
+      if (typeof rawKit.finishDurable === "function") {
+        tableDirty = false;
+        historyDirty = false;
+        dirtyOp = null;
+        return rawKit.finishDurable(entity, message);
+      }
+      return rawKit.finish(entity, message);
+    },
+    ...(typeof rawKit.travelToStation === "function"
+      ? {
+          travelToStation: async (current, actor, stationID) => {
+            await flushPending();
+            return rawKit.travelToStation(current, actor, stationID);
+          },
+        }
+      : {}),
+    ...(typeof rawKit.travelToSystem === "function"
+      ? {
+          travelToSystem: (current, actor, systemID) =>
+            combatStore && rawKit.travelToSystem.length >= 4
+              ? rawKit.travelToSystem(current, actor, systemID, combatStore)
+              : rawKit.travelToSystem(current, actor, systemID),
+        }
+      : {}),
+    ...(typeof rawKit.maybeBeginRegionalSaleRoute === "function"
+      ? {
+          maybeBeginRegionalSaleRoute: async (current, actor, stationID) => {
+            await flushPending();
+            return rawKit.maybeBeginRegionalSaleRoute(current, actor, stationID);
+          },
+        }
+      : {}),
+    ...(typeof rawKit.sellMiningOutput === "function"
+      ? {
+          sellMiningOutput: async (current, actor, stationID) => {
+            await flushPending();
+            return rawKit.sellMiningOutput(current, actor, stationID);
+          },
+        }
+      : {}),
+    ...(typeof rawKit.startCombatReplenishment === "function"
+      ? {
+          startCombatReplenishment: (current, actor) => {
+            const upgrade = rawKit.startCombatReplenishment(current, actor);
+            if (upgrade) {
+              dirtyOp = null;
+              tableDirty = false;
+            }
+            return upgrade;
+          },
+        }
+      : {}),
+  };
+  try {
+    const outcome = await advanceCombatInner(operation, bot, kit);
+    await flushPending();
+    return outcome;
+  } catch (error) {
+    try {
+      await flushPending();
+    } catch (_) {
+      // Preserve primary combat handler failure.
+    }
+    throw error;
+  }
+}
+
+async function advanceCombatInner(operation, bot, kit) {
   const space = kit.space;
   const inventory = kit.inventory;
   const character = require("../character/characterState").getCharacterRecord(bot.characterID) || {};
@@ -1240,6 +1656,7 @@ async function advanceCombat(operation, bot, kit) {
     operation.stage = "undock";
     kit.save(operation);
   }
+  if (operation.stage === "sim-patrol") return finishSimulatedPatrol(operation, bot, kit);
   if (operation.stage === "undock") {
     // A bot leading its own fleet waits for its pilots, as a person would.
     if (fleetCommanderShouldWait(bot.characterID, "undock")) return { delayMs: 5_000 };
@@ -1252,6 +1669,10 @@ async function advanceCombat(operation, bot, kit) {
     if (!require("./playerBotOperationRuntime").hasRoleShipFit(bot, fitRole)) {
       return kit.block(operation, "blocked", `The ${operation.mode} ship needs its complete online combat fit and drone flight before undocking.`);
     }
+    if (operation.siteInstanceID && !space.getSpaceState(bot).inSpace) {
+      const simulatedClear = startSimulatedPatrol(operation, bot, kit, require("../character/characterState").getCharacterRecord(bot.characterID) || {});
+      if (simulatedClear) return simulatedClear;
+    }
     if (operation.siteInstanceID) {
       const alreadyInSpace = space.getSpaceState(bot).inSpace;
       const undocked = alreadyInSpace ? { success: true } : space.undock(bot, { allowOverCapacityDeparture: true });
@@ -1263,6 +1684,8 @@ async function advanceCombat(operation, bot, kit) {
       record(operation, kit, `${alreadyInSpace ? "Arrived in space for" : "Undocked for"} combat anomaly ${operation.siteLabel} (tier ${operation.siteDifficulty}, ${operation.siteFactionKey || "unknown NPC faction"}).`);
       return { delayMs: 15_000 };
     }
+    const simulated = startSimulatedPatrol(operation, bot, kit, character);
+    if (simulated) return simulated;
     const asteroidBelts = worldData.getAsteroidBeltsForSystem(operation.targetSystemID) || [];
     const structurePatrolTarget = operation.mode === "nullsec-conflict" && operation.patrolEntityID
       ? worldData.getStructureByID(operation.patrolEntityID)
@@ -1281,7 +1704,14 @@ async function advanceCombat(operation, bot, kit) {
           ? require("./playerBotPatrolRotation").stableHash32(operation.operationID, operation.characterID) : 0)) %
           asteroidBelts.length]
         : null;
-    const alreadyInSpace = space.getSpaceState(bot).inSpace;
+    let alreadyInSpace = space.getSpaceState(bot).inSpace;
+    // Cut short on paper by a player's arrival: the pilot is where the
+    // simulation had it, on its belt or gate, instead of undocking late.
+    if (!alreadyInSpace && operation.appearOnArrival && belt && belt.entityType !== "structure") {
+      delete operation.appearOnArrival;
+      try { alreadyInSpace = require("./playerBotOperationRuntime").appearAtWorkSite(bot, operation.targetSystemID, belt.itemID) === true; } catch (_) { alreadyInSpace = false; }
+    }
+    delete operation.appearOnArrival;
     const undocked = alreadyInSpace ? { success: true } : space.undock(bot, { allowOverCapacityDeparture: true });
     if (!undocked.success) return undocked.capacityQueued
       ? { delayMs: 15_000, capacityQueued: true, capacityReason: undocked.message }
@@ -1289,6 +1719,10 @@ async function advanceCombat(operation, bot, kit) {
     operation.beltID = belt ? Number(belt.itemID) : null;
     operation.tripStartedAt = Date.now();
     operation.emptySinceAt = 0;
+    if (isSimulatablePatrol(operation)) {
+      operation.liveTripBaseline = { kills: Number(operation.kills || 0), cargo: cargoCounts(inventory, bot),
+        earnings: require("./playerBotSimJobRuntime").earnings(bot.characterID) };
+    }
     operation.stage = belt ? "to-belt" : "engage";
     record(operation, kit, belt
       ? `${alreadyInSpace ? "Reached space for" : "Undocked for"} a ${operation.mode} patrol in system ${operation.targetSystemID}, ${belt.entityType === "structure" ? `structure ${operation.beltID}` : belt.entityType === "stargate" ? `stargate ${operation.beltID}` : `belt ${operation.beltID}`}.`
@@ -1426,6 +1860,8 @@ async function advanceCombat(operation, bot, kit) {
       kit.save(operation);
     }
     let safety = combatDecision.decideCombatAction({
+      bot,
+      entity,
       state,
       fit,
       liveDroneCount: drones.length,
@@ -1548,6 +1984,16 @@ async function advanceCombat(operation, bot, kit) {
     const siteIsComplete = operation.siteCompleted === true || siteLifecycleState === "completed";
     if (Number(state.warpScrambleStatus) > 0 && operation.stage !== "site-loot") {
       const tackler = findWarpTackler(scene, entity, bot, operation);
+      const tackleVolley = tackler ? fitDoctrines()?.engageCombatStep(bot, { session, scene, entity, target: tackler, space, mode: operation.mode }) : null;
+      if (tackleVolley && !drones.length && !(operation.requiredDroneTypes || []).length) {
+        if (Number(operation.targetID) !== Number(tackler.itemID)) {
+          operation.targetID = Number(tackler.itemID);
+          operation.targetLabel = String(tackler.itemName || tackler.itemID);
+          record(operation, kit, `Clearing warp-disrupting ship ${tackler.itemID} with tactical weapons/fighters before withdrawing.`);
+          kit.save(operation);
+        }
+        return { delayMs: 5_000 };
+      }
       let tackleDrones = drones;
       if (!tackleDrones.length) {
         const launched = launchDrones(bot, session, scene, entity.itemID, operation.combatDroneTypeID);
@@ -1632,6 +2078,7 @@ async function advanceCombat(operation, bot, kit) {
           : kit.block(operation, "holding", result.message);
       }
       if (siteWreckDistance > 2_000) {
+        try { fitDoctrines()?.pulseLootApproach(bot, session, entity, siteWreckDistance); } catch (_) {}
         const result = space.approach(bot, wreck.itemID, 1_000);
         return result.success ? { delayMs: 15_000 } : kit.block(operation, "holding", result.message);
       }
@@ -1689,6 +2136,7 @@ async function advanceCombat(operation, bot, kit) {
         return { delayMs: 15_000 };
       }
       if (distance > 2_000) {
+        try { fitDoctrines()?.pulseLootApproach(bot, session, entity, distance); } catch (_) {}
         const result = space.approach(bot, wreck.itemID, 1_000);
         if (!result.success) return kit.block(operation, "holding", result.message);
         return { delayMs: 15_000 };
@@ -1771,6 +2219,7 @@ async function advanceCombat(operation, bot, kit) {
         (Number(operation.defensiveTargetID) === Number(target.itemID) || !operation.siteInstanceID ||
         Number(target.dungeonSiteInstanceID) === Number(operation.siteInstanceID));
       if (!stillEligible) {
+        try { fitDoctrines()?.disengageCombat(bot, { session, scene, entity }); } catch (_) {}
         if (drones.length) require("../drone/droneRuntime").commandReturnBay(session, drones.map((drone) => Number(drone.itemID)));
         operation.targetID = null;
         operation.pendingCombatAction = null;
@@ -1781,6 +2230,13 @@ async function advanceCombat(operation, bot, kit) {
         return { delayMs: 15_000 };
       }
       const assigned = drones.some((drone) => Number(drone.targetID) === Number(target.itemID));
+      // The shared combat step leads (roles, movement, focus fire; it fires
+      // through the tactical AI when that is on); the tactical engine alone
+      // is the fallback.
+      let ownStep = false;
+      try { ownStep = require("./playerBotFightBackRuntime").gunSupport(bot, target.itemID); } catch (_) { ownStep = false; }
+      const sustained = ownStep ? { delayMs: 4_000 } : fitDoctrines()?.engageCombatStep(bot, { session, scene, entity, target, space, mode: operation.mode });
+      if (sustained && (assigned || !drones.length)) return { delayMs: sustained.delayMs };
       // [ENGAGEMENT-SEAM:A] Keep the revalidated target for maneuver/cadence.
       if (assigned) {
         if (!committedRuntime) return { delayMs: 15_000 };
@@ -1795,13 +2251,13 @@ async function advanceCombat(operation, bot, kit) {
     function preparePatrolFlight() {
       if (currentDrones.length) return true;
       const launched = launchDrones(bot, session, scene, entity.itemID, operation.combatDroneTypeID);
-      if (!launched.success) {
+      if (!launched.success && !fitDoctrines()?.isArmedOrCarrier(bot, entity)) {
         operation.stage = "return";
         record(operation, kit, `${launched.message} The combat patrol is returning to station.`);
         return false;
       }
-      currentDrones = launched.drones;
-      record(operation, kit, `Launched ${currentDrones.length} combat drone(s) through the drone service.`);
+      currentDrones = launched.success ? launched.drones : [];
+      if (currentDrones.length) record(operation, kit, `Launched ${currentDrones.length} combat drone(s) through the drone service.`);
       return true;
     }
     if (!launchRuntime && !preparePatrolFlight()) return { delayMs: 15_000 };
@@ -1981,13 +2437,27 @@ async function advanceCombat(operation, bot, kit) {
     if (launchRuntime && !preparePatrolFlight()) return { delayMs: 15_000 };
     // [ENGAGEMENT-SEAM:A] END
     const targetDistance = state.distanceTo(activeTarget.itemID) ?? Number.POSITIVE_INFINITY;
+    let openingStep = false;
+    try { openingStep = require("./playerBotFightBackRuntime").gunSupport(bot, activeTarget.itemID); } catch (_) { openingStep = false; }
+    const openingVolley = openingStep ? { delayMs: 4_000, destroyed: false }
+      : fitDoctrines()?.engageCombatStep(bot, { session, scene, entity, target: activeTarget, space, mode: operation.mode });
+    if (openingVolley && (!currentDrones.length || openingVolley.destroyed)) {
+      operation.targetID = Number(activeTarget.itemID);
+      operation.targetLabel = String(activeTarget.itemName || activeTarget.itemID);
+      operation.pendingCombatAction = null;
+      return { delayMs: Number(operation.defensiveTargetID) === Number(activeTarget.itemID) ? 1_000 : openingVolley.delayMs };
+    }
     const effectiveDroneRange = Math.max(1_000, Math.min(
       DRONE_ATTACK_RANGE_METERS,
       Number(fit.droneAttackRange) || DRONE_ATTACK_RANGE_METERS,
       Number(fit.droneControlRange) || DRONE_ATTACK_RANGE_METERS,
+      Number(fit.weaponRange) > 0 ? Number(fit.weaponRange) : Infinity,
+      Number(fit.lockRange) > 0 ? Number(fit.lockRange) * 0.9 : Infinity,
     ));
     if (targetDistance > effectiveDroneRange * 0.8) {
-      const moved = space.approach(bot, activeTarget.itemID, Math.min(APPROACH_RANGE_METERS, effectiveDroneRange * 0.7));
+      const moved = space.approach(bot, activeTarget.itemID, Number(fit.weaponRange) > 0 && Number(fit.orbitRange) > 0
+        ? Math.min(Number(fit.orbitRange), effectiveDroneRange * 0.95)
+        : Math.min(APPROACH_RANGE_METERS, effectiveDroneRange * 0.7));
       if (!moved.success) return kit.block(operation, "holding", moved.message);
       return { delayMs: 15_000 };
     }
@@ -1996,6 +2466,7 @@ async function advanceCombat(operation, bot, kit) {
     if (operation.mode === "piracy" && require("./playerBotWildfireRuntime").isRevengePilot(bot)) {
       require("./playerBotWildfireRuntime").sayBurn(session, bot.characterID);
     }
+    try { require("./playerBotFightBackRuntime").gunSupport(bot, activeTarget.itemID); } catch (_) { /* drones still fight */ }
     operation.pendingCombatAction = { kind: "engage", targetID: Number(activeTarget.itemID), startedAt: new Date().toISOString() };
     kit.save(operation);
     const response = require("../drone/droneRuntime").commandEngage(
@@ -2026,6 +2497,9 @@ async function advanceCombat(operation, bot, kit) {
     const docked = Number(session.stationID || session.structureID || characterState.stationID || characterState.structureID) > 0;
     const attached = docked ? null : space.getActorSpace(bot);
     const drones = attached ? getControlledDrones(attached.scene, attached.entity.itemID) : [];
+    if (attached && !(operation.emergencyRetreat && Number(space.getSpaceState(bot).warpScrambleStatus) > 0)) {
+      try { fitDoctrines()?.disengageCombat(bot, attached); } catch (_) {}
+    }
     let alreadyTravellingHome = false;
     if (drones.length) {
       require("../drone/droneRuntime").commandReturnBay(session, drones.map((drone) => Number(drone.itemID)));
@@ -2103,6 +2577,8 @@ async function advanceCombat(operation, bot, kit) {
       return kit.block(operation, "blocked", `The combat ship is safely docked, but ${repaired.message} The director will leave it idle until repairs are available.`);
     }
     if (repaired.repaired) record(operation, kit, `Repaired the combat ship through the station repair service for ${repaired.amount.toFixed(2)} ISK.`);
+    observeLivePatrol(operation, bot, kit);
+    salvagePatrolWrecks(operation, bot, kit);
     operation.emergencyRetreat = false;
     operation.emergencyDepartureOrderedAt = null;
     operation.stage = "to-market";
@@ -2242,6 +2718,8 @@ module.exports = {
   botVersusBotCombatEnabled,
   getCombatContext,
   getControlledDrones,
+  getControlledCombatDrones,
+  isCombatDroneType,
   launchDrones,
   estimateEffectiveHitPoints,
   advanceCombat,

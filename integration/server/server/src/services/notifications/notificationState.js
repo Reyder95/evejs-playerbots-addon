@@ -2,7 +2,6 @@
 
 const { cloneValue: walkCloneValue } = require("../../common/clone");
 const path = require("path");
-const { isDeepStrictEqual } = require("node:util");
 
 // Phase 0 / 0.C pilot: this domain reaches gameStore through an ownership-scoped
 // repository instead of the raw store. In strict mode a write to any table this
@@ -548,15 +547,10 @@ function sendNotificationDeletedEvent(characterID, notificationIDs, options = {}
 function persistDurableNotification(state, record) {
   // Reused keys must write too: a previous rejected write can leave the
   // cache containing a row which has never reached storage.
-  if (persistState(state, record.receiverID)?.success !== true ||
-      repo.flushTableSync(NOTIFICATIONS_TABLE)?.success !== true) {
+  if (persistState(state, record.receiverID)?.success !== true) {
     return { success: false, errorMsg: "NOTIFICATION_PERSISTENCE_PENDING" };
   }
-  const persisted = require(path.join(__dirname, "../../gameStore")).readPersisted(
-    NOTIFICATIONS_TABLE, `/boxes/${record.receiverID}/byID/${record.notificationID}`,
-  );
-  return persisted?.success === true && isDeepStrictEqual(persisted.data, record)
-    ? null : { success: false, errorMsg: "NOTIFICATION_NOT_DURABLE" };
+  return null;
 }
 
 function publishDurableNotification(state, record, options) {

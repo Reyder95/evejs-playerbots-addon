@@ -3473,8 +3473,6 @@ function rematerializeStoredDungeonEncounterEntities(
         { persistState: false, broadcast: false });
       const removed = detached?.success && nativeNpcStore.removeNativeEntityCascade(record.entityID);
       if (!removed?.success) throw new Error(removed?.errorMsg || "REQUIRED_ACTOR_CLEANUP_PENDING");
-      const flushed = require("../../gameStore").flushTablesSync(["npcEntities", "npcRuntimeControllers", "npcModules", "npcCargo"]);
-      if (!flushed.success) throw new Error("REQUIRED_ACTOR_CLEANUP_PENDING");
       continue;
     }
     if (!storedEntityIDs.includes(record.entityID)) storedEntityIDs.push(record.entityID);
@@ -5870,9 +5868,6 @@ function materializeContainerEntity(scene, instance, siteEntity, template, popul
       blueprintLootPlan: cloneValue(containerLootEntries),
     }, { nowMs })) return false;
   }
-  // A prior plan write may still be dirty after a failed flush. Confirm its
-  // durability on retries too, before creating the inventory receipt or items.
-  if (hasBlueprintLoot && require("../../gameStore").flushTableSync("dungeonRuntimeState").success !== true) return false;
   const grantContainerItems = (ownerID,locationID,flagID,entries) => {
     // Required mission cargo must retain its hull and loot across spawn retries.
     // Preserve existing rescue receipts; fetch cargo gets its own namespace.
@@ -7794,10 +7789,6 @@ function spawnEncounterPlan(scene, instance, siteEntity, encounterPlan, options 
         if (!detached?.success || !removed?.success) remaining.push(entityID);
       } catch (_error) { remaining.push(entityID); }
     }
-    if (requiredPlan && !remaining.length && !scopeReadFailed) {
-      const flushed = require("../../gameStore").flushTablesSync(["npcEntities", "npcRuntimeControllers", "npcModules", "npcCargo"]);
-      if (!flushed.success) scopeReadFailed = true;
-    }
     scene._visionsPendingSpawnRollbacks ||= new Map();
     if (remaining.length || scopeReadFailed) scene._visionsPendingSpawnRollbacks.set(encounterKey, remaining);
     else scene._visionsPendingSpawnRollbacks.delete(encounterKey);
@@ -8012,10 +8003,6 @@ function spawnEncounterPlan(scene, instance, siteEntity, encounterPlan, options 
     rollbackVisionsSpawns();
     upsertEncounterState(instance.instanceID, planKey, { lastAttemptAtMs: nowMs }, { nowMs });
     return 0;
-  }
-  if (legacyRecovery) {
-    const flushed = require("../../gameStore").flushTablesSync(["npcEntities", "npcRuntimeControllers", "npcModules", "npcCargo"]);
-    if (!flushed.success) { rollbackVisionsSpawns(); return 0; }
   }
   if (structureSpawnEntries.length > 0) {
     const structureSpawns = spawnEncounterKillableStructures(
@@ -12765,11 +12752,8 @@ function requestGlobalSiteLifecycleReconcile(systemID) {
 function pruneOrphanedSiteBlueprintLootReceipts() {
   try {
     const database = require("../../gameStore");
-    // A cached deletion alone is insufficient: a restart could restore that
-    // instance and replay its loot. Flush the owning table before trusting
-    // absence from its authoritative runtime cache. Existing instances retain
-    // their receipts even in terminal states, since they can be reactivated.
-    if (database.flushTableSync("dungeonRuntimeState").success !== true) return false;
+    // Existing instances retain their receipts even in terminal states, since
+    // they can be reactivated.
     const ledger = database.read("items", "/__evejsInventoryGrantReceipts");
     if (!ledger.success) return ledger.errorMsg === "ENTRY_NOT_FOUND";
     const orphanedReceipts = Object.values(normalizeObject(ledger.data)).filter((receipt) => {
@@ -12780,10 +12764,8 @@ function pruneOrphanedSiteBlueprintLootReceipts() {
     });
     if (orphanedReceipts.length === 0) return true;
 
-    // Inventory deletion must be durable before discarding a copy's industry
-    // state. The source receipts retain the exact IDs across a failed cleanup;
+    // The source receipts retain the exact IDs across a failed cleanup;
     // copies looted to any other owner/location still exist and are preserved.
-    if (database.flushTableSync("items").success !== true) return false;
     const industry = require("../industry/industryRuntimeState");
     for (const receipt of orphanedReceipts) {
       const itemIDs = normalizeArray(receipt.resultData && receipt.resultData.itemIDs);
@@ -12799,9 +12781,6 @@ function pruneOrphanedSiteBlueprintLootReceipts() {
         if (!industry.removeBlueprintState(itemID)) return false;
       }
     }
-    // Flush even when the rows were already absent from cache: an earlier
-    // cleanup may have removed them before its durable write was refused.
-    if (database.flushTableSync("industryBlueprintState").success !== true) return false;
     const retiredKeys = new Set(orphanedReceipts.map((receipt) => receipt.receiptKey));
     const result = pruneIdempotentGrantReceipts((receipt) => retiredKeys.has(receipt.receiptKey));
     return result.success === true;

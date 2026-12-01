@@ -12,8 +12,15 @@ const ENTOSIS_LINK_TYPE_ID = 34593;
 const STRONTIUM_TYPE_ID = 16275;
 const OWNER_SCC = 1000132;
 const MAX_OPERATION_MS = 45 * 60 * 1000;
+const MAX_TOTAL_OPERATION_MS = 4 * 60 * 60 * 1000;
 const OBJECTIVE_CACHE_MS = 30_000;
 const MAX_NEUTRAL_HUB_SUPPORT_BOTS = 3;
+// Neutral hubs a sovereignty bot will fly to: within this many jumps of its
+// corporation's territory (or of the bot, for a corporation with none yet).
+function maxHubHops() {
+  const value = Math.trunc(Number(process.env.EVEJS_PLAYER_BOTS_SOV_MAX_HUB_JUMPS));
+  return Number.isFinite(value) && value > 0 ? Math.min(value, 63) : 10;
+}
 const objectiveCache = new Map();
 const neutralObjectiveCache = new Map();
 
@@ -27,7 +34,7 @@ function selectObjectives(objectives = [], allianceID, activeNodeIDs = []) {
       Number(left.hops) - Number(right.hops) || Number(left.nodeID) - Number(right.nodeID));
 }
 
-function selectNeutralHubObjectives(objectives = [], activeTargetIDs = []) {
+function selectNeutralHubObjectives(objectives = [], activeTargetIDs = [], preferredSystemIDs = new Set()) {
   const activeCounts = new Map();
   for (const targetID of Array.isArray(activeTargetIDs) ? activeTargetIDs : []) {
     const numericID = Number(targetID) || 0;
@@ -42,7 +49,9 @@ function selectNeutralHubObjectives(objectives = [], activeTargetIDs = []) {
         const rate = Number(objective.capture && objective.capture.scoringRate);
         return Number.isFinite(rate) && rate !== 0;
       };
-      return Number(isContested(right)) - Number(isContested(left)) ||
+      // Systems the pilot's corporation has claimed on the Territory Map first.
+      return Number(preferredSystemIDs.has(Number(right.systemID))) - Number(preferredSystemIDs.has(Number(left.systemID))) ||
+        Number(isContested(right)) - Number(isContested(left)) ||
         Number(left.hops) - Number(right.hops) || Number(left.targetID) - Number(right.targetID);
     });
 }
@@ -52,9 +61,25 @@ function normalizeID(value) {
   return Number.isSafeInteger(numeric) && numeric > 0 ? numeric : 0;
 }
 
+let sovCharacterStateRef = null;
+let sovCorpStateRef = null;
+
+function peekSovCharacterRecord(characterID) {
+  const state = sovCharacterStateRef || (sovCharacterStateRef = require("../character/characterState"));
+  const reader = state.peekCharacterRecord || state.readSharedCharacterRecord || state.getCharacterRecord;
+  return (typeof reader === "function" ? reader(characterID) : null) || {};
+}
+
+function readSovCharacterRecord(characterID) {
+  const state = sovCharacterStateRef || (sovCharacterStateRef = require("../character/characterState"));
+  const reader = state.readSharedCharacterRecord || state.peekCharacterRecord || state.getCharacterRecord;
+  return (typeof reader === "function" ? reader(characterID) : null) || {};
+}
+
 function getPersistedAllianceID(bot) {
-  const character = require("../character/characterState").getCharacterRecord(bot.characterID) || {};
-  const corporation = require("../corporation/corporationState").getCorporationRecord(
+  const character = peekSovCharacterRecord(bot.characterID);
+  const corpState = sovCorpStateRef || (sovCorpStateRef = require("../corporation/corporationState"));
+  const corporation = corpState.getCorporationRecord(
     normalizeID(character.corporationID || bot.corporationID),
   ) || {};
   return normalizeID(corporation.allianceID || character.allianceID);
@@ -112,7 +137,7 @@ function getCampaignObjectives(bot, options = {}) {
   const activeNodeClaims = new Set(require("./playerBotOperationRecords").listReadOnlyActiveOperations(require("./playerBotOperationRuntime"))
     .filter((operation) => operation.kind === "sovereignty")
     .map((operation) => Number(operation.nodeID) || 0));
-  const currentSystemID = normalizeID((require("../character/characterState").getCharacterRecord(bot.characterID) || {}).solarSystemID);
+  const currentSystemID = normalizeID(readSovCharacterRecord(bot.characterID).solarSystemID);
   const space = require("./playerBotSpaceRuntime");
   const objectives = results.map((objective) => {
       const route = currentSystemID ? space.findStargateRoute(currentSystemID, objective.systemID) : null;
@@ -130,7 +155,7 @@ function getNeutralHubObjectives(bot, options = {}) {
   const allianceID = normalizeID(options.allianceID || getPersistedAllianceID(bot));
   if (!allianceID) return [];
   if (!require("../corporation/allianceGovernanceState").getActiveExecutorCorporationID(allianceID)) return [];
-  const character = require("../character/characterState").getCharacterRecord(bot.characterID) || {};
+  const character = readSovCharacterRecord(bot.characterID);
   const currentSystemID = normalizeID(character.solarSystemID);
   if (!currentSystemID) return [];
   const cacheKey = `${allianceID}:${currentSystemID}`;
@@ -171,14 +196,25 @@ function getNeutralHubObjectives(bot, options = {}) {
     .map((operation) => normalizeID(operation.targetID || operation.nodeID))
     .filter(Boolean);
   const space = require("./playerBotSpaceRuntime");
+  const corporationID = normalizeID(character.corporationID || bot.corporationID);
+  const hopLimit = maxHubHops();
+  let nearTerritory = null;
+  try { nearTerritory = require("./playerBotTerritoryClaimsRuntime").systemsNearTerritory(corporationID, hopLimit); } catch (_) { nearTerritory = null; }
   const reachable = candidates
+    .filter((objective) => !nearTerritory || nearTerritory.has(Number(objective.systemID)))
     .map((objective) => {
       const route = space.findStargateRoute(currentSystemID, objective.systemID);
       return { ...objective,
         hops: route && route.success ? route.gates.length : Number.MAX_SAFE_INTEGER,
         routeRisk: route && route.success ? route.risk || null : null };
     });
-  return selectNeutralHubObjectives(reachable, activeTargets);
+  let claimed = new Set();
+  try {
+    claimed = new Set((require("./playerBotTerritoryClaimsRuntime").getClaims()[corporationID] || []).map(Number));
+  } catch (_) { claimed = new Set(); }
+  // Without territory to measure from, measure from the bot itself.
+  const inRange = nearTerritory ? reachable : reachable.filter((objective) => objective.hops <= hopLimit);
+  return selectNeutralHubObjectives(inRange, activeTargets, claimed);
 }
 
 function findSovereigntyObjective(bot) {
@@ -238,8 +274,14 @@ function getSovereigntyThreatReason(state) {
 
 async function advanceSovereignty(operation, bot, kit) {
   const space = kit.space;
-  const character = require("../character/characterState").getCharacterRecord(bot.characterID) || {};
-  if (!operation.withdrawRequested && Date.now() - Number(operation.startedAtMs || Date.now()) > MAX_OPERATION_MS) {
+  const character = readSovCharacterRecord(bot.characterID);
+  // The participation limit counts from arrival in the target system, so a
+  // long trip (or a busy scheduler) does not use up the time on the hub. The
+  // whole operation, travel included, still ends after MAX_TOTAL_OPERATION_MS.
+  const participationStartMs = Number(operation.arrivedAtMs || 0);
+  const overParticipation = participationStartMs > 0 && Date.now() - participationStartMs > MAX_OPERATION_MS;
+  const overTotal = Date.now() - Number(operation.startedAtMs || Date.now()) > MAX_TOTAL_OPERATION_MS;
+  if (!operation.withdrawRequested && (overParticipation || overTotal)) {
     operation.withdrawRequested = true;
     if (operation.stage !== "scoring") operation.stage = "return";
     kit.record(operation, "Sovereignty operation reached its participation limit; the Entosis link will finish through the normal module deactivation rules before retreat.");
@@ -264,11 +306,26 @@ async function advanceSovereignty(operation, bot, kit) {
     }
   }
 
+  if (operation.stage === "to-system" && operation.objectiveKind === "neutral-hub" && !operation.withdrawRequested) {
+    // Operations queued before the jump limit existed: drop far-off hubs.
+    let near = null;
+    try {
+      near = require("./playerBotTerritoryClaimsRuntime").systemsNearTerritory(
+        normalizeID(character.corporationID || bot.corporationID), maxHubHops());
+    } catch (_) { near = null; }
+    if (near && !near.has(Number(operation.systemID))) {
+      operation.withdrawRequested = true;
+      operation.stage = "return";
+      kit.record(operation, `Neutral Sovereignty Hub ${operation.targetID} is more than ${maxHubHops()} jumps from the corporation's territory; returning to station.`);
+      kit.save(operation);
+    }
+  }
   if (operation.stage === "to-system") {
     const step = kit.travelToSystem(operation, bot, operation.systemID);
     if (step) return step;
     operation.stage = "node";
     operation.routeTaskID = null;
+    operation.arrivedAtMs = Date.now();
     kit.save(operation);
   }
 

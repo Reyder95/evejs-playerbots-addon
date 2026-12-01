@@ -160,6 +160,10 @@ async function runCycle() {
   // assignment are deliberately done once against the complete roster.
   if (pending.length && !stopping) await processCharacter(pending.shift());
   let activeRequests = 0;
+  // Spread the steps over the cycle's window (the server asks for 15 min)
+  // rather than running them back to back.
+  const spacingMs = pending.length ? Math.max(0, Number(cycle.spreadMs) || 0) / pending.length : 0;
+  let nextLaunchAt = Date.now();
   const worker = async () => {
     while (!stopping) {
       if (nextIndex >= pending.length) return;
@@ -167,6 +171,11 @@ async function runCycle() {
         await wait(50);
         continue;
       }
+      if (spacingMs > 0 && Date.now() < nextLaunchAt) {
+        await wait(Math.min(1_000, nextLaunchAt - Date.now()));
+        continue;
+      }
+      nextLaunchAt = Math.max(nextLaunchAt, Date.now()) + spacingMs;
       const index = nextIndex++;
       if (index >= pending.length) return;
       activeRequests += 1;

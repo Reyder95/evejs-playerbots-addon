@@ -506,6 +506,11 @@ async function bootWorld(options = {}) {
     "wallet-authority",
     () => productionWalletAuthorityRuntime.shutdown(),
   );
+  // Structure reads tick every structure; with pilots living in structures
+  // that has to be rate-limited (see the module).
+  try { require("./src/services/playerbots/playerBotStructureReadThrottle").install(); } catch (_) { /* stock behaviour */ }
+  // Fight-back scans, kill chat and the brain's chat listener on their own beat.
+  try { require("./src/services/playerbots/playerBotReactionLoop").install(); } catch (_) { /* reacts on director steps only */ }
   const playerBotSpaceRuntime = require("./src/services/playerbots/playerBotSpaceRuntime");
   const unregisterPlayerBotSpaceShutdown = database.registerShutdownHook(
     "playerbot-space-actors",
@@ -536,13 +541,11 @@ async function bootWorld(options = {}) {
   try {
     const { pruneLegacyMarketTransactions } = require("./src/services/account/walletMarketTransactionRetention");
     const legacyMarketEntriesRemoved = pruneLegacyMarketTransactions();
-    const walletResult = await productionWalletAuthorityRuntime.start();
+    await productionWalletAuthorityRuntime.start();
     if (legacyMarketEntriesRemoved > 0) {
       log.info(`[WalletAuthority] Removed ${legacyMarketEntriesRemoved} expired legacy wallet market transaction(s).`);
     }
-    log.info(
-      `[WalletAuthority] Process owner ready after flushing ${walletResult.preflightTables} parent table(s).`,
-    );
+    log.info("[WalletAuthority] Process owner ready.");
     // Before anything can pay or spend: a balance edited while the server was
     // down (Config Editor, player import) never passed the wallet limit.
     const walletLimit = await require(path.join(
@@ -617,11 +620,16 @@ async function bootWorld(options = {}) {
     }
     if (stages.startTCP) {
       world.tcpServer = await startTCPServer(serviceManager);
-      const actorRecovery = playerBotSpaceRuntime.start();
-      log.info(
-        `[PlayerBots] Space actor recovery complete attached=${actorRecovery.attachedCount} ` +
-          `active=${actorRecovery.activeActors} failed=${actorRecovery.failedCount}.`,
-      );
+      // Connecting a large roster takes a while; it runs in the background
+      // so the server keeps its database leases and answers health checks.
+      playerBotSpaceRuntime.start().then((actorRecovery) => {
+        log.info(
+          `[PlayerBots] Space actor recovery complete attached=${actorRecovery.attachedCount} ` +
+            `active=${actorRecovery.activeActors} failed=${actorRecovery.failedCount}.`,
+        );
+      }).catch((error) => {
+        log.error(`[PlayerBots] Space actor recovery failed: ${error.message}`);
+      });
       if (playerBotAddonApiRuntime) {
         if (nativePlayerbots) {
           const driver = nativePlayerbots.startDriver(config.imageServerUrl);

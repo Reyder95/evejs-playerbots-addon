@@ -119,7 +119,13 @@ def build_overlay(payload: Path, stock: dict[str, str | None], history: list[dic
     multicore = newest.get("multicore")
     if not multicore:
         raise SystemExit("windows-native/history has no multicore section to carry forward.")
-    return {"schema": 1, "version": manifest["evejsVersion"], "files": files, "multicore": multicore}
+    # Files an earlier package installed that the target EveJS release no
+    # longer has: its updater already removed them, so nothing manages them.
+    retired = sorted(relative for relative in newest["files"] if relative not in files)
+    overlay = {"schema": 1, "version": manifest["evejsVersion"], "files": files, "multicore": multicore}
+    if retired:
+        overlay["retired"] = retired
+    return overlay
 
 
 def verify(package: Path, overlay: dict) -> None:

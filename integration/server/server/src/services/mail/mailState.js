@@ -1210,8 +1210,6 @@ function sendMail(options = {}) {
     const mailbox = state.mailboxes[String(characterID)];
     previousMailboxes.set(characterID, mailbox === undefined ? undefined : cloneValue(mailbox));
   }
-  const previousCareerMail = state.careerPlayerMailSent;
-  const previousCareerReceipt = previousCareerMail?.[String(senderID)];
   const previousNextMessageID = state._meta.nextMessageID;
   const messageID = allocateMessageID(state);
   const previousMessage = state.messages[String(messageID)];
@@ -1282,13 +1280,9 @@ function sendMail(options = {}) {
     );
   }
 
-  const characters = options.careerPlayerSent === true ? getCharactersTable() : {};
-  const careerMail = options.careerPlayerSent === true && senderID > 0 && characters[String(senderID)] &&
+  const characters = options.sentByPlayer === true ? getCharactersTable() : {};
+  const countsAsPlayerMail = options.sentByPlayer === true && senderID > 0 && characters[String(senderID)] &&
     recipientCharacterIDs.some(id => id !== senderID && characters[String(id)]);
-  if (careerMail) {
-    state.careerPlayerMailSent ||= {};
-    state.careerPlayerMailSent[String(senderID)] ||= { messageID, completedAtMs: Date.now() };
-  }
   const changedPaths = [
     "/_meta",
     `/messages/${messageID}`,
@@ -1296,9 +1290,6 @@ function sendMail(options = {}) {
   ];
   if (senderID > 0 && state.mailboxes[String(senderID)]) {
     changedPaths.push(`/mailboxes/${senderID}`);
-  }
-  if (careerMail) {
-    changedPaths.push("/careerPlayerMailSent");
   }
   const rollback = () => {
     state._meta.nextMessageID = previousNextMessageID;
@@ -1314,16 +1305,6 @@ function sendMail(options = {}) {
         state.mailboxes[String(characterID)] = mailbox;
       }
     }
-    if (careerMail) {
-      if (previousCareerMail === undefined) {
-        delete state.careerPlayerMailSent;
-      } else {
-        state.careerPlayerMailSent = previousCareerMail;
-        if (previousCareerMail && previousCareerReceipt === undefined) {
-          delete previousCareerMail[String(senderID)];
-        }
-      }
-    }
   };
   try {
     if (!persistState(state, changedPaths)?.success) {
@@ -1335,11 +1316,7 @@ function sendMail(options = {}) {
     throw error;
   }
 
-  if (careerMail) {
-    const flushed = repo.flushTableSync(MAIL_TABLE);
-    if (!flushed?.success) return flushed || { success: false, errorMsg: "CAREER_MAIL_FLUSH_FAILED" };
-    try { require("../career/careerProgress").sync(senderID); }
-    catch (_error) { /* GetAll re-reads the durable mail marker after recovery. */ }
+  if (countsAsPlayerMail) {
     // Send an EVE Mail: a mail from a player's client to another capsuleer, receipted by its message id.
     try { require("../achievement/achievementRuntime").recordMailSent(senderID, messageID); }
     catch (_error) { /* achievement bookkeeping is best effort */ }

@@ -1003,7 +1003,6 @@ function recordCombatAchievement(killRecord, context = {}) {
       victimEntity: context.targetEntity,
       victimIdentity: context.victimIdentity,
       finalAttacker: context.finalAttacker,
-      deferSave: context.deferSave,
     });
   } catch (error) {
     // Killmail persistence and combat state must never be held hostage by
@@ -1124,20 +1123,16 @@ function recordKillmailFromDestruction(targetEntity, destroyResult, options = {}
     items,
   };
   killRecordInput.warID = resolveKillmailWarID(killRecordInput);
-  const careerAttackHull = destroyResult.data?.careerAttackHull;
-  if (careerAttackHull && Number(careerAttackHull.characterID) === Number(finalAttacker.characterID) &&
-      Number(resolveItemByTypeID(careerAttackHull.shipTypeID)?.categoryID) === CATEGORY_SHIP)
-    killRecordInput.careerFinalShipTypeID = Number(careerAttackHull.shipTypeID);
   const fwWinner = require("../../services/achievement/achievementRuntime")
     .snapshotFactionWarfareWinner(killRecordInput);
   if (fwWinner) killRecordInput.achievementFwWinnerCharacterID = fwWinner;
-  const careerFwFinalBlow = require("../../services/career/careerCombatSources").snapshotFactionWarfareFinalBlow(killRecordInput);
+  const careerFwFinalBlow = require("../../services/faction/fwStatistics").snapshotFactionWarfareFinalBlow(killRecordInput);
   if (careerFwFinalBlow) {
     killRecordInput.careerFwFinalBlowCharacterID = careerFwFinalBlow.characterID;
     killRecordInput.careerFwFinalBlowFactionID = careerFwFinalBlow.factionID;
     killRecordInput.careerFwVictimFactionID = careerFwFinalBlow.victimFactionID;
   }
-  if (targetEntity.kind === "ship" && isNpcVictimEntity(targetEntity)) killRecordInput.careerNpcShip = true;
+
 
   if (options.deferPostCommit === true) {
     const targetSession = targetEntity.session || null;
@@ -1186,7 +1181,6 @@ function recordKillmailFromDestruction(targetEntity, destroyResult, options = {}
         targetEntity,
         victimIdentity,
         finalAttacker,
-        deferSave: true,
       });
     }
     ledgersByVictim.delete(ledgerKey);
@@ -1212,7 +1206,6 @@ function recordKillmailFromDestruction(targetEntity, destroyResult, options = {}
       targetEntity,
       victimIdentity,
       finalAttacker,
-      deferSave: !options.idempotencyKey,
     });
   }
   if (record && toPositiveInt(record.killID, 0) > 0 && killRightActivation) {

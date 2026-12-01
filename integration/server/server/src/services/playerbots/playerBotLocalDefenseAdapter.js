@@ -155,7 +155,7 @@ function hasLease(id) {
 }
 function hasLiveAttack(characterID, target, scene) {
   const settings = config.get();
-  if (!settings.enabled || !settings.systemIDs.includes(Number(scene.systemID)))
+  if (!settings.enabled || !localDefenseCovers(settings, Number(scene.systemID)))
     return false;
   const snapshot = core().snapshot(),
     actor = attached(characterID);
@@ -282,15 +282,47 @@ function supportFor(bot, target, scene) {
     unknownAdditionalThreat,
   };
 }
+// The chosen responders, or by default every security or piracy pilot of the
+// victim's corporation or alliance in the system.
+function responderPool(settings, eventScene, eventTarget) {
+  if (settings.responderIDs.length) return settings.responderIDs;
+  const victimID = Number(eventTarget && eventTarget.session && eventTarget.session.characterID) || 0;
+  const runtime = bots();
+  const roster = typeof runtime.getPlanningRoster === "function" ? runtime.getPlanningRoster() : runtime.listBots();
+  const out = [];
+  for (const bot of roster) {
+    const id = Number(bot.characterID);
+    if (!id || id === victimID || !["security", "piracy"].includes(bot.specialty)) continue;
+    const presence = space().getBotPresenceInfo(bot);
+    const systemID = (presence && presence.solarSystemID) ||
+      Number((require("../character/characterState").getCharacterRecord(id) || {}).solarSystemID) || 0;
+    if (systemID !== eventScene.systemID) continue;
+    if (victimID && !related(id, victimID)) continue;
+    out.push(id);
+  }
+  return out;
+}
+
+const undockedToHelp = new Map(); // botID -> ms
+
 function candidates(eventScene, eventTarget, attackerID) {
   const settings = config.get(),
     out = [];
-  for (const id of settings.responderIDs) {
+  for (const id of responderPool(settings, eventScene, eventTarget)) {
     const bot = bots().getBotByCharacterID(id);
     if (!bot || bot.status === "paused" || bot.autonomyPaused) continue;
     if (interrupts.isBusy(id) || interrupts.hasPending(id) || hasLease(id))
       continue;
     const presence = space().getBotPresenceInfo(bot);
+    // Docked in the system with nothing to do: undock to help, as a corpmate
+    // would; it joins the response on the next hit.
+    if (presence && presence.connected && !presence.inSpace && !operations().getOperation(id)) {
+      if (Date.now() - Number(undockedToHelp.get(id) || 0) > 60_000) {
+        undockedToHelp.set(id, Date.now());
+        try { space().undock(bot, { allowOverCapacityDeparture: true }); } catch (_) { /* next hit */ }
+      }
+      continue;
+    }
     if (
       !presence.connected ||
       !presence.inSpace ||
@@ -380,7 +412,7 @@ function noteThreat(scene, attacker, victim, kind = "damage") {
   const settings = config.get();
   if (
     !settings.enabled ||
-    !settings.systemIDs.includes(Number(scene?.systemID))
+    !localDefenseCovers(settings, Number(scene?.systemID))
   )
     return false;
   const id = Number(victim?.session?.characterID);
@@ -430,7 +462,7 @@ function reportThreat(scene, attacker, victim, kind) {
   const settings = config.get();
   if (
     !settings.enabled ||
-    !settings.systemIDs.includes(Number(scene?.systemID))
+    !localDefenseCovers(settings, Number(scene?.systemID))
   )
     return;
   if (victim?.session?._playerBotActor !== true || !classifyAttacker(attacker))
@@ -728,6 +760,7 @@ async function advance(characterID, options = {}) {
       space().approach(bot, target.itemID, Math.max(1000, range * 0.6));
       return { delayMs: 1000 };
     }
+    try { require("./playerBotFightBackRuntime").gunSupport(bot, event.attackerID); } catch (_) { /* drones still fight */ }
     if (!active.some((d) => Number(d.targetID) === event.attackerID))
       drones().commandEngage(
         session,
@@ -769,3 +802,9 @@ module.exports = {
   supportFor,
   cancelIncident,
 };
+
+// Local defense applies in every system unless a list of systems is set.
+function localDefenseCovers(settings, systemID) {
+  const list = (settings && settings.systemIDs) || [];
+  return list.length === 0 || list.includes(Number(systemID));
+}

@@ -13,8 +13,8 @@ Compose**, or on Windows as a mod for **EVEJS Launcher** with no Docker.
 
 | | |
 | --- | --- |
-| **Version** | 0.2.152 (native package 0.2.152.17), experimental test build |
-| **Works with** | EveJS `261125.3`, with Docker Compose, or natively with EVEJS Launcher 1.0.91+ or `StartServer.bat` |
+| **Version** | 0.2.152 (native package 0.2.152.19), experimental test build |
+| **Works with** | EveJS `261130.2`, with Docker Compose, or natively with EVEJS Launcher 1.0.91+ or `StartServer.bat` |
 | **Dashboard** | `http://127.0.0.1:8080` on the server machine |
 | **License** | AGPL-3.0-only |
 
@@ -50,7 +50,7 @@ someone changed by hand.
 
 ### Docker
 
-You need EveJS **261125.3** set up with Docker, **Docker** with the Compose
+You need EveJS **261130.2** set up with Docker, **Docker** with the Compose
 v2 plugin, **Python 3.10+**, and EveJS's **Market** service running
 (EveJS's own tools build the market; see `doc/SETUP.md` in EveJS).
 
@@ -68,10 +68,11 @@ mode or Server Panel? Give the installer your extra Compose files once; see
 
 ### Native: EVEJS Launcher or StartServer.bat (no Docker)
 
-You need EveJS **261125.3** run natively with **Node.js 26.13+** (what EveJS 261125.3 requires), and Python
+You need EveJS **261130.2** run natively with **Node.js 26.13+** (what EveJS 261130.2 requires), and Python
 3.10+ for the installer. The native package is
-`evejs-playerbots-windows-v0.2.152.17.zip`, built from the same source as the
-Docker add-on and carrying the Luna update by @xrizonx.
+`evejs-playerbots-windows-v0.2.152.19.zip`, built from the same source as the
+Docker add-on and carrying the Luna update by @ubermidas (Windows package by
+@xrizonx).
 
 - **Through EVEJS Launcher (1.0.91+), recommended if you use it.** The
   installer shows you the package; in the launcher stop Game and Market,
@@ -86,6 +87,9 @@ Docker add-on and carrying the Luna update by @xrizonx.
 
 Then open the dashboard at `http://127.0.0.1:8080`. The roster grows toward
 500 pilots, a few at a time, once the server has taken two load readings.
+**Give it time:** bots can take an hour to look busy after a start, and a few
+hours (up to a day for a new or large roster) to settle. See the timings in
+[CHANGELOG.md](CHANGELOG.md) under "Important: give the bots time to settle".
 More: [Native installs](GUIDE.md#native-installs) and
 [`windows-native/README.md`](windows-native/README.md).
 
@@ -193,6 +197,7 @@ Market.
 | Check state / read the log | `python3 addons/playerbots/playerbots.py status` / `logs -f` |
 | Check the install matches the release | `python3 verify.py /path/to/evejs` (from the release folder, read-only) |
 | Undo the latest install | `python3 rollback.py /path/to/evejs`, then rebuild ([Rolling back](GUIDE.md#rolling-back)) |
+| See what an install changed, or uninstall | [What an install creates and changes](GUIDE.md#what-an-install-creates-and-changes), [Uninstall](GUIDE.md#uninstall) |
 
 To let a big roster seed before the bots start working, switch **Autonomous
 work** off on the Settings page, and back on when seeding is done.
@@ -277,7 +282,7 @@ fleet; staff can command any bot. Every command, with examples:
 | `/playerbots mine <bot>` | Send a bot mining |
 | `/playerbots pause <bot>` / `resume <bot>` | Stop or restart one bot's own decisions |
 | `/bots corp recall` / `corp work` | Recall your corporation home / send it back to work |
-| `/bots corp inviteall` | Invite every eligible bot into the recruitment corporation |
+| `/bots corp inviteall` | Invite every eligible bot into the recruitment corporation (your own corporation when none is set) |
 
 ---
 
@@ -343,7 +348,7 @@ and so on; see [Roster and population](GUIDE.md#roster-and-population)).
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `RECRUITMENT_CORPORATION` | empty | Player corporation that `/bots corp inviteall` and automatic recruitment fill (name or ticker) |
+| `RECRUITMENT_CORPORATION` | empty | Player corporation that `/bots corp inviteall` and automatic recruitment fill (name or ticker). On Docker, set `EVEJS_PLAYER_BOTS_RECRUITMENT_CORPORATION` in `.env`; manual inviteall falls back to your own corporation |
 | `AUTO_RECRUIT_CORPORATION` | `0` | `1` recruits eligible bots continuously |
 | `RECRUITMENT_BATCH_SIZE` | 4 | Bots per recruitment batch (1–16) |
 | `PLAYER_CORPORATION_MEMBER_LIMIT` | 15000 | Seats in a human-led corporation; `0` uses EveJS's skill-based limit |
@@ -398,12 +403,92 @@ and so on; see [Roster and population](GUIDE.md#roster-and-population)).
 | `TELEMETRY_QUEUE_SCAN` | off | `1` adds a task-queue scan to telemetry |
 | `TELEMETRY_BACKLOG_INTERVAL_MS` | 60000 | How often the backlog is sampled |
 | `EVEJS_SPACE_TICK_SCHEDULER` | `deadline` | `interval` brings back the old tick timer |
-| `EVEJS_SCHEDULER_MAX_CONCURRENT_DISPATCH` | 24 | Scheduler parallelism (max 128) |
+| `EVEJS_SCHEDULER_MAX_CONCURRENT_DISPATCH` | 64 | Scheduler parallelism (max 128) |
+| `EVEJS_SCHEDULER_URGENT_EXTRA_SLOTS` | 8 | Extra slots for steps of bots near players |
+| `EVEJS_SCHEDULER_HANDLER_ENTRY_BUDGET_MS` | 25 | Time per game-loop turn for starting bot steps (5-200; more = more steps, a little more lag) |
+| `EVEJS_SCHEDULER_IDLE_ENTRY_BUDGET_MS` | 100 | The same while no player is online (0 keeps the normal budget) |
+| `EVEJS_PLAYER_BOTS_LIVE_BUDGET` | 1500 | Working pilots kept fully live out of sight, in the busiest systems (0 = only a player's area is live). Grows with headroom up to Most pilots online |
+| `EVEJS_PLAYER_BOTS_LIVE_MAX_P95_MS` / `_MAX_HEAP_PERCENT` | 600 / 78 | Game-loop delay and heap share above which the live budget shrinks |
+| `EVEJS_PLAYER_BOTS_MINER_DEFENSE` | 1 | Miners fight back with combat drones and call for help (0: retreat at once) |
+| `EVEJS_PLAYER_BOTS_THREAT_SIGHTING` | 1 | Bots judge bigger hostile ships within 100 km: warp off or engage |
+| `EVEJS_PLAYER_BOTS_APPEAR_AT_SITE` | 1 | Simulated miners and patrols appear at their site when a player arrives |
+| `EVEJS_PLAYER_BOTS_WAIT_FOR_SAVES` | 0 | 1: bot steps wait for each save (slower, loses less on a hard crash) |
+| `EVEJS_PLAYER_BOTS_SEED_HEAP_PERCENT` | 75 | Roster growth pauses above this share of the heap |
+| `EVEJS_PLAYERBOTS_COMPUTE_THREADS` | 0 (auto) | Compute threads for industry/trade maths (auto: cores - 2, max 6) |
+| `EVEJS_PLAYER_BOTS_BRAIN_REPLY_WAIT_MS` | 10000 | How long a bot named in local waits for the brain's answer |
 | `EVEJS_SCHEDULER_DEAD_LETTER_ATTEMPTS` | 25 | Retries before a scheduled job is set aside |
 
 </details>
 
 ---
+
+### Quiet travel
+
+Bots only fly routes a real player could see. When a docked bot starts a trip
+and no player is on the route or within three jumps of it, it stays docked for
+the trip time and is then moved, docked, to a station or one of its
+corporation's structures nearest the destination, and flies any last jumps
+from there. When that station is in the destination system the trip ends
+docked there: the job's own hop to its station is done on paper as well. A
+player coming near the route cancels the quiet trip and the bot flies the
+rest. This keeps the server's space simulation for the systems players are in.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `EVEJS_PLAYER_BOTS_QUIET_TRAVEL` | `1` | `0` turns quiet travel off |
+| `EVEJS_PLAYER_BOTS_QUIET_SECONDS_PER_JUMP` | `45` | Trip time per jump (5 – 600) |
+| `EVEJS_PLAYER_BOTS_QUIET_BUFFER_JUMPS` | `3` | How far from a player a route counts as watched (0 – 5) |
+| `EVEJS_PLAYER_BOTS_QUIET_FROM_SPACE` | `1` | `0` keeps ships already in space flying (routes and hops within a system) |
+
+### Industry chains
+
+Bot-run corporations with a headquarters office build the full production
+tree, from minerals and planetary goods through reactions, components,
+invention and T2/T3 to capitals, for their own pilots' ship ladders first and
+for profit second. Industry pilots work the plan at headquarters with
+corporation blueprints and the Industry hangar (division 3); miners, PI
+pilots, patrols (salvage) and gatherers (gas, moon materials, relics,
+datacores) feed it, and anything short is bought. Output is sold at
+headquarters. `/bots` corp deposit settings still apply.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `EVEJS_PLAYER_BOTS_INDUSTRY_CHAINS` | `1` | `0` turns corporation chains off (the old per-pilot cycle runs instead) |
+| `EVEJS_PLAYER_BOTS_INDUSTRY_SPEED` | `10` | How much faster bot industry jobs finish (1 – 1000); player jobs are unchanged |
+| `EVEJS_PLAYER_BOTS_GATHER_ISK_PER_HOUR` | `20000000` | Value a gathering trip returns per hour of work |
+
+### Offline simulation
+
+The same rule covers work. A miner or a PvE security patrol about to undock
+where no player can see it stays docked for the length of a live trip and
+returns what a live trip returns, on average: ore for its hold at its lasers'
+rate, or a replay of a recent live patrol's kills, bounty and loot. Live trips
+keep calibrating it. The trip then continues through the normal docked steps.
+A player arriving ends the trip early with its share; the next one is flown
+live. `EVEJS_PLAYER_BOTS_OFFLINE_SIM=0` turns it off. "Nearby" uses
+`EVEJS_PLAYER_BOTS_QUIET_BUFFER_JUMPS`.
+
+Out of sight, a bot-led fleet works on paper together (the FC's trip is
+simulated and each pilot docked with it gets its share); a pilot with no job
+drifting in space is moved straight into a station in its system; and a
+docked pilot whose next step will really start 30 seconds or more from now
+logs off until it runs (it is still shown online). Fleets a person leads
+always fly live.
+
+Idle bots are shown online during their own play hours (a daily curve, no
+session), and a combat pilot flies the hull size its job wants (see the
+guide).
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `EVEJS_PLAYER_BOTS_FLEETS_ON_PAPER` | `1` | `0` keeps every fleet's pilots flying live |
+| `EVEJS_PLAYER_BOTS_ONLINE_CURVE` | `1` | `0` shows idle bots offline |
+| `EVEJS_PLAYER_BOTS_ONLINE_TZ` | `America/Denver` | Time zone of the daily online curve |
+| `EVEJS_PLAYER_BOTS_ONLINE_MIN` / `_MAX` | `30` / `70` | Share of idle bots online at the quietest (08:00) and busiest (20:00) hour, percent |
+| `EVEJS_PLAYER_BOTS_JOB_HULLS` | `1` | `0` lets combat pilots climb tiers regardless of their job |
+| `EVEJS_PLAYER_BOTS_IDLE_DOCK` | `1` | `0` leaves idle pilots in space to the director's stranded-pilot pass |
+| `EVEJS_PLAYER_BOTS_NAP` | `1` | `0` keeps docked pilots online between steps unless the job itself sleeps |
+| `EVEJS_PLAYER_BOTS_HEAP_SAMPLING` | `1` | `0` turns off the sampling heap profile behind the hourly "Heap" log lines and `heap-*.json` files |
 
 ## Your data and safety
 
@@ -423,16 +508,43 @@ and so on; see [Roster and population](GUIDE.md#roster-and-population)).
 
 ---
 
+## Territory, intel and the world seed
+
+- **Territory claims.** Corporations claim null-sec around an Upwell
+  station they have anchored there: up to five open claims, each a stargate
+  jump from their station or a system they claim or hold. Each claimed
+  system gets a neutral Sovereignty Hub; sovereignty pilots prefer their
+  corporation's claims, only take hubs within 10 jumps of its territory
+  (`EVEJS_PLAYER_BOTS_SOV_MAX_HUB_JUMPS`), and a captured system frees the
+  claim for the next.
+  Bot corporations claim on their own; corporations claiming one system, or
+  claiming a system another holds, go to war over it.
+- **Map API.** The private API serves the starmap, live bots and
+  sovereignty, claims, star classes, an intel report (trade routes with the
+  stargate path bots fly, mining, combat, kills,
+  wars, structures and one corporation's threats) and orders that send a
+  corporation's bots to mine or defend a system. The
+  [Territory Map add-on](https://github.com/ubermidas/evejs-territory-map)
+  is the browser front end.
+- **World seed.** An optional Settings action that starts every corporation
+  in its own null-sec region with structures, claims, sovereignty and ISK.
+  See [GUIDE.md](GUIDE.md#world-seed-start-in-null-sec-without-the-wait).
+
 ## More documentation
 
 | Document | What's in it |
 | --- | --- |
 | [GUIDE.md](GUIDE.md) | The operator's handbook: running the server, roster sizing, every chat command, how the bots behave, performance, troubleshooting, the fitting catalog |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each release, newest first |
+| [Territory Map](https://github.com/ubermidas/evejs-territory-map) | A separate add-on: a 3D map of New Eden with territory claims, intel and bot orders, using the map API below |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Repository layout, design rules, tests and building releases |
 | [PLAYERBOTS_ROADMAP.md](PLAYERBOTS_ROADMAP.md) | The project's long-form roadmap: shared rules, phases, and dated evidence from test servers |
 | [windows-native/README.md](windows-native/README.md) | The EVEJS Launcher package in detail |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Sources and licenses of EveJS code and the fittings |
+
+## Reporting problems
+
+For the love of the Emperor, please open an issue on [the linked GitHub](https://github.com/kroryan/evejs-playerbots-addon/issues) if something is not working as intended, rather than reporting it in Discord. Include what you did, what happened, and the output of `PlayerbotsLogs.bat` (or `python3 addons/playerbots/playerbots.py logs`) and `/playerbots test diag`.
 
 ---
 
@@ -453,10 +565,19 @@ Playerbots. Thanks to them for the collaboration.
 
 **Contributors:** [@gzy40347](https://github.com/gzy40347),
 [@ChaosRemnant](https://github.com/ChaosRemnant),
-[@ubermidas](https://github.com/ubermidas) (dashboard overhaul, corporation
-headquarters, housekeeping), [@xrizonx](https://github.com/xrizonx) (Luna
-update: corporation recruitment, corporation income, portrait repair,
-performance work and the Windows launcher package)
+[@ubermidas](https://github.com/ubermidas), also known as Luna (the Luna
+updates: corporation recruitment, corporation income, portrait repair, agent
+missions and performance work; the dashboard overhaul, corporation
+headquarters, housekeeping, and the EveJS 261130.2 release: industry chains,
+fleets, alliances, the brain, live budget and performance work, written with
+Claude), [@xrizonx](https://github.com/xrizonx) (the Windows launcher
+package),
+[@bigbang20061](https://github.com/bigbang20061) (non-blocking persistence and
+hot-path indexes; five-doctrine ship progression, tactical combat AI, skill
+injectors and director self-healing),
+[@00Brynhild00](https://github.com/00Brynhild00), and Claude (Anthropic's AI,
+through Claude Code), which wrote most of the 261130.2 code, tests and docs
+with @ubermidas; its commits are authored "Claude".
 
 **License:** AGPL-3.0-only (see `LICENSE`). Source and license notes for
 EveJS and the fittings are in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

@@ -1407,13 +1407,6 @@ class CharService extends BaseService {
       );
     }
     const createdCharacter = getCharacterRecord(newCharId);
-    repo.flushTablesSync([
-      "characters",
-      "items",
-      "skills",
-      "mail",
-      "notifications",
-    ]);
 
     log.success(
       `[CharService] Created character "${characterName}" with ID ${newCharId} ship=${createdCharacter ? createdCharacter.shipID : "unknown"}`,

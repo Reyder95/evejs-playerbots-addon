@@ -136,8 +136,8 @@ export function stateBar(states, { selected = [], small = false } = {}) {
   if (small) {
     return `<div class="statebar small" title="${esc(visible.map((s) => `${s.label || STATE_LABELS[s.id]} ${num(s.count)}`).join(" · "))}">${visible.map((s) => `<span class="bg-${esc(s.id)}" style="width:${(s.count * 100 / total).toFixed(2)}%"></span>`).join("")}</div>`;
   }
-  return `<div class="statebar">${visible.map((s) => `<button type="button" data-state="${esc(s.id)}" class="bg-${esc(s.id)}${selected.includes(s.id) ? " on" : ""}" style="flex:${s.count} 0 0" title="${esc(s.label)}: ${num(s.count)}"></button>`).join("")}</div>
-    <div class="legend">${states.map((s) => `<button type="button" data-state="${esc(s.id)}" class="${selected.includes(s.id) ? "on" : ""}"><span class="swatch bg-${esc(s.id)}"></span>${esc(s.label)} <b>${num(s.count)}</b></button>`).join("")}</div>`;
+  return `<div class="statebar">${visible.map((s) => `<button type="button" data-state="${esc(s.id)}" class="bg-${esc(s.id)}${selected.includes(s.id) ? " on" : ""}" style="flex:${s.count} 0 0" title="${esc(s.label || STATE_LABELS[s.id] || s.id)}: ${num(s.count)}"></button>`).join("")}</div>
+    <div class="legend">${states.map((s) => `<button type="button" data-state="${esc(s.id)}" class="${selected.includes(s.id) ? "on" : ""}"><span class="swatch bg-${esc(s.id)}"></span>${esc(s.label || STATE_LABELS[s.id] || s.id)} <b>${num(s.count)}</b></button>`).join("")}</div>`;
 }
 
 export function stat(label, value, detail = "", accent = "", iconName = "", spark = "") {
@@ -254,4 +254,38 @@ export function replaceKeepingFocus(element, html) {
   if (selection && typeof next.setSelectionRange === "function") {
     try { next.setSelectionRange(selection[0], selection[1]); } catch { /* not a text field */ }
   }
+}
+
+// ---------------------------------------------------------------- calm pages
+// A plain-language verdict at the top of a page: "good", "warn" or "bad".
+export function verdict(kind, title, text) {
+  return `<div class="verdict verdict-${esc(kind)}"><span class="verdict-dot" aria-hidden="true"></span><div><strong>${esc(title)}</strong>${text ? `<p>${esc(text)}</p>` : ""}</div></div>`;
+}
+
+// A labelled horizontal bar: what share of a whole one thing is.
+export function meter(label, value, total, { hint = "", tone = "", display = null } = {}) {
+  const share = total > 0 ? Math.max(0, Math.min(100, (Number(value) || 0) * 100 / total)) : 0;
+  return `<div class="meter${tone ? ` tone-${esc(tone)}` : ""}"><div class="meter-top"><span>${esc(label)}</span><b>${display === null ? num(value) : esc(display)}</b></div><div class="meter-track"><i style="width:${share.toFixed(1)}%"></i></div>${hint ? `<small>${esc(hint)}</small>` : ""}</div>`;
+}
+
+// One stacked bar of parts that add up to a whole, with a legend.
+export function stack(parts) {
+  const total = parts.reduce((sum, part) => sum + Math.max(0, Number(part.value) || 0), 0) || 1;
+  const bar = parts.filter((part) => Number(part.value) > 0).map((part) =>
+    `<i class="tone-${esc(part.tone || "")}" style="width:${((Number(part.value) || 0) * 100 / total).toFixed(2)}%" title="${esc(part.label)}: ${num(part.value)}"></i>`).join("");
+  const legend = parts.map((part) => `<span class="tone-${esc(part.tone || "")}"><i></i>${esc(part.label)} <b>${num(part.value)}</b></span>`).join("");
+  return `<div class="stack"><div class="stack-bar">${bar}</div><div class="stack-legend">${legend}</div></div>`;
+}
+
+// Raw data for developers, shown only while the Developer switch is on.
+export function devBlock(title, data) {
+  let text = "";
+  try { text = JSON.stringify(data, null, 2); } catch { text = String(data); }
+  if (text.length > 60_000) text = `${text.slice(0, 60_000)}\n… (cut at 60,000 characters)`;
+  return `<details class="dev-only dev-block"><summary>${icon("hash", { size: 15 })}${esc(title)}</summary><pre>${esc(text)}</pre></details>`;
+}
+
+// The Developer switch for a page header.
+export function devToggle(on) {
+  return `<label class="dev-switch" title="Show raw data and line-by-line views"><input type="checkbox" data-dev-toggle ${on ? "checked" : ""}><span>Developer details</span></label>`;
 }

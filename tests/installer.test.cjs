@@ -28,8 +28,8 @@ function copyPackage(into) {
 function fakeEveJS(root) {
   fs.mkdirSync(path.join(root, "server"), { recursive: true });
   fs.mkdirSync(path.join(root, "docker"), { recursive: true });
-  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: "261125.3" }));
-  fs.writeFileSync(path.join(root, "server/package.json"), JSON.stringify({ version: "261125.3" }));
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: "261130.2" }));
+  fs.writeFileSync(path.join(root, "server/package.json"), JSON.stringify({ version: "261130.2" }));
   fs.writeFileSync(path.join(root, "docker/entrypoint.sh"), "#!/bin/sh\n");
   fs.writeFileSync(path.join(root, "compose.yaml"), "services: {}\n");
   return root;
@@ -131,7 +131,7 @@ test("Compose settings given at install are reused by playerbots.py", () => {
   const status = t.python(path.join(t.evejs, "addons/playerbots/playerbots.py"), ["status", t.evejs]);
   assert.equal(status.status, 0, status.stderr);
   assert.match(t.calls()[0],
-    /^compose --project-name evejs-test -f compose\.yaml -f launcher\.yaml -f addons\/playerbots\/compose\.override\.yaml ps --all market server playerbots-addon$/);
+    /^compose --project-name evejs-test -f compose\.yaml -f launcher\.yaml -f addons\/playerbots\/compose\.override\.yaml ps --all market server playerbots-addon playerbots-brain$/);
 });
 
 test("the installed folder carries playerbots.py but not the package-only tools or old guides", () => {

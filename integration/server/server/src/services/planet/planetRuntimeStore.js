@@ -69,6 +69,9 @@ const RESOURCE_DEPLETION_PRESSURE_SCALE = 412.224;
 const MAX_CUSTOMS_OPERATION_RECEIPTS = 1024;
 const MAX_NETWORK_EDIT_RECEIPTS = 128;
 const MAX_LAUNCH_OPERATION_RECEIPTS = 4096;
+// EveJS 261125.3 stores planetRuntimeState in a typed schema with no root for
+// launch receipts, so they live in memory for the life of the process.
+const launchOperationReceiptsByKey = new Map();
 const NETWORK_EDIT_RETRY_WINDOW_TICKS = 30n * BigInt(SECOND_TICKS);
 
 const COMMAND = Object.freeze({
@@ -151,12 +154,15 @@ function normalizeState(rawState = {}) {
     "acceptedNetworkEditsByKey",
     "networkEditReceiptsByKey",
     "customsOperationReceipts",
-    "launchOperationReceiptsByKey",
   ]) {
     if (!isPlainObject(state[key])) {
       state[key] = {};
       changed = true;
     }
+  }
+  if (Object.prototype.hasOwnProperty.call(state, "launchOperationReceiptsByKey")) {
+    delete state.launchOperationReceiptsByKey;
+    changed = true;
   }
 
   if (previousSchemaVersion < 2 && Object.keys(state.acceptedNetworkEditsByKey).length > 0) {
@@ -240,13 +246,13 @@ function getLaunchOperationReplay(options = {}) {
   const key = launchOperationReceiptKey(ownerID, operationID);
   if (!key) return { status: "none", receipt: null, launch: null };
 
-  const state = readState({ repair: true });
-  const receipt = state.launchOperationReceiptsByKey[key];
+  const receipt = launchOperationReceiptsByKey.get(key);
   if (!receipt) return { status: "none", receipt: null, launch: null };
   if (receipt.fingerprint !== buildLaunchOperationFingerprint(options)) {
     return { status: "conflict", receipt: cloneJson(receipt), launch: null };
   }
 
+  const state = readState({ repair: true });
   const launch = findStoredLaunch(state, normalizeInteger(receipt.launchID, 0));
   if (!launch) return { status: "missing-launch", receipt: cloneJson(receipt), launch: null };
   return {
@@ -261,22 +267,16 @@ function saveLaunchOperationReceipt(state, options = {}, launch = {}) {
   const ownerID = normalizeInteger(options.ownerID, 0);
   const key = launchOperationReceiptKey(ownerID, operationID);
   if (!key) return;
-  state.launchOperationReceiptsByKey[key] = {
+  launchOperationReceiptsByKey.set(key, {
     ownerID,
     operationID,
     fingerprint: buildLaunchOperationFingerprint(options),
     launchID: normalizeInteger(launch.launchID, 0),
     createdAt: new Date().toISOString(),
-  };
-
-  const keys = Object.keys(state.launchOperationReceiptsByKey);
-  if (keys.length > MAX_LAUNCH_OPERATION_RECEIPTS) {
-    keys.sort((left, right) => Date.parse(
-      state.launchOperationReceiptsByKey[left]?.createdAt || "",
-    ) - Date.parse(state.launchOperationReceiptsByKey[right]?.createdAt || ""));
-    for (const oldKey of keys.slice(0, keys.length - MAX_LAUNCH_OPERATION_RECEIPTS)) {
-      delete state.launchOperationReceiptsByKey[oldKey];
-    }
+  });
+  // Map keeps insertion order, so the first keys are the oldest.
+  while (launchOperationReceiptsByKey.size > MAX_LAUNCH_OPERATION_RECEIPTS) {
+    launchOperationReceiptsByKey.delete(launchOperationReceiptsByKey.keys().next().value);
   }
 }
 
@@ -295,16 +295,6 @@ function readState(options = {}) {
   return state;
 }
 
-function flushStateToDisk() {
-  const result = database.flushTableSync(TABLE_NAME);
-  if (!result.success) {
-    log.warn(
-      `[PlanetRuntimeStore] Failed to flush ${TABLE_NAME}: ${result.errorMsg || "FLUSH_ERROR"}`,
-    );
-  }
-  return result.success === true;
-}
-
 function writeState(state) {
   const { state: normalizedState } = normalizeState(state);
   const result = database.write(TABLE_NAME, "/", normalizedState, { force: true });
@@ -314,11 +304,11 @@ function writeState(state) {
     );
     return false;
   }
-  return flushStateToDisk();
+  return true;
 }
 
-// Persist only the named colonies, each at its own path, so the flush writes
-// just those colony rows. writeState() is a root write, which makes the flush
+// Persist only the named colonies, each at its own path, so the save writes
+// just those colony rows. writeState() is a root write, which makes the save
 // re-serialize every colony, launch and receipt on the server.
 function writeColonies(state, keys) {
   for (const key of keys) {
@@ -335,7 +325,7 @@ function writeColonies(state, keys) {
       return false;
     }
   }
-  return flushStateToDisk();
+  return true;
 }
 
 function normalizeInteger(value, fallback = 0) {
@@ -4362,7 +4352,7 @@ function listColoniesForPlanet(planetID) {
 // program (same resource + head radius + heads), which resets its expiry and resumes
 // extraction. Active ECUs and never-configured ECUs are left untouched. Each affected
 // colony is applied through applyUserUpdateNetwork so the normal simulation/validation/
-// persistence path runs (writeState flushes synchronously).
+// persistence path runs.
 function restartExtractorsForCharacter(ownerID, options = {}) {
   const normalizedOwnerID = normalizeInteger(ownerID, 0);
   if (normalizedOwnerID <= 0) {
@@ -4846,12 +4836,43 @@ function listLaunchesForCharacter(ownerID) {
   }
 
   const state = readState({ repair: true });
+  // Match before normalizing: the store keeps every launch, collected ones
+  // included, and normalizing them all on each call was most of the cost.
   return Object.values(state.launchesByID)
-    .map(normalizeLaunchRecord)
     .filter((launch) => (
-      normalizeInteger(launch && launch.ownerID, 0) === normalizedOwnerID &&
-      launch.deleted !== true
-    ));
+      isPlainObject(launch) &&
+      launch.deleted !== true &&
+      normalizeInteger(launch.ownerID, 0) === normalizedOwnerID
+    ))
+    .map(normalizeLaunchRecord);
+}
+
+// Planning-only view for callers that ask about many characters in a row and
+// re-check what they find (the playerbots director). Up to
+// LAUNCH_OWNER_INDEX_TTL_MS old; client-facing code uses
+// listLaunchesForCharacter.
+const LAUNCH_OWNER_INDEX_TTL_MS = 2_000;
+let launchOwnerIndex = null;
+let launchOwnerIndexBuiltAt = 0;
+
+function listLaunchesForCharacterForPlanning(ownerID) {
+  const normalizedOwnerID = normalizeInteger(ownerID, 0);
+  if (normalizedOwnerID <= 0) {
+    return [];
+  }
+  const now = Date.now();
+  if (!launchOwnerIndex || now - launchOwnerIndexBuiltAt > LAUNCH_OWNER_INDEX_TTL_MS) {
+    launchOwnerIndex = new Map();
+    for (const launch of Object.values(readState({ repair: true }).launchesByID)) {
+      if (!isPlainObject(launch) || launch.deleted === true) continue;
+      const launchOwnerID = normalizeInteger(launch.ownerID, 0);
+      if (launchOwnerID <= 0) continue;
+      if (!launchOwnerIndex.has(launchOwnerID)) launchOwnerIndex.set(launchOwnerID, []);
+      launchOwnerIndex.get(launchOwnerID).push(launch);
+    }
+    launchOwnerIndexBuiltAt = now;
+  }
+  return (launchOwnerIndex.get(normalizedOwnerID) || []).map(normalizeLaunchRecord);
 }
 
 // Recovery code must be able to distinguish "no launch was committed" from a
@@ -5240,6 +5261,7 @@ module.exports = {
   listColoniesForPlanet,
   restartExtractorsForCharacter,
   listLaunchesForCharacter,
+  listLaunchesForCharacterForPlanning,
   findLaunchesForCharacterOnPlanetSince,
   getNetworkEditReplay,
   cleanupExpiredLaunches,
@@ -5275,7 +5297,7 @@ module.exports = {
     saveLaunchOperationReceipt,
     findLaunchOperationReceipt: (state, options) => {
       const key = launchOperationReceiptKey(options && options.ownerID, options && options.operationID);
-      return key ? state.launchOperationReceiptsByKey && state.launchOperationReceiptsByKey[key] || null : null;
+      return key ? launchOperationReceiptsByKey.get(key) || null : null;
     },
     evaluateResourceLayerHarmonicValue,
     normalizeCommandStream,

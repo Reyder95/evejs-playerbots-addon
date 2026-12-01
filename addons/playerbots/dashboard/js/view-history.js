@@ -29,7 +29,7 @@ const draw = coalesce(async () => {
     const kinds = Object.entries(data.kindCounts || {}).sort();
     const kindLabels = data.kindLabels || {};
     replaceKeepingFocus($("hist-filters"), `
-      <input class="field" type="search" data-h="search" placeholder="Pilot, operation ID or action" value="${esc(state.search)}" style="min-width:260px" aria-label="Search operations">
+      <input class="field" type="search" data-h="search" placeholder="Pilot, operation ID or action" value="${esc(state.search)}" class="minw-260" aria-label="Search operations">
       <select class="field" data-h="status" aria-label="Status"><option value="">All statuses</option>${statuses.map(([value, count]) => `<option value="${esc(value)}"${value === state.status ? " selected" : ""}>${esc(value)} (${num(count)})</option>`).join("")}</select>
       <select class="field" data-h="kind" aria-label="Operation type"><option value="">All operation types</option>${kinds.map(([value, count]) => `<option value="${esc(value)}"${value === state.kind ? " selected" : ""}>${esc(kindLabels[value] || value)} (${num(count)})</option>`).join("")}</select>`);
     const rows = data.rows || [];
@@ -44,7 +44,7 @@ const draw = coalesce(async () => {
         <td><strong>${esc(op.kindLabel || op.kind)}</strong>${op.stageLabel ? `<span class="sub">${esc(op.stageLabel)}</span>` : ""}</td>
         <td><span class="state ${statusClass(op.status)}">${esc(op.status)}</span></td>
         <td>${esc(op.systemName || (op.systemID ? `System ${op.systemID}` : "—"))}${op.shipName ? `<span class="sub">${esc(op.shipName)}</span>` : ""}</td>
-        <td><span class="sub" style="color:var(--text-2);max-width:340px" title="${esc(op.lastAction || op.lastError || "")}">${esc(op.lastAction || op.lastError || "—")}</span></td>
+        <td><span class="sub text-2 maxw-340" title="${esc(op.lastAction || op.lastError || "")}">${esc(op.lastAction || op.lastError || "—")}</span></td>
         <td class="num nowrap">${spent ? `<span class="isk-out">−${esc(isk(spent))}</span>` : ""}${spent && proceeds ? "<br>" : ""}${proceeds ? `<span class="isk-in">+${esc(isk(proceeds))}</span>` : ""}${!spent && !proceeds ? "—" : ""}</td>
         <td><button class="btn small" type="button" data-op="${esc(op.operationID)}">${icon("info", { size: 16 })}<span>Details</span></button></td></tr>`;
       }).join("")}</tbody></table></div>
@@ -80,10 +80,10 @@ async function showOperation(operationID) {
     ];
     showDialog(`${row.kindLabel || op.kind || "Operation"} · ${pilotName}`, `
       <div class="detail-grid">${summary.map(([label, value]) => `<div class="detail-row"><span>${esc(label)}</span><strong>${label === "Started" || label === "Updated" ? value : esc(value)}</strong></div>`).join("")}</div>
-      <h3 style="margin:16px 0 8px">Steps (${num(history.length)})</h3>
+      <h3 class="mt-16 mb-8">Steps (${num(history.length)})</h3>
       <ol class="timeline">${history.slice().reverse().map((h) => `<li><time>${esc(h.at ? new Date(h.at).toLocaleString() : "")}</time> <strong>${esc(h.stage || "")}</strong><div>${esc(h.message || "")}</div></li>`).join("") || "<li class='muted'>No steps recorded.</li>"}</ol>
-      <details style="margin-top:14px"><summary class="muted">Full record (${esc(op.operationID || operationID)})</summary>
-        <div class="detail-grid" style="margin-top:8px">${fields.map((key) => `<div class="detail-row"><span>${esc(key)}</span><strong>${esc(raw(op[key]))}</strong></div>`).join("")}</div></details>`);
+      <details class="mt-14"><summary class="muted">Full record (${esc(op.operationID || operationID)})</summary>
+        <div class="detail-grid mt-8">${fields.map((key) => `<div class="detail-row"><span>${esc(key)}</span><strong>${esc(raw(op[key]))}</strong></div>`).join("")}</div></details>`);
   } catch (error) {
     showDialog("Operation", notice(esc(error.message), "error"));
   }
@@ -92,7 +92,7 @@ async function showOperation(operationID) {
 export async function render(ctx) {
   if (ctx.fresh || !$("hist-table")) {
     $("view").innerHTML = `${pageHead("history", "History", "Every operation, live and archived, newest first.", `<button class="btn" type="button" id="hist-export" title="Download every operation matching these filters">${icon("download")}<span>Export CSV</span></button>`)}
-      <div class="panel"><div class="panel-body" style="padding-top:14px"><div class="toolbar" id="hist-filters"></div></div><div id="hist-table">${skeleton(1)}</div></div>`;
+      <div class="panel"><div class="panel-body pt-14"><div class="toolbar" id="hist-filters"></div></div><div id="hist-table">${skeleton(1)}</div></div>`;
     $("hist-export").addEventListener("click", async (event) => {
       const button = event.currentTarget;
       button.disabled = true;

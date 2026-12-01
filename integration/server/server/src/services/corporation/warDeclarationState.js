@@ -3,8 +3,6 @@
 // Adapted from Locksmith's Wars — Coffee Edition (AGPL-3.0). Keep declaration
 // recovery in the existing player authorities; nation and pact hooks are omitted.
 const { randomUUID } = require("node:crypto");
-const { isDeepStrictEqual } = require("node:util");
-const database = require("../../gameStore");
 const { throwWrappedUserError } = require("../../common/machoErrors");
 const { currentFileTime } = require("../_shared/serviceHelpers");
 const { requireWarAuthority } = require("./warAuthority");
@@ -12,7 +10,6 @@ const { requireOwnedWarHeadquarters } = require("./warHeadquartersAuthority");
 const { getCorporationRecord, getAllianceRecord, isNpcCorporationID } = require("./corporationState");
 const { cloneValue, ensureRuntimeInitialized, updateRuntimeState } = require("./corporationRuntimeState");
 
-const TABLE = "corporationRuntime";
 const WEEK = 6048000000000n;
 // evewar/const.py COST_OF_WAR: 100000000 in build 3396210, 500000000 in 3693310 (the
 // declare window prints it as the cost).
@@ -30,9 +27,7 @@ function positiveID(value) {
 function checked(result) {
   if (result?.success !== true) throw Error("WAR_DECLARATION_PERSISTENCE_PENDING");
 }
-function commitRuntime() { checked(database.flushTableSync(TABLE)); }
 function readDeclarations() {
-  commitRuntime();
   return cloneValue(ensureRuntimeInitialized().warDeclarations || {});
 }
 function validate(row, ownerID) {
@@ -56,11 +51,6 @@ function save(row) {
   checked(updateRuntimeState(table => ({ ...cloneValue(table),
     warDeclarations: { ...(table.warDeclarations || {}), [row.ownerID]: cloneValue(row) },
   })));
-  commitRuntime();
-  const persisted = database.readPersisted(TABLE, `/warDeclarations/${row.ownerID}`);
-  if (persisted?.success !== true || !isDeepStrictEqual(persisted.data, row)) {
-    throw Error("WAR_DECLARATION_NOT_DURABLE");
-  }
   return row;
 }
 function serialized(ownerID, action) {
@@ -175,9 +165,6 @@ async function settleInternal(original) {
     }
     if (fee.data?.corporationID !== row.payerCorporationID || fee.data?.accountKey !== 1000 ||
         fee.data?.delta !== -FEE) throw Error("WAR_DECLARATION_FEE_RECEIPT_CONFLICT");
-    // Local wallet commands commit in this table. In process mode the wallet
-    // authority has committed its own ledger before returning the exact result.
-    commitRuntime();
     row = save({ ...row, feeApplied: true });
   }
   const bill = require("../account/billRuntimeState").createBill({

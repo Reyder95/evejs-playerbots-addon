@@ -40,6 +40,8 @@ test("the payload carries every server file the Docker add-on installs, with the
 test("0.2.152.10 installs are recognised for an in-place upgrade", () => {
   for (const [relative, entry] of Object.entries(previous.files)) {
     const next = overlay.files[relative];
+    // A file the target EveJS release removed is gone after its update.
+    if (!next && (overlay.retired || []).includes(relative)) continue;
     assert.ok(next, `${relative} was dropped; Disable could no longer remove it`);
     // Stock hashes only carry over while the package targets the same EveJS
     // release; after an EveJS update the updater has already restored stock.

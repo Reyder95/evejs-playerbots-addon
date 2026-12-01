@@ -1331,6 +1331,23 @@ function getAuctionCreationTerms(info, session) {
   };
 }
 
+// contractscommon.CalcContractFees' broker's fee for a public item exchange or courier: 0.4% less 0.02% a Broker
+// Relations level, times the type's cost multiplier (BASE_COST_MULTIPLIERS: a courier 0.1), plus 0.05% a day past the
+// first; at least const_conBrokersFeeMinimum 10,000, at most 100,000,000 x (1 - 0.05 x Broker Relations), times
+// 1 + 0.05 a day past the first; on the larger of the price and the reward. The client's create confirmation calls the
+// fees incurred in setting a contract up non-refundable (ConConfirmCreateContract). The faction warfare adjustment
+// (facwarCommon.GetAdjustedFeePercentage) is not applied.
+function getPublicContractBrokerFee(info, session) {
+  const level = getContractSkillLevels(session);
+  const brokerLevel = level(3446);
+  const base = Math.max(Number(info.price) || 0, Number(info.reward) || 0);
+  const extraDays = Math.trunc((Number(info.minutesExpire) || 0) / 1440) - 1;
+  const costMultiplier = info.contractType === CONTRACT_TYPE.COURIER ? 0.1 : 1;
+  const fee = (0.004 - brokerLevel * 0.0002) * costMultiplier;
+  const amount = Math.trunc(Math.min(Math.max(base * fee, 10000), 100000000 * (1 - brokerLevel * 0.05)));
+  return normalizeMoney(amount * (1 + extraDays * 0.05));
+}
+
 function assertAuctionWalletAccess(session, walletRef) {
   if (walletRef.kind !== "corporation") return;
   const { getPersistedCorporationAuthority, corporationAuthorityHasRole } = require("../corporation/corporationAuthority");
@@ -1406,24 +1423,11 @@ function createPlasticWrap(contractID, ownerID) {
 }
 
 function putContractRecordDurably(record) {
-  const contractID = toPositiveInteger(record && record.contractID, 0);
-  const previous = getContractRecord(contractID);
   const result = putContractRecord(record);
   if (!result || result.success !== true) {
     return result || { success: false, errorMsg: "CONTRACT_WRITE_FAILED" };
   }
-  const restoreCache = () => previous
-    ? putContractRecord(previous)
-    : repo.remove(TABLE, `/${String(contractID)}`);
-  try {
-    const flushResult = repo.flushTableSync(TABLE);
-    if (flushResult && flushResult.success) return result;
-    restoreCache();
-    return flushResult || { success: false, errorMsg: "CONTRACT_FLUSH_FAILED" };
-  } catch (error) {
-    restoreCache();
-    throw error;
-  }
+  return result;
 }
 
 function getCustodyResultItem(result, destinationLocationID, sourceItem, typeID) {
@@ -1482,10 +1486,6 @@ function prepareContractCreationSettlement(
   const allocation = allocateContractID();
   if (!allocation.success) return allocation;
   const { contractID } = allocation;
-  const metaFlush = repo.flushTableSync(TABLE);
-  if (!metaFlush || metaFlush.success !== true) {
-    return metaFlush || { success: false, errorMsg: "CONTRACT_ID_FLUSH_FAILED" };
-  }
   const baseRecord = buildBaseContractRecord(
     info,
     session,
@@ -1528,8 +1528,8 @@ function prepareContractCreationSettlement(
   const walletLegs = [];
   if (info.contractType === CONTRACT_TYPE.AUCTION) {
     walletLegs.push(
-      buildContractWalletLeg({ legID: "create:auction-broker", ref: issuerWalletRef, delta: -baseRecord.auctionBrokerFee, description: `Contract ${contractID} auction broker fee`, contractID }),
-      buildContractWalletLeg({ legID: "create:auction-deposit", ref: issuerWalletRef, delta: -baseRecord.auctionDeposit, description: `Contract ${contractID} auction deposit`, contractID }),
+      buildContractWalletLeg({ legID: "create:auction-broker", entryTypeID: JOURNAL_ENTRY_TYPE.CONTRACT_BROKERS_FEE, ref: issuerWalletRef, delta: -baseRecord.auctionBrokerFee, description: `Contract ${contractID} auction broker fee`, contractID }),
+      buildContractWalletLeg({ legID: "create:auction-deposit", entryTypeID: JOURNAL_ENTRY_TYPE.CONTRACT_DEPOSIT, ref: issuerWalletRef, delta: -baseRecord.auctionDeposit, description: `Contract ${contractID} auction deposit`, contractID }),
     );
   } else if (privateBrokerFee > 0) {
     walletLegs.push({
@@ -1580,6 +1580,56 @@ function prepareContractCreationSettlement(
     requestFingerprint,
     payload,
   });
+}
+
+// A checkpoint rewrites the whole settlement, and its payload grows with the
+// item count, so a checkpoint per item leg made settling a large contract
+// quadratic: creating a 598-item exchange rewrote its settlement 598 times and
+// held the event loop for 24 minutes. The leg loops record finished legs
+// in memory and checkpoint them here once, at the end or before a failure
+// returns. `finished` maps a payload collection to Map(legID -> fields), and
+// `content` maps one to Map(parentLegID -> Map(contentLegID -> changes)). A
+// leg redone after a crash replays its custody move by its idempotency key,
+// which the per-leg checkpoint relied on for its own crash window too.
+function checkpointContractLegs(contractID, finished, content = {}) {
+  const names = [...new Set([...Object.keys(finished), ...Object.keys(content)])]
+    .filter((name) => (finished[name] && finished[name].size > 0) ||
+      (content[name] && content[name].size > 0));
+  if (names.length === 0) return { success: true };
+  const checkpoint = contractSettlementState.updateContractSettlement(
+    contractID,
+    (current) => {
+      const payload = { ...current.payload };
+      for (const name of names) {
+        const legs = finished[name] || new Map();
+        const contents = content[name] || new Map();
+        payload[name] = current.payload[name].map((entry) => {
+          const moved = contents.get(entry.legID);
+          if (!legs.has(entry.legID) && !moved) return entry;
+          return {
+            ...entry,
+            ...legs.get(entry.legID),
+            ...(moved
+              ? {
+                  contentLegs: entry.contentLegs.map((contentLeg) =>
+                    moved.has(contentLeg.legID)
+                      ? { ...contentLeg, transferred: true, changes: moved.get(contentLeg.legID) }
+                      : contentLeg),
+                }
+              : {}),
+          };
+        });
+      }
+      return { ...current, payload };
+    },
+  );
+  if (checkpoint.success) {
+    for (const name of names) {
+      if (finished[name]) finished[name].clear();
+      if (content[name]) content[name].clear();
+    }
+  }
+  return checkpoint;
 }
 
 async function compensateRejectedContractCreation(contractID) {
@@ -1652,12 +1702,16 @@ async function compensateRejectedContractCreation(contractID) {
   }
 
   settlement = contractSettlementState.getPendingContractSettlement(contractID);
+  const returned = new Map();
+  let legIndex = 0;
   for (const candidate of [...settlement.payload.itemLegs].reverse()) {
+    // Yield between legs so leases renew and other writers get the database.
+    if (legIndex++ > 0) await new Promise((resolve) => setImmediate(resolve));
     settlement = contractSettlementState.getPendingContractSettlement(contractID);
     const leg = settlement.payload.itemLegs.find(
       (entry) => entry.legID === candidate.legID,
     );
-    if (!leg || !leg.staged || leg.returned) {
+    if (!leg || !leg.staged || leg.returned || returned.has(leg.legID)) {
       continue;
     }
     const result = contractItemCustody.transferItem({
@@ -1676,22 +1730,14 @@ async function compensateRejectedContractCreation(contractID) {
       "CONTRACT_ITEM_RETURN_FAILED",
     );
     if (failure) {
-      return failure;
+      const checkpoint = checkpointContractLegs(contractID, { itemLegs: returned });
+      return checkpoint.success ? failure : checkpoint;
     }
-    const checkpoint = contractSettlementState.updateContractSettlement(
-      contractID,
-      (current) => ({
-        ...current,
-        payload: {
-          ...current.payload,
-          itemLegs: current.payload.itemLegs.map((entry) =>
-            entry.legID === leg.legID ? { ...entry, returned: true } : entry),
-        },
-      }),
-    );
-    if (!checkpoint.success) {
-      return checkpoint;
-    }
+    returned.set(leg.legID, { returned: true });
+  }
+  const checkpoint = checkpointContractLegs(contractID, { itemLegs: returned });
+  if (!checkpoint.success) {
+    return checkpoint;
   }
 
   const errorMsg = settlement.payload.rejectionError || "CONTRACT_CREATION_REJECTED";
@@ -1716,12 +1762,16 @@ async function settleContractCreation(contractID, options = {}) {
     return compensateRejectedContractCreation(contractID);
   }
 
+  const staged = new Map();
+  let legIndex = 0;
   for (const candidate of settlement.payload.itemLegs) {
+    // Yield between legs so leases renew and other writers get the database.
+    if (legIndex++ > 0) await new Promise((resolve) => setImmediate(resolve));
     settlement = contractSettlementState.getPendingContractSettlement(contractID);
     const leg = settlement.payload.itemLegs.find(
       (entry) => entry.legID === candidate.legID,
     );
-    if (!leg || leg.staged) {
+    if (!leg || leg.staged || staged.has(leg.legID)) {
       continue;
     }
     const moveResult = contractItemCustody.transferItem({
@@ -1740,6 +1790,11 @@ async function settleContractCreation(contractID, options = {}) {
       "CONTRACT_ITEM_ESCROW_FAILED",
     );
     if (failure) {
+      // Compensation returns only the legs the settlement records as staged.
+      const recorded = checkpointContractLegs(contractID, { itemLegs: staged });
+      if (!recorded.success) {
+        return recorded;
+      }
       const rejected = contractSettlementState.updateContractSettlement(
         contractID,
         (current) => ({
@@ -1761,29 +1816,20 @@ async function settleContractCreation(contractID, options = {}) {
       leg.sourceItem.typeID,
     );
     if (!escrowItem) {
-      return { success: false, ambiguous: true, errorMsg: "CONTRACT_ESCROW_ITEM_MISSING" };
+      const checkpoint = checkpointContractLegs(contractID, { itemLegs: staged });
+      return checkpoint.success
+        ? { success: false, ambiguous: true, errorMsg: "CONTRACT_ESCROW_ITEM_MISSING" }
+        : checkpoint;
     }
-    const checkpoint = contractSettlementState.updateContractSettlement(
-      contractID,
-      (current) => ({
-        ...current,
-        payload: {
-          ...current.payload,
-          itemLegs: current.payload.itemLegs.map((entry) =>
-            entry.legID === leg.legID
-              ? {
-                  ...entry,
-                  staged: true,
-                  escrowItem: cloneValue(escrowItem),
-                  changes: cloneValue(moveResult.data && moveResult.data.changes || []),
-                }
-              : entry),
-        },
-      }),
-    );
-    if (!checkpoint.success) {
-      return checkpoint;
-    }
+    staged.set(leg.legID, {
+      staged: true,
+      escrowItem: cloneValue(escrowItem),
+      changes: cloneValue(moveResult.data && moveResult.data.changes || []),
+    });
+  }
+  const stagedCheckpoint = checkpointContractLegs(contractID, { itemLegs: staged });
+  if (!stagedCheckpoint.success) {
+    return stagedCheckpoint;
   }
 
   settlement = contractSettlementState.getPendingContractSettlement(contractID);
@@ -1902,6 +1948,7 @@ async function settleContractCreation(contractID, options = {}) {
       contractID,
       0,
       settlement.payload.rewardDebitCommandID,
+      { entryTypeID: JOURNAL_ENTRY_TYPE.CONTRACT_REWARD_DEPOSITED },
     );
     if (!debitResult || debitResult.success !== true) {
       const errorMsg = debitResult && debitResult.errorMsg || "CONTRACT_REWARD_DEBIT_FAILED";
@@ -2104,9 +2151,13 @@ function prepareContractCreationRequest(rawInfo, session) {
   assertOutstandingContractLimit(info, session);
   validateCreationItems(info, ownerID, session);
   const isPrivate = resolveAvailability(info, session) !== CONTRACT_AVAILABILITY.PUBLIC;
-  const privateBrokerFee = isPrivate && info.contractType !== CONTRACT_TYPE.AUCTION
-    ? PRIVATE_CONTRACT_BROKER_FEE
-    : 0;
+  // The broker's fee at creation: a private contract's flat fee, a public item exchange's or courier's by
+  // CalcContractFees (an auction's is in its creation terms).
+  const privateBrokerFee = info.contractType === CONTRACT_TYPE.AUCTION
+    ? 0
+    : isPrivate
+      ? PRIVATE_CONTRACT_BROKER_FEE
+      : getPublicContractBrokerFee(info, session);
   if (info.reward > 0 || privateBrokerFee > 0) {
     assertAuctionWalletAccess(session, issuerWalletRef);
   }
@@ -2381,9 +2432,12 @@ function buildContractWalletLeg({
   description,
   contractID,
   counterpartyID = 0,
+  entryTypeID = null,
 }) {
   const normalizedDelta = Math.round((Number(delta) || 0) * 100) / 100;
   return {
+    // The leg's journal line carries its contract reference type (refContract*), not player trading.
+    ...(entryTypeID ? { journal: { entryTypeID } } : {}),
     legID,
     ref: cloneWalletRef(ref),
     delta: normalizedDelta,
@@ -2583,7 +2637,7 @@ function prepareContractAcceptanceRequest(contractID, session, rawAcceptForCorp 
     commonPayload.offeredLegs = buildOfferedAcceptanceLegs(contract);
     commonPayload.walletLegs = [
       buildContractWalletLeg({
-        legID: "accept:price-debit",
+        legID: "accept:price-debit", entryTypeID: JOURNAL_ENTRY_TYPE.CONTRACT_PRICE,
         ref: acceptorWalletRef,
         delta: -contract.price,
         description: `Contract ${contract.contractID} price paid`,
@@ -2591,7 +2645,7 @@ function prepareContractAcceptanceRequest(contractID, session, rawAcceptForCorp 
         counterpartyID: contract.issuerOwnerID,
       }),
       buildContractWalletLeg({
-        legID: "accept:price-credit",
+        legID: "accept:price-credit", entryTypeID: JOURNAL_ENTRY_TYPE.CONTRACT_PRICE,
         ref: contract.issuerWallet,
         delta: contract.price,
         description: `Contract ${contract.contractID} price received`,
@@ -2599,7 +2653,7 @@ function prepareContractAcceptanceRequest(contractID, session, rawAcceptForCorp 
         counterpartyID: acceptorOwnerID,
       }),
       buildContractWalletLeg({
-        legID: "accept:reward-credit",
+        legID: "accept:reward-credit", entryTypeID: JOURNAL_ENTRY_TYPE.CONTRACT_REWARD,
         ref: acceptorWalletRef,
         delta: contract.rewardEscrow,
         description: `Contract ${contract.contractID} reward received`,
@@ -2616,7 +2670,7 @@ function prepareContractAcceptanceRequest(contractID, session, rawAcceptForCorp 
     }
     kind = "accept-courier";
     commonPayload.walletLegs = [buildContractWalletLeg({
-      legID: "accept:collateral-debit",
+      legID: "accept:collateral-debit", entryTypeID: JOURNAL_ENTRY_TYPE.CONTRACT_COLLATERAL,
       ref: acceptorWalletRef,
       delta: -contract.collateral,
       description: `Contract ${contract.contractID} collateral escrow`,
@@ -2767,12 +2821,16 @@ async function compensateRejectedContractAcceptance(contractID) {
   }
 
   let settlement = contractSettlementState.getPendingContractSettlement(contractID);
+  const returned = new Map();
+  let legIndex = 0;
   for (const candidate of [...(settlement.payload.requestedLegs || [])].reverse()) {
+    // Yield between legs so leases renew and other writers get the database.
+    if (legIndex++ > 0) await new Promise((resolve) => setImmediate(resolve));
     settlement = contractSettlementState.getPendingContractSettlement(contractID);
     const leg = settlement.payload.requestedLegs.find(
       (entry) => entry.legID === candidate.legID,
     );
-    if (!leg || !leg.staged || leg.returned) {
+    if (!leg || !leg.staged || leg.returned || returned.has(leg.legID)) {
       continue;
     }
     const result = contractItemCustody.transferItem({
@@ -2791,22 +2849,14 @@ async function compensateRejectedContractAcceptance(contractID) {
       "CONTRACT_REQUEST_ITEM_RETURN_FAILED",
     );
     if (failure) {
-      return failure;
+      const checkpoint = checkpointContractLegs(contractID, { requestedLegs: returned });
+      return checkpoint.success ? failure : checkpoint;
     }
-    const checkpoint = contractSettlementState.updateContractSettlement(
-      contractID,
-      (current) => ({
-        ...current,
-        payload: {
-          ...current.payload,
-          requestedLegs: current.payload.requestedLegs.map((entry) =>
-            entry.legID === leg.legID ? { ...entry, returned: true } : entry),
-        },
-      }),
-    );
-    if (!checkpoint.success) {
-      return checkpoint;
-    }
+    returned.set(leg.legID, { returned: true });
+  }
+  const checkpoint = checkpointContractLegs(contractID, { requestedLegs: returned });
+  if (!checkpoint.success) {
+    return checkpoint;
   }
 
   settlement = contractSettlementState.getPendingContractSettlement(contractID);
@@ -2822,12 +2872,16 @@ async function compensateRejectedContractAcceptance(contractID) {
 
 async function stageRequestedAcceptanceItems(contractID) {
   let settlement = contractSettlementState.getPendingContractSettlement(contractID);
+  const staged = new Map();
+  let legIndex = 0;
   for (const candidate of settlement.payload.requestedLegs || []) {
+    // Yield between legs so leases renew and other writers get the database.
+    if (legIndex++ > 0) await new Promise((resolve) => setImmediate(resolve));
     settlement = contractSettlementState.getPendingContractSettlement(contractID);
     const leg = settlement.payload.requestedLegs.find(
       (entry) => entry.legID === candidate.legID,
     );
-    if (!leg || leg.staged) {
+    if (!leg || leg.staged || staged.has(leg.legID)) {
       continue;
     }
     const result = contractItemCustody.transferItem({
@@ -2846,7 +2900,8 @@ async function stageRequestedAcceptanceItems(contractID) {
       "CONTRACT_REQUEST_ITEM_STAGE_FAILED",
     );
     if (failure) {
-      return failure;
+      const checkpoint = checkpointContractLegs(contractID, { requestedLegs: staged });
+      return checkpoint.success ? failure : checkpoint;
     }
     const escrowItem = getCustodyResultItem(
       result,
@@ -2855,63 +2910,18 @@ async function stageRequestedAcceptanceItems(contractID) {
       leg.sourceItem.typeID,
     );
     if (!escrowItem) {
-      return { success: false, ambiguous: true, errorMsg: "CONTRACT_REQUEST_ESCROW_ITEM_MISSING" };
+      const checkpoint = checkpointContractLegs(contractID, { requestedLegs: staged });
+      return checkpoint.success
+        ? { success: false, ambiguous: true, errorMsg: "CONTRACT_REQUEST_ESCROW_ITEM_MISSING" }
+        : checkpoint;
     }
-    const checkpoint = contractSettlementState.updateContractSettlement(
-      contractID,
-      (current) => ({
-        ...current,
-        payload: {
-          ...current.payload,
-          requestedLegs: current.payload.requestedLegs.map((entry) =>
-            entry.legID === leg.legID
-              ? {
-                  ...entry,
-                  staged: true,
-                  escrowItem: cloneValue(escrowItem),
-                  stageChanges: cloneValue(result.data && result.data.changes || []),
-                }
-              : entry),
-        },
-      }),
-    );
-    if (!checkpoint.success) {
-      return checkpoint;
-    }
+    staged.set(leg.legID, {
+      staged: true,
+      escrowItem: cloneValue(escrowItem),
+      stageChanges: cloneValue(result.data && result.data.changes || []),
+    });
   }
-  return { success: true };
-}
-
-function checkpointContractContentLeg(
-  contractID,
-  parentCollection,
-  parentLegID,
-  legID,
-  changes = [],
-) {
-  return contractSettlementState.updateContractSettlement(
-    contractID,
-    (current) => ({
-      ...current,
-      payload: {
-        ...current.payload,
-        [parentCollection]: current.payload[parentCollection].map((entry) =>
-          entry.legID === parentLegID
-            ? {
-                ...entry,
-                contentLegs: entry.contentLegs.map((contentLeg) =>
-                  contentLeg.legID === legID
-                    ? {
-                        ...contentLeg,
-                        transferred: true,
-                        changes: cloneValue(changes),
-                      }
-                    : contentLeg),
-              }
-            : entry),
-      },
-    }),
-  );
+  return checkpointContractLegs(contractID, { requestedLegs: staged });
 }
 
 function isContractContentOwnershipSatisfied(leg, ownerID) {
@@ -2934,7 +2944,24 @@ function isContractContentOwnershipSatisfied(leg, ownerID) {
   );
 }
 
-function transferAcceptanceContentLegs(contractID, parentCollection, parentLegID, ownerID) {
+// Transferred content legs are recorded in `moved` and checkpointed once, here,
+// or with the caller's own legs when the caller passes its pendingContent map
+// (Map(parentLegID -> Map(contentLegID -> changes))).
+function transferAcceptanceContentLegs(
+  contractID,
+  parentCollection,
+  parentLegID,
+  ownerID,
+  pendingContent = null,
+) {
+  const moved = pendingContent || new Map();
+  const recordMoved = (legID, changes) => {
+    if (!moved.has(parentLegID)) moved.set(parentLegID, new Map());
+    moved.get(parentLegID).set(legID, cloneValue(changes));
+  };
+  const checkpointMoved = () => (pendingContent
+    ? { success: true }
+    : checkpointContractLegs(contractID, {}, { [parentCollection]: moved }));
   let settlement = contractSettlementState.getPendingContractSettlement(contractID);
   const parent = settlement.payload[parentCollection].find(
     (entry) => entry.legID === parentLegID,
@@ -2947,19 +2974,15 @@ function transferAcceptanceContentLegs(contractID, parentCollection, parentLegID
     const leg = currentParent.contentLegs.find(
       (entry) => entry.legID === candidate.legID,
     );
-    if (!leg || leg.transferred) {
+    if (
+      !leg ||
+      leg.transferred ||
+      (moved.has(parentLegID) && moved.get(parentLegID).has(leg.legID))
+    ) {
       continue;
     }
     if (isContractContentOwnershipSatisfied(leg, ownerID)) {
-      const checkpoint = checkpointContractContentLeg(
-        contractID,
-        parentCollection,
-        parentLegID,
-        leg.legID,
-      );
-      if (!checkpoint.success) {
-        return checkpoint;
-      }
+      recordMoved(leg.legID, []);
       continue;
     }
     const result = contractItemCustody.transferItem({
@@ -2978,20 +3001,12 @@ function transferAcceptanceContentLegs(contractID, parentCollection, parentLegID
       "CONTRACT_CONTENT_OWNER_TRANSFER_FAILED",
     );
     if (failure) {
-      return failure;
+      const checkpoint = checkpointMoved();
+      return checkpoint.success ? failure : checkpoint;
     }
-    const checkpoint = checkpointContractContentLeg(
-      contractID,
-      parentCollection,
-      parentLegID,
-      leg.legID,
-      result.data && result.data.changes || [],
-    );
-    if (!checkpoint.success) {
-      return checkpoint;
-    }
+    recordMoved(leg.legID, result.data && result.data.changes || []);
   }
-  return { success: true };
+  return checkpointMoved();
 }
 
 async function deliverItemExchangeAcceptance(contractID) {
@@ -2999,12 +3014,18 @@ async function deliverItemExchangeAcceptance(contractID) {
   const payload = settlement.payload;
   const contract = payload.contract;
   const issuerFlagID = getOwnerDeliveryFlag(normalizeBoolean(contract.forCorp, false));
+  const delivered = { requestedLegs: new Map(), offeredLegs: new Map() };
+  const content = { requestedLegs: new Map(), offeredLegs: new Map() };
+  const checkpointDelivered = () => checkpointContractLegs(contractID, delivered, content);
+  let legIndex = 0;
   for (const candidate of payload.requestedLegs) {
+    // Yield between legs so leases renew and other writers get the database.
+    if (legIndex++ > 0) await new Promise((resolve) => setImmediate(resolve));
     settlement = contractSettlementState.getPendingContractSettlement(contractID);
     const leg = settlement.payload.requestedLegs.find(
       (entry) => entry.legID === candidate.legID,
     );
-    if (!leg.delivered) {
+    if (!leg.delivered && !delivered.requestedLegs.has(leg.legID)) {
       const result = contractItemCustody.transferItem({
         contractID,
         item: leg.escrowItem,
@@ -3021,7 +3042,8 @@ async function deliverItemExchangeAcceptance(contractID) {
         "CONTRACT_REQUEST_ITEM_DELIVERY_FAILED",
       );
       if (failure) {
-        return failure;
+        const checkpoint = checkpointDelivered();
+        return checkpoint.success ? failure : checkpoint;
       }
       const deliveredItem = getCustodyResultItem(
         result,
@@ -3029,46 +3051,33 @@ async function deliverItemExchangeAcceptance(contractID) {
         leg.escrowItem,
         leg.sourceItem.typeID,
       );
-      const checkpoint = contractSettlementState.updateContractSettlement(
-        contractID,
-        (current) => ({
-          ...current,
-          payload: {
-            ...current.payload,
-            requestedLegs: current.payload.requestedLegs.map((entry) =>
-              entry.legID === leg.legID
-                ? {
-                    ...entry,
-                    delivered: true,
-                    deliveredItem: cloneValue(deliveredItem),
-                    deliverChanges: cloneValue(result.data && result.data.changes || []),
-                  }
-                : entry),
-          },
-        }),
-      );
-      if (!checkpoint.success) {
-        return checkpoint;
-      }
+      delivered.requestedLegs.set(leg.legID, {
+        delivered: true,
+        deliveredItem: cloneValue(deliveredItem),
+        deliverChanges: cloneValue(result.data && result.data.changes || []),
+      });
     }
     const contentResult = transferAcceptanceContentLegs(
       contractID,
       "requestedLegs",
       leg.legID,
       contract.issuerOwnerID,
+      content.requestedLegs,
     );
     if (!contentResult.success) {
-      return contentResult;
+      const checkpoint = checkpointDelivered();
+      return checkpoint.success ? contentResult : checkpoint;
     }
   }
 
   settlement = contractSettlementState.getPendingContractSettlement(contractID);
   for (const candidate of settlement.payload.offeredLegs) {
+    if (legIndex++ > 0) await new Promise((resolve) => setImmediate(resolve));
     settlement = contractSettlementState.getPendingContractSettlement(contractID);
     const leg = settlement.payload.offeredLegs.find(
       (entry) => entry.legID === candidate.legID,
     );
-    if (!leg.delivered) {
+    if (!leg.delivered && !delivered.offeredLegs.has(leg.legID)) {
       const result = contractItemCustody.transferItem({
         contractID,
         item: leg.item,
@@ -3085,7 +3094,8 @@ async function deliverItemExchangeAcceptance(contractID) {
         "CONTRACT_OFFERED_ITEM_DELIVERY_FAILED",
       );
       if (failure) {
-        return failure;
+        const checkpoint = checkpointDelivered();
+        return checkpoint.success ? failure : checkpoint;
       }
       const deliveredItem = getCustodyResultItem(
         result,
@@ -3093,39 +3103,25 @@ async function deliverItemExchangeAcceptance(contractID) {
         leg.item,
         leg.item.typeID,
       );
-      const checkpoint = contractSettlementState.updateContractSettlement(
-        contractID,
-        (current) => ({
-          ...current,
-          payload: {
-            ...current.payload,
-            offeredLegs: current.payload.offeredLegs.map((entry) =>
-              entry.legID === leg.legID
-                ? {
-                    ...entry,
-                    delivered: true,
-                    deliveredItem: cloneValue(deliveredItem),
-                    deliverChanges: cloneValue(result.data && result.data.changes || []),
-                  }
-                : entry),
-          },
-        }),
-      );
-      if (!checkpoint.success) {
-        return checkpoint;
-      }
+      delivered.offeredLegs.set(leg.legID, {
+        delivered: true,
+        deliveredItem: cloneValue(deliveredItem),
+        deliverChanges: cloneValue(result.data && result.data.changes || []),
+      });
     }
     const contentResult = transferAcceptanceContentLegs(
       contractID,
       "offeredLegs",
       leg.legID,
       payload.acceptorOwnerID,
+      content.offeredLegs,
     );
     if (!contentResult.success) {
-      return contentResult;
+      const checkpoint = checkpointDelivered();
+      return checkpoint.success ? contentResult : checkpoint;
     }
   }
-  return { success: true };
+  return checkpointDelivered();
 }
 
 async function deliverCourierAcceptance(contractID) {
@@ -3557,7 +3553,7 @@ function prepareContractTerminalRequest(contractID, operation, session) {
     }
     payload.walletLegs = [
       buildContractWalletLeg({
-        legID: "complete:collateral-return",
+        legID: "complete:collateral-return", entryTypeID: JOURNAL_ENTRY_TYPE.CONTRACT_COLLATERAL_REFUND,
         ref: contract.acceptorWallet,
         delta: contract.collateralEscrow,
         description: `Contract ${contractID} collateral returned`,
@@ -3565,7 +3561,7 @@ function prepareContractTerminalRequest(contractID, operation, session) {
         counterpartyID: contract.issuerOwnerID,
       }),
       buildContractWalletLeg({
-        legID: "complete:reward-payment",
+        legID: "complete:reward-payment", entryTypeID: JOURNAL_ENTRY_TYPE.CONTRACT_REWARD,
         ref: contract.acceptorWallet,
         delta: contract.rewardEscrow,
         description: `Contract ${contractID} reward paid`,
@@ -3628,7 +3624,7 @@ function prepareContractTerminalRequest(contractID, operation, session) {
     );
     payload.walletLegs = [
       buildContractWalletLeg({
-        legID: "fail:collateral-payment",
+        legID: "fail:collateral-payment", entryTypeID: JOURNAL_ENTRY_TYPE.CONTRACT_COLLATERAL_PAYOUT,
         ref: contract.issuerWallet,
         delta: contract.collateralEscrow,
         description: `Contract ${contractID} collateral paid to issuer`,
@@ -3636,7 +3632,7 @@ function prepareContractTerminalRequest(contractID, operation, session) {
         counterpartyID: acceptorOwnerID,
       }),
       buildContractWalletLeg({
-        legID: "fail:reward-refund",
+        legID: "fail:reward-refund", entryTypeID: JOURNAL_ENTRY_TYPE.CONTRACT_REWARD_REFUND,
         ref: contract.issuerWallet,
         delta: contract.rewardEscrow,
         description: `Contract ${contractID} reward escrow refunded`,
@@ -3679,7 +3675,7 @@ function prepareContractTerminalRequest(contractID, operation, session) {
     }
     payload.actorSide = "issuer";
     payload.walletLegs = [buildContractWalletLeg({
-      legID: "delete:reward-refund",
+      legID: "delete:reward-refund", entryTypeID: JOURNAL_ENTRY_TYPE.CONTRACT_REWARD_REFUND,
       ref: contract.issuerWallet,
       delta: contract.rewardEscrow,
       description: `Contract ${contractID} reward escrow refunded`,
@@ -3733,12 +3729,40 @@ function prepareContractTerminalRequest(contractID, operation, session) {
 
 async function transferContractTerminalItems(contractID) {
   let settlement = contractSettlementState.getPendingContractSettlement(contractID);
+  // A checkpoint rewrites the whole settlement, and its payload grows with the
+  // item count, so a checkpoint per leg made completing a large courier
+  // quadratic: 950 legs meant 950 rewrites of a ~700 KB row, with the database
+  // locked for each. Delivered legs are recorded here and checkpointed once, at
+  // the end or before a failure returns. A leg redone after a crash replays its
+  // custody move by transferKey, which the per-leg checkpoint relied on too.
+  const delivered = new Map();
+  const checkpointDelivered = () => {
+    if (delivered.size === 0) return { success: true };
+    const checkpoint = contractSettlementState.updateContractSettlement(
+      contractID,
+      (current) => ({
+        ...current,
+        payload: {
+          ...current.payload,
+          itemLegs: current.payload.itemLegs.map((entry) =>
+            delivered.has(entry.legID)
+              ? { ...entry, transferred: true, ...delivered.get(entry.legID) }
+              : entry),
+        },
+      }),
+    );
+    if (checkpoint.success) delivered.clear();
+    return checkpoint;
+  };
+  let legIndex = 0;
   for (const candidate of settlement.payload.itemLegs || []) {
+    // Yield between legs so leases renew and other writers get the database.
+    if (legIndex++ > 0) await new Promise((resolve) => setImmediate(resolve));
     settlement = contractSettlementState.getPendingContractSettlement(contractID);
     const leg = settlement.payload.itemLegs.find(
       (entry) => entry.legID === candidate.legID,
     );
-    if (!leg.transferred) {
+    if (!leg.transferred && !delivered.has(leg.legID)) {
       const result = contractItemCustody.transferItem({
         contractID,
         item: leg.item,
@@ -3755,7 +3779,8 @@ async function transferContractTerminalItems(contractID) {
         "CONTRACT_TERMINAL_ITEM_DELIVERY_FAILED",
       );
       if (failure) {
-        return failure;
+        const checkpoint = checkpointDelivered();
+        return checkpoint.success ? failure : checkpoint;
       }
       const deliveredItem = getCustodyResultItem(
         result,
@@ -3763,27 +3788,10 @@ async function transferContractTerminalItems(contractID) {
         leg.item,
         leg.item.typeID,
       );
-      const checkpoint = contractSettlementState.updateContractSettlement(
-        contractID,
-        (current) => ({
-          ...current,
-          payload: {
-            ...current.payload,
-            itemLegs: current.payload.itemLegs.map((entry) =>
-              entry.legID === leg.legID
-                ? {
-                    ...entry,
-                    transferred: true,
-                    deliveredItem: cloneValue(deliveredItem),
-                    changes: cloneValue(result.data && result.data.changes || []),
-                  }
-                : entry),
-          },
-        }),
-      );
-      if (!checkpoint.success) {
-        return checkpoint;
-      }
+      delivered.set(leg.legID, {
+        deliveredItem: cloneValue(deliveredItem),
+        changes: cloneValue(result.data && result.data.changes || []),
+      });
     }
     const contentResult = transferAcceptanceContentLegs(
       contractID,
@@ -3792,10 +3800,11 @@ async function transferContractTerminalItems(contractID) {
       leg.destinationOwnerID,
     );
     if (!contentResult.success) {
-      return contentResult;
+      const checkpoint = checkpointDelivered();
+      return checkpoint.success ? contentResult : checkpoint;
     }
   }
-  return { success: true };
+  return checkpointDelivered();
 }
 
 // Every escrowed item of a destroyed package, each container's contents
@@ -4151,9 +4160,20 @@ function filterContractsForOwner(ownerID, options = {}) {
   const contractType = toInteger(options.contractType, 0);
   const includeCombinedItemSearch = contractType === 10 || contractType === 11 || contractType === 0;
 
+  // The issuer's corporation owns a contract only when it was issued for the corporation: the client's
+  // GetContractLabel (contractutils.py 196 to 200) takes issuerCorpID as the issuer only for a forCorp contract, so
+  // a member's own contract is not the corporation's in My Contracts' corporation lists.
   return listContractRecords((contract) => (
     (!options.session || canViewContract(contract, options.session)) &&
-    contractMatchesOwner(contract, ownerID)
+    contractMatchesOwner(contract, ownerID) &&
+    !(
+      !normalizeBoolean(contract.forCorp, false) &&
+      toPositiveInteger(contract.issuerCorpID, 0) === toPositiveInteger(ownerID, 0) &&
+      toPositiveInteger(contract.issuerID, 0) !== toPositiveInteger(ownerID, 0) &&
+      toPositiveInteger(contract.acceptorID, 0) !== toPositiveInteger(ownerID, 0) &&
+      toPositiveInteger(contract.assigneeID, 0) !== toPositiveInteger(ownerID, 0) &&
+      !(contract.type === CONTRACT_TYPE.AUCTION && toPositiveInteger(contract.bids?.[0]?.bidderID, 0) === toPositiveInteger(ownerID, 0))
+    )
   ))
     .filter((contract) => {
       if (status === null) {

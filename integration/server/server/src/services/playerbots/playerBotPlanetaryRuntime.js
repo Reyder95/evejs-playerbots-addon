@@ -31,13 +31,56 @@ function readObject(path) {
   return path === SCHEDULE_PATH ? data : JSON.parse(JSON.stringify(data));
 }
 
-function writeObject(path, value, errorCode) {
+async function flushPlanetaryTableDurable(errorCode) {
+  if (process.env.EVEJS_MOD_EVEJS_PLAYERBOTS_DURABLE_ASYNC_FLUSH !== "0") {
+    let durableFlush = null;
+    if (repo && typeof repo.flushTableDurable === "function") {
+      durableFlush = (table) => repo.flushTableDurable(table);
+    } else if (repo && repo.domain === "service:playerbots") {
+      try {
+        const persistenceWorker = require("../../gameStore/persistenceWorker");
+        const gameStore = require("../../gameStore");
+        if (
+          persistenceWorker &&
+          typeof persistenceWorker.isEnabled === "function" &&
+          persistenceWorker.isEnabled() === true &&
+          gameStore &&
+          typeof gameStore.flushTableDurable === "function"
+        ) {
+          durableFlush = (table) => gameStore.flushTableDurable(table);
+        }
+      } catch (_) {
+        durableFlush = null;
+      }
+    }
+    if (durableFlush) {
+      const flush = await durableFlush(TABLE);
+      if (!flush || flush.success !== true) {
+        throw new Error((flush && flush.errorMsg) || errorCode);
+      }
+      return;
+    }
+  }
+  const flush = repo.flushTableSync(TABLE);
+  if (!flush || flush.success !== true) {
+    throw new Error((flush && flush.errorMsg) || errorCode);
+  }
+}
+
+function writeObject(path, value, errorCode, options = {}) {
   const result = repo.write(TABLE, path, value);
   if (!result.success) throw new Error(result.errorMsg || errorCode);
+  if (options && options.flush === false) return value;
   const flush = repo.flushTableSync(TABLE);
   if (!flush || flush.success !== true) {
     throw new Error(flush && flush.errorMsg || errorCode);
   }
+  return value;
+}
+
+async function writeObjectDurable(path, value, errorCode) {
+  writeObject(path, value, errorCode, { flush: false });
+  await flushPlanetaryTableDurable(errorCode);
   return value;
 }
 
@@ -327,7 +370,7 @@ async function scheduleAutoExportTasks(bots = [], cycleID = Date.now()) {
   if (String(marker.lastCycleID || "") === normalizedCycleID) {
     return { scheduled: 0, skippedReplay: true, skipped: 0 };
   }
-  writeObject(SCHEDULE_PATH, { lastCycleID: normalizedCycleID, markedAt: new Date().toISOString() },
+  await writeObjectDurable(SCHEDULE_PATH, { lastCycleID: normalizedCycleID, markedAt: new Date().toISOString() },
     "PLAYERBOT_PI_EXPORT_SCHEDULE_WRITE_FAILED");
 
   const botByID = new Map((Array.isArray(bots) ? bots : []).map((bot) => [Number(bot.characterID), bot]));
@@ -375,7 +418,7 @@ async function scheduleAutoExportTasks(bots = [], cycleID = Date.now()) {
       skipped += 1;
       continue;
     }
-    const task = tasks.enqueueTask({
+    const task = await (typeof tasks.enqueueTaskDurable === "function" ? tasks.enqueueTaskDurable : tasks.enqueueTask)({
       kind: TASK_KIND,
       capability: "planetary",
       resourceOwnerCharacterID: Number(bot.characterID),

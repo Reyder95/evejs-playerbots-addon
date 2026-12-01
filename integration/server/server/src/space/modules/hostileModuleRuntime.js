@@ -1409,8 +1409,6 @@ function refreshHostileModuleState({
     };
   }
 
-  measureCareerHostileDuration({ scene, entity: sourceEntity, effectState, nowMs, callbacks });
-
   const rangeResult = resolveHostileRangeMultiplier(
     effectState,
     sourceEntity,
@@ -1477,19 +1475,20 @@ function refreshHostileModuleState({
   );
   const upsertResult = upsertTargetHostileRecord(targetEntity, record);
   const aggregateResult = recomputeTargetAggregateState(targetEntity, nowMs);
+  // Playerbots add-on: a bot that is scrambled, disrupted or webbed reacts
+  // at once (threat response), not at its next job step.
   const effectiveMultiplier = Math.max(record.rangeMultiplier, 0) *
     Math.max(resolveTargetResistanceMultiplier(targetEntity, record.resistanceAttributeID), 0);
   const effectiveMagnitude = [HOSTILE_FAMILY_SCRAM, HOSTILE_FAMILY_DISRUPT].includes(record.family)
     ? Math.abs(record.scrambleStrength) : Math.max(Math.abs(record.modifierValue),
       ...(record.moduleModifierEntries || []).map(entry => Math.abs(entry.value || 0)));
-  require("../../services/inventory/careerCombatOutcomes").startEwar(
-    sourceEntity, targetEntity, effectState, record, effectiveMultiplier * effectiveMagnitude > 1e-6, scene,
-  );
   if (effectiveMultiplier * effectiveMagnitude > 1e-6 &&
       [HOSTILE_FAMILY_SCRAM, HOSTILE_FAMILY_DISRUPT, HOSTILE_FAMILY_WEB].includes(record.family)) {
-    require("../../services/playerbots/playerBotThreatResponseRuntime").noteIncomingEwar(
-      scene, sourceEntity, targetEntity, record.family === HOSTILE_FAMILY_WEB ? "web" : "scram",
-    );
+    try {
+      require("../../services/playerbots/playerBotThreatResponseRuntime").noteIncomingEwar(
+        scene, sourceEntity, targetEntity, record.family === HOSTILE_FAMILY_WEB ? "web" : "scram",
+      );
+    } catch (_) { /* Playerbots is optional */ }
   }
   return {
     success: true,
@@ -1522,7 +1521,6 @@ function removeHostileModuleState({
   targetEntity,
   sourceEntity,
   effectState,
-  scene,
   nowMs,
 } = {}) {
   if (!targetEntity || !sourceEntity || !effectState) {
@@ -1531,13 +1529,6 @@ function removeHostileModuleState({
       errorMsg: "UNSUPPORTED_MODULE",
     };
   }
-  if (scene && Number.isFinite(nowMs)) {
-    require("../../services/inventory/careerCombatOutcomes").finishEwar(
-      scene, sourceEntity, targetEntity, effectState, nowMs,
-      canEntitiesInteractLocally(sourceEntity, targetEntity),
-    );
-  }
-  delete effectState.careerEwarSpan;
   const removedRecord = removeTargetHostileRecord(targetEntity, sourceEntity, effectState);
   const aggregateResult = recomputeTargetAggregateState(targetEntity, nowMs);
   return {
@@ -1550,18 +1541,6 @@ function removeHostileModuleState({
       becameMicroJumpDriveBlocked: aggregateResult.microJumpDriveBlocked,
     },
   };
-}
-
-function measureCareerHostileDuration({ scene, entity, effectState, nowMs, callbacks = {} } = {}) {
-  if (!effectState?.careerEwarSpan) return { success: true };
-  const target = scene?.getEntityByID(effectState.targetID);
-  const range = target && resolveHostileRangeMultiplier(effectState, entity, target, callbacks);
-  const valid = Boolean(target && !isCloakedTargetEntity(target) && canEntitiesInteractLocally(entity, target) &&
-    callbacks.isEntityLockedTarget?.(entity, target.itemID) === true && range?.success && range.multiplier > 0 &&
-    resolveTargetResistanceMultiplier(target, effectState.hostileResistanceAttributeID) > 0);
-  return require("../../services/inventory/careerCombatOutcomes").measureEwar(
-    scene, entity, target, effectState, nowMs, valid,
-  );
 }
 
 function resolveNosTransferAllowed(sourceEntity, targetEntity, effectState, callbacks = {}) {
@@ -1661,9 +1640,6 @@ function executeHostileModuleCycle({
   });
 
   if (effectState.hostileFamily === HOSTILE_FAMILY_NEUT) {
-    const career = require("../../services/inventory/careerCombatOutcomes");
-    const outcome = career.begin(entity, targetEntity, effectState, "neutralizer", nowMs);
-    if (outcome?.duplicate) return { success: true, data: { targetEntity, appliedAmount: 0, duplicate: true } };
     const warfareMultiplier = resolveEnergyWarfareMultiplier(
       effectState,
       targetEntity,
@@ -1686,14 +1662,8 @@ function executeHostileModuleCycle({
         targetEntity,
         (previousTargetChargeAmount - appliedAmount) / targetCapCapacity,
       );
-      const committed = career.commit(outcome, "neutralizer", appliedAmount, nowMs, [entity, targetEntity]);
-      if (!committed?.success) {
-        callbacks.setEntityCapacitorRatio(targetEntity, previousTargetChargeAmount / targetCapCapacity);
-        return { ...committed, stopReason: "persistence" };
-      }
       noteAchievementHostileCycle(scene, entity, targetEntity, effectState, nowMs, true, appliedAmount);
-      if ((!committed.handled || !committed.sealedItemIDs?.includes(Number(targetEntity.itemID))) &&
-          callbacks.persistEntityCapacitorRatio) {
+      if (callbacks.persistEntityCapacitorRatio) {
         callbacks.persistEntityCapacitorRatio(targetEntity);
       }
       require("../../services/playerbots/playerBotThreatResponseRuntime").noteIncomingEwar(
@@ -1729,9 +1699,6 @@ function executeHostileModuleCycle({
   }
 
   if (effectState.hostileFamily === HOSTILE_FAMILY_NOS) {
-    const career = require("../../services/inventory/careerCombatOutcomes");
-    const outcome = career.begin(entity, targetEntity, effectState, "nosferatu", nowMs);
-    if (outcome?.duplicate) return { success: true, data: { targetEntity, appliedAmount: 0, duplicate: true } };
     const warfareMultiplier = resolveEnergyWarfareMultiplier(
       effectState,
       targetEntity,
@@ -1792,16 +1759,9 @@ function executeHostileModuleCycle({
           (previousSourceChargeAmount + transferableAmount) / sourceCapCapacity,
         );
       }
-      const committed = career.commit(outcome, "nosferatu", transferableAmount, nowMs, [targetEntity, entity]);
-      if (!committed?.success) {
-        if (targetCapCapacity > 0) callbacks.setEntityCapacitorRatio(targetEntity, previousTargetChargeAmount / targetCapCapacity);
-        if (sourceCapCapacity > 0) callbacks.setEntityCapacitorRatio(entity, previousSourceChargeAmount / sourceCapCapacity);
-        return { ...committed, stopReason: "persistence" };
-      }
       noteAchievementHostileCycle(scene, entity, targetEntity, effectState, nowMs, true, transferableAmount);
       if (targetCapCapacity > 0) {
-        if ((!committed.handled || !committed.sealedItemIDs?.includes(Number(targetEntity.itemID))) &&
-            callbacks.persistEntityCapacitorRatio) {
+        if (callbacks.persistEntityCapacitorRatio) {
           callbacks.persistEntityCapacitorRatio(targetEntity);
         }
         if (targetEntity.session && callbacks.notifyCapacitorChangeToSession) {
@@ -1814,8 +1774,7 @@ function executeHostileModuleCycle({
         }
       }
       if (sourceCapCapacity > 0) {
-        if ((!committed.handled || !committed.sealedItemIDs?.includes(Number(entity.itemID))) &&
-            callbacks.persistEntityCapacitorRatio) {
+        if (callbacks.persistEntityCapacitorRatio) {
           callbacks.persistEntityCapacitorRatio(entity);
         }
         if (session && callbacks.notifyCapacitorChangeToSession) {
@@ -1933,7 +1892,6 @@ function hasScriptedHicGateScramble(entity) {
 }
 
 module.exports = {
-  measureCareerHostileDuration,
   HOSTILE_FAMILY_WEB,
   HOSTILE_FAMILY_PAINT,
   HOSTILE_FAMILY_SCRAM,

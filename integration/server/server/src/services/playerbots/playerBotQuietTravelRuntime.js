@@ -1,0 +1,226 @@
+"use strict";
+
+// Quiet travel: bots crossing space that no real player can see do not fly it.
+//
+// A live route undocks the bot, puts its ship in the space simulation and
+// warps, approaches and jumps gate by gate, about six steps per jump, in every
+// system it passes. On a large world that is most of the server's work, spent
+// in systems nobody is looking at.
+//
+// When a docked bot starts a route and no real player is on the route (or
+// within QUIET_BUFFER_JUMPS of it), the bot stays docked for the time the trip
+// would take and is then moved, docked, to a station or one of its
+// corporation's structures as close to the destination as possible. When
+// that is in the destination system the route ends there, docked (the job's
+// own in-system hop is simulated too); otherwise the live route finishes the
+// remaining jumps. A player
+// appearing near the route before the bot "arrives" cancels the quiet trip and
+// the bot flies the route normally from where it is.
+//
+// EVEJS_PLAYER_BOTS_QUIET_TRAVEL=0 turns this off.
+
+const worldData = require("../../space/worldData");
+
+const DEFAULTS = Object.freeze({ secondsPerJump: 45, bufferJumps: 3, recheckMs: 30_000 });
+
+function enabled() {
+  return String(process.env.EVEJS_PLAYER_BOTS_QUIET_TRAVEL || "1").trim() !== "0";
+}
+
+function setting(name, fallback, min, max) {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
+}
+
+function secondsPerJump() {
+  return setting("EVEJS_PLAYER_BOTS_QUIET_SECONDS_PER_JUMP", DEFAULTS.secondsPerJump, 5, 600);
+}
+
+function bufferJumps() {
+  return Math.trunc(setting("EVEJS_PLAYER_BOTS_QUIET_BUFFER_JUMPS", DEFAULTS.bufferJumps, 0, 5));
+}
+
+const positiveID = (value) => {
+  const number = Math.trunc(Number(value) || 0);
+  return number > 0 ? number : 0;
+};
+
+function neighbours(systemID) {
+  const out = [];
+  for (const gate of worldData.getStargatesForSystem(systemID) || []) {
+    const destination = worldData.getStargateByID(gate.destinationID);
+    const next = positiveID(gate.destinationSolarSystemID) || positiveID(destination && destination.solarSystemID);
+    if (next) out.push(next);
+  }
+  return out;
+}
+
+// Systems a real (non-bot) player is in, widened by bufferJumps. Cached for a
+// few seconds: every navigation step asks.
+let watchedCache = null;
+function playerSystems(sessions = null, buffer = bufferJumps()) {
+  if (!sessions && watchedCache && Date.now() - watchedCache.at < 5_000 && watchedCache.buffer === buffer) {
+    return watchedCache.systems;
+  }
+  const systems = computeWatched(sessions || require("../chat/sessionRegistry").getSessions(), buffer);
+  if (!sessions) watchedCache = { at: Date.now(), buffer, systems };
+  return systems;
+}
+
+// Systems where bots work live: a player's area, plus the live budget's
+// systems (playerBotLiveBudgetRuntime), where bots fly and stay connected
+// even with nobody watching, as far as the server has headroom.
+let liveCache = null;
+function watchedSystems(sessions = null, buffer = bufferJumps()) {
+  const players = playerSystems(sessions, buffer);
+  if (sessions) return players;
+  let budget = new Set();
+  try { budget = require("./playerBotLiveBudgetRuntime").systems(); } catch (_) { budget = new Set(); }
+  if (!budget.size) return players;
+  if (liveCache && liveCache.players === players && liveCache.budget === budget) return liveCache.systems;
+  const systems = new Set(players);
+  for (const systemID of budget) systems.add(systemID);
+  liveCache = { players, budget, systems };
+  return systems;
+}
+
+function computeWatched(sessions, buffer) {
+  const watched = new Set();
+  for (const session of sessions) {
+    if (!session || session._playerBotActor === true || !positiveID(session.characterID || session.charid)) continue;
+    const systemID = positiveID(session.solarsystemid2 || session.solarsystemid);
+    if (systemID) watched.add(systemID);
+  }
+  let frontier = [...watched];
+  for (let hop = 0; hop < buffer && frontier.length; hop += 1) {
+    const next = [];
+    for (const systemID of frontier) {
+      for (const other of neighbours(systemID)) {
+        if (!watched.has(other)) { watched.add(other); next.push(other); }
+      }
+    }
+    frontier = next;
+  }
+  return watched;
+}
+
+// A place the bot can be moved to, docked, in this system: an NPC station, or
+// an online structure of its own corporation.
+function dockableIn(systemID, corporationID) {
+  const station = (worldData.getStationsForSystem(systemID) || [])[0];
+  if (station && positiveID(station.stationID || station.itemID)) return positiveID(station.stationID || station.itemID);
+  if (!corporationID) return 0;
+  try {
+    const structureState = require("../structure/structureState");
+    const online = (structureState.peekStructuresForSystem(systemID) || []).find((structure) =>
+      positiveID(structure.ownerCorpID) === corporationID && Number(structure.state) >= 100 &&
+      structure.dockable !== false && !structure.destroyedAt);
+    return online ? positiveID(online.structureID) : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
+// Plans a quiet trip along `path` (current system first). Returns null when
+// the route is watched or no system ahead has somewhere to dock.
+function planQuietTrip(path, { watched, corporationID, nowMs = Date.now() }) {
+  if (!Array.isArray(path) || path.length < 2) return null;
+  if (path.some((systemID) => watched.has(Number(systemID)))) return null;
+  for (let index = path.length - 1; index >= 1; index -= 1) {
+    const dockableID = dockableIn(Number(path[index]), corporationID);
+    if (dockableID) {
+      return {
+        systemID: Number(path[index]),
+        dockableID,
+        hops: index,
+        arriveAtMs: nowMs + index * secondsPerJump() * 1000,
+        path: path.slice(0, index + 1).map(Number),
+      };
+    }
+  }
+  return null;
+}
+
+// One navigation step. Returns null to let the live route handle it, or a
+// result in advanceSystemRoute's shape (always deferred: the live route
+// undocks the bot at the end and completes the task itself).
+function step(bot, task, deps = {}) {
+  if (!enabled() || !bot || !task) return null;
+  const space = deps.space || require("./playerBotSpaceRuntime");
+  const progress = task.progress && typeof task.progress === "object" ? task.progress : {};
+  const quiet = progress.quiet && typeof progress.quiet === "object" ? progress.quiet : null;
+  const session = space.getActorSession(bot);
+  const docked = Boolean(session && (session.stationid || session.stationID || session.structureid || session.structureID));
+  const watched = deps.watched || watchedSystems();
+  const nowMs = deps.nowMs || Date.now();
+
+  if (quiet) {
+    const stillQuiet = docked && !(quiet.path || []).some((systemID) => watched.has(Number(systemID)));
+    if (!stillQuiet) {
+      return { success: true, deferred: true, delayMs: 1000, progress: { quiet: null, stage: "quiet-cancelled" },
+        message: `${bot.characterName} will fly the rest of the route: a player is nearby.` };
+    }
+    if (nowMs < Number(quiet.arriveAtMs)) {
+      return { success: true, deferred: true, delayMs: Math.min(DEFAULTS.recheckMs, Number(quiet.arriveAtMs) - nowMs),
+        progress: { quiet, stage: "quiet-transit" },
+        message: `${bot.characterName} is travelling to system ${quiet.systemID} (${quiet.hops} jumps, no players on the route).` };
+    }
+    const transitions = deps.transitions || require("../../space/transitions");
+    const moved = transitions.jumpSessionToDockableLocation(session, quiet.dockableID);
+    if (moved && moved.success === false) {
+      return { success: true, deferred: true, delayMs: 1000, progress: { quiet: null, stage: "quiet-cancelled" },
+        message: `${bot.characterName} will fly the route: the quiet arrival was refused (${moved.errorMsg || "unknown"}).` };
+    }
+    // Docked in the destination system: the route is done. Undocking here
+    // only to re-dock at the job's station would fly that hop for nobody.
+    if (Number(quiet.systemID) === positiveID(task.payload && task.payload.destinationSystemID)) {
+      return { success: true, completed: true,
+        result: { destinationSystemID: Number(quiet.systemID), systemIDs: quiet.path || [], hops: Number(quiet.hops) || 0 },
+        message: `${bot.characterName} arrived, docked, in system ${quiet.systemID}.` };
+    }
+    return { success: true, deferred: true, delayMs: 2000, progress: { quiet: null, stage: "quiet-arrived" },
+      message: `${bot.characterName} arrived, docked, in system ${quiet.systemID}.` };
+  }
+
+  const destinationID = positiveID(task.payload && task.payload.destinationSystemID);
+  const currentID = positiveID(session.solarsystemid2 || session.solarsystemid);
+  if (!destinationID || !currentID) return null;
+  if (currentID === destinationID) {
+    // Already docked where the route ends, out of sight: done without undocking.
+    if (docked && !watched.has(currentID)) {
+      return { success: true, completed: true, result: { destinationSystemID: destinationID, systemIDs: [destinationID], hops: 0 },
+        message: `${bot.characterName} is already docked in system ${destinationID}.` };
+    }
+    return null;
+  }
+  const route = space.findStargateRoute(currentID, destinationID);
+  if (!route || !route.success) return null;
+  const corporationID = positiveID(session.corporationID || session.corpid || bot.corporationID);
+  const trip = planQuietTrip(route.systemIDs, { watched, corporationID, nowMs });
+  if (!trip) return null;
+  // A ship already in space where no player can see it leaves space at once
+  // (docked in its current system, unseen) and makes the trip on paper, so
+  // nobody flies gates out of sight. Drones out keep it flying until they
+  // are home.
+  if (!docked) {
+    if (deps.allowFromSpace === false || process.env.EVEJS_PLAYER_BOTS_QUIET_FROM_SPACE === "0") return null;
+    const hereID = dockableIn(currentID, corporationID);
+    if (!hereID || dronesOut(bot, space)) return null;
+    const transitions = deps.transitions || require("../../space/transitions");
+    const left = transitions.jumpSessionToDockableLocation(session, hereID);
+    if (!left || left.success === false) return null;
+  }
+  return { success: true, deferred: true, delayMs: Math.min(DEFAULTS.recheckMs, trip.arriveAtMs - nowMs),
+    progress: { quiet: trip, stage: "quiet-transit" },
+    message: `${bot.characterName} is travelling to system ${trip.systemID} (${trip.hops} jumps, no players on the route)${docked ? "" : "; left space out of sight"}.` };
+}
+
+function dronesOut(bot, space) {
+  try {
+    const attached = space.getActorSpace(bot);
+    if (!attached || !attached.scene || !attached.entity) return false;
+    return require("./playerBotCombatRuntime").getControlledDrones(attached.scene, attached.entity.itemID).length > 0;
+  } catch (_) { return false; }
+}
+
+module.exports = { step, planQuietTrip, watchedSystems, playerSystems, enabled, _testing: { dockableIn, neighbours, computeWatched, reset: () => { watchedCache = null; liveCache = null; } } };

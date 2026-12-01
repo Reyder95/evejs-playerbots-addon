@@ -81,10 +81,7 @@ function writeRoot(root) {
   if (!writeResult || writeResult.success !== true) {
     return writeResult || { success: false, errorMsg: "WRITE_ERROR" };
   }
-  const flushResult = database.flushTableSync(TABLE_NAME);
-  return flushResult && flushResult.success
-    ? writeResult
-    : flushResult || { success: false, errorMsg: "FLUSH_ERROR" };
+  return writeResult;
 }
 
 function getPendingAllianceFounding(corporationID) {
@@ -431,18 +428,6 @@ async function settleAllianceFoundingInternal(corporationID) {
       return finishRejectedSettlement(corporationID, errorMsg);
     }
 
-    const flushResult = database.flushTablesSync([
-      "alliances",
-      "corporations",
-      "characters",
-      "corporationRuntime",
-    ]);
-    if (!flushResult || flushResult.success !== true) {
-      return flushResult || {
-        success: false,
-        errorMsg: "ALLIANCE_CREATE_FLUSH_FAILED",
-      };
-    }
     const createCheckpoint = updateSettlement(corporationID, (current) => ({
       ...current,
       allianceCreated: true,
@@ -472,17 +457,6 @@ async function settleAllianceFoundingInternal(corporationID) {
       return maintenance || {
         success: false,
         errorMsg: "ALLIANCE_MAINTENANCE_BILL_FAILED",
-      };
-    }
-    const maintenanceFlush = database.flushTablesSync([
-      "corporationBills",
-      "alliances",
-      "notifications",
-    ]);
-    if (!maintenanceFlush || maintenanceFlush.success !== true) {
-      return maintenanceFlush || {
-        success: false,
-        errorMsg: "ALLIANCE_MAINTENANCE_BILL_FLUSH_FAILED",
       };
     }
     const maintenanceCheckpoint = updateSettlement(

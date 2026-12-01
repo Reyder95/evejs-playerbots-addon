@@ -3,8 +3,827 @@
 Newest first. The Docker add-on keeps the upstream version number (0.2.152);
 the Windows launcher package adds a fourth number for its own releases.
 
-## Unreleased: EveJS 261125.3 and a dashboard that keeps up
+## Unreleased: EveJS 261130.2
 
+Release by @ubermidas, written with Claude (Anthropic's AI; commits authored
+"Claude"), with upstream PRs #34 and #35 by @bigbang20061, contributions from
+@00Brynhild00, and the Windows package by @xrizonx.
+
+- **Important: give the bots time to settle.**
+  - **After a rebuild or restart:**
+    - the server takes 5–30 minutes to become healthy;
+    - an existing roster of 5,000 has about 1,600 pilots working within 20 minutes, and about 2,300 after an hour;
+    - pilots still waiting for their first step show as "asleep between steps" for several hours (about 7 hours here).
+  - **A new roster:** seeding takes about 4 hours for 5,000 pilots (25 minutes for 500). New pilots then need ships, skills and fittings, so allow most of the first day.
+  - These timings were measured before this release's last scheduler and director fixes, which should shorten them.
+- **Report problems on GitHub.** The dashboard's sidebar (above the server
+  status, or at the foot of every page on narrow screens), the guide's
+  Troubleshooting topic, the README, GUIDE and CONTRIBUTING now ask: "For the
+  love of the Emperor, please open an issue on the linked GitHub if something
+  is not working as intended, rather than reporting it in Discord."
+- **Bots live out of sight, as far as the server can carry it.** With no
+  player online every bot worked on paper: about 90 in space and 1,750
+  asleep between steps. A live budget (`EVEJS_PLAYER_BOTS_LIVE_BUDGET`, 1,500
+  pilots to start) now keeps the systems where the most pilots work fully
+  live: bots there undock, fly their trips and stay connected between steps.
+  The budget grows while the game loop is quick and memory is low, and
+  shrinks when the loop passes 600 ms or the heap 78%. The urgent lane and
+  the brain still follow real players only. The Processes page shows the
+  budget.
+- **More bot steps while nobody plays.** Steps were starting about 13 minutes
+  late. With no player online, bot steps may use up to 100 ms of each
+  game-loop turn instead of 25 (`EVEJS_SCHEDULER_IDLE_ENTRY_BUDGET_MS`). The
+  normal budget returns the moment a player logs in.
+- **The brain uses one model.** Chat and decisions share it, so the GPU never
+  swaps. With a separate chat model set, the brain takes the smaller of the
+  two when it starts, or the faster one that **Test connection** measures.
+
+- **More pilots get work.** The director's pass waited about 11 s
+  in finalize for the operation history to save, and the next batch waited
+  for it, so only about 32 pilots a minute were handed work and the roster
+  levelled off at 45% working. The history table no longer waits for the
+  group save, like the playerBots table.
+- **The brain says why it fails.** Every
+  failed call is sorted (too slow, refused, unreachable) and the last one is
+  shown on the Brain page, which now reads "Not answering" instead of
+  "Online" when nothing came back.
+- **Install footprint and uninstall written down.** The guide lists what the
+  Docker and native installs create and change (files, `.env` line, backups,
+  containers, volumes, port, image) and how to remove each, plus a short
+  uninstall. Updating stays "run the new release's `install.py`, then
+  rebuild".
+- **Windows helpers take `EVE_HOME`** (default `C:\EVE`) and call
+  `find-newest.cmd` from their own folder, so they work from any install root.
+- **Dashboard guide:** new topics for the Brain and the Processes page, the
+  Developer details switch, the Activity "Right now" line, the rewritten
+  Performance page, and every page's keyboard shortcut.
+- **Pull request prepared** in `docs/pr/PR.md`; docs no longer carry
+  machine-specific paths.
+- **The 64-step scheduler actually applies.** The add-on's compose file set
+  the server's `EVEJS_SCHEDULER_MAX_CONCURRENT_DISPATCH` to 24, overriding the
+  new default; it is now 64. Tonight's other switches (miner defense, threat
+  sighting, appearing at site, save waits, roster heap guard, compute
+  threads, brain reply wait, urgent slots) are passed through from `.env` too.
+- **`EVEJS_SCHEDULER_HANDLER_ENTRY_BUDGET_MS`** (default 25, as before): EveJS
+  starts queued bot steps within this budget per game-loop turn, which on a
+  busy server limits bot steps to roughly 100 a minute; raising it (e.g. 50)
+  runs more steps at a small cost in player latency.
+- **Upgrades fly with a partial load** of charges or spares (a quarter of the
+  plan or more) instead of holding until the market has the rest.
+
+- **Pilots sent to another region move again.** The director refused every
+  relocation unless the pilot sat in an over-full system, so pilots the
+  planner sent to their corporation's home or their work were skipped every
+  pass (logged as "all relocation slots in use", ~240 in ten minutes). Moves
+  out of crowded systems still use the relocation slots; other moves use the
+  normal work capacity.
+
+- **Memory leak fixed (the overnight out-of-memory).** EveJS keeps every
+  character's full skill map once read, and dogma caches keyed by it keep
+  fitting graphs alive. Bot upgrade, fit and implant checks read it for every
+  pilot they touch, so the heap grew from 44% to 86% of its limit in four
+  hours. Once a minute the cached maps of bots out of space are now dropped
+  (the next check rebuilds one in a few ms); bots in space keep theirs.
+- **Cheaper ship checks:** a type's required skills are remembered instead of
+  read (12 attribute lookups) for every module of every candidate fit on every
+  check.
+
+- **Dashboard: calmer and easier to read.**
+  - Gentler colours: off-black panels and off-white text in the dark theme
+    (still the default), a light theme that is not pure white, a softer cyan.
+  - **Activity** opens with *Right now*: one sentence and one bar that say
+    where every pilot is (flying, working docked, asleep between steps, held
+    up, idle), above the filters and pilot list.
+  - **Brain**: a status line, *How it works* in three steps (with the current
+    model server, models and timeout), the model server settings, then the
+    logs (recent chat, decisions, grudges).
+  - **Performance**: a plain verdict (Smooth / Busy / Struggling), four
+    health cards (game loop delay, CPU, memory, bot work per minute) and
+    *Where the game thread's time goes* in everyday words.
+  - **Processes**: *Overview* (tiles that glow by state with one number
+    each, problems called out at the top) and *Advanced* (every part line by
+    line with all numbers and trends).
+  - A **Developer details** switch (remembered per browser) in every page's
+    header: Activity, Brain, Performance and Processes show their detailed
+    tables, and every page shows the raw answers of the API calls it made.
+  - Usability: the state legend shows its labels again; the page no longer
+    draws a focus frame around itself on every tab change; model server
+    choices are option cards; old inline styles replaced by shared classes;
+    every tab checked at phone width (no sideways scrolling).
+
+- **Scheduler runs 64 steps at once (was 16).** After the save waits were
+  removed a step takes ~1 s, but each still waits ~5 s between slots on
+  saves and round trips: 16 slots ran ~150 steps a minute while the director
+  added ~300 jobs a minute. `EVEJS_SCHEDULER_MAX_CONCURRENT_DISPATCH` sets it.
+- **The urgent lane works end to end:** the game-side dispatcher now also
+  takes urgent jobs first and lets them use the extra slots (it capped at the
+  normal limit and served jobs first come, first served).
+
+- **Brain: local or remote Ollama, chosen on the dashboard.** The Brain page
+  has a Model server panel: Local Ollama container (new optional compose
+  profiles `local-brain` for CPU and `local-brain-gpu` for an NVIDIA GPU) or
+  a remote Ollama / Open WebUI with its API key. Test connection lists the
+  server's models; Save applies at once and is kept in the brain's volume (the
+  key is never shown again). `.env` values are only the starting point, so an
+  existing remote setup keeps working untouched. Missing models are pulled
+  only on the local container. `brain/compose.override.yaml` is retired.
+- **Processes page.** A live tree of the server's game thread (director and
+  its planner process, scheduler, space, threat response, compute threads,
+  save worker) and the brain, add-on and territory-map containers: each with
+  its state, numbers, a one-line reason and a sparkline, refreshed every 3 s.
+- **Combat patrols appear at their belt or gate** when a player arrives
+  mid-patrol on paper, like miners.
+- **More compute threads:** cores minus two, at most 6
+  (`EVEJS_PLAYERBOTS_COMPUTE_THREADS`), for industry, trade and colony maths.
+- `docs/review-prep.md`: map, order and risk register for the full review.
+
+- **The director hands out work at pace again.** A batch slower than 8 s
+  (time spent waiting, not working) cut the next to 2 pilots, so about 4,100
+  of 5,000 sat idle; now only server lag (or a batch over a minute) halves a
+  batch, never below 5.
+- **Work is spread across corporations:** within a specialty, the pilot whose
+  corporation has the smallest share working goes first.
+- **Bigger ships on grid.** A battlecruiser or bigger (or a ship bigger than
+  the bot's) within 100 km, in low/null or from a hostile corp or an outlaw:
+  bots weigh their armed corpmates on grid against the players' ships; the
+  outgunned warp off (miners too), fighters that outgun it by 1.5x engage.
+  `/playerbots test diag` shows the counts.
+- **Miners appear at their belt.** A pilot simulated mid-trip when a player
+  arrives is put in space 8-30 km from its belt, mining on, instead of
+  undocking a minute behind the player (`EVEJS_PLAYER_BOTS_APPEAR_AT_SITE=0`
+  turns it off).
+- **Roster growth stops at 75% heap** (`EVEJS_PLAYER_BOTS_SEED_HEAP_PERCENT`).
+
+- **Miners fight back.** A miner shot by a rat or a pilot calls for help
+  (local and corp chat, the brain, corp security), stops its lasers, pulls
+  its mining drones in and puts its combat drones on the attacker. It warps
+  out (through normal navigation, never a teleport) only when its shield and
+  armour fall below 40%, its hull is hit, or it has nothing to fight with.
+  Before, local defense sent every attacked miner straight home.
+- **Mining drones are never sent at an attacker.** Launching for a fight now
+  recalls mining, salvage and logistic drones and launches combat drones
+  only; only combat drones are given attack orders.
+- **Bots near a player go first.** Steps of pilots in a system a player can
+  see (and the jump around it) are marked urgent: the scheduler leases them
+  ahead of out-of-sight work and may run up to 8 past its cap
+  (`EVEJS_SCHEDULER_URGENT_EXTRA_SLOTS`).
+- **Bot steps and the director no longer wait for saves.** Writes of the
+  playerBots table already sit in memory and the 2 s group save writes them;
+  waiting for that save made each step hold a scheduler slot ~10 s and the
+  director's pass ~30 s (`EVEJS_PLAYER_BOTS_WAIT_FOR_SAVES=1` restores it).
+- **Local chat.** A bot named by first or last name (3+ letters, accents
+  folded) answers; replies wait at most 10 s for the model
+  (`EVEJS_PLAYER_BOTS_BRAIN_REPLY_WAIT_MS`), then use a built-in line.
+  `/playerbots test diag` counts each stage (named, replies, held back, no
+  bots, model too slow).
+- **The brain saves its memory again** (personas, grudges): the brain
+  container runs as root so it can write its volume.
+- **`/playerbots test spawn sniper`** looks for long-range guns or missiles
+  on more hulls and falls back to non-T1 fits.
+- **Diagnostics:** the log names any table whose save holds the game loop
+  over 250 ms and any group save over 5 s.
+
+- **Bots no longer stall on "flushTableSync is not allowed in the world
+  process".** 261130.2 refuses the old synchronous save calls in the game
+  process; about 45 add-on files still ask for one after their writes, so
+  steps threw and around 200 pilots sat holding (upgrades, Jita runs, travel,
+  missions). The write has already armed the group save on the 2 s slot, so
+  the store now answers those calls as deferred (warned once per table).
+- **Naps last until the step runs.** A docked pilot's nap ended at the
+  step's expected time; with steps starting minutes late, every pilot past
+  that time logged back in and waited live. The nap now holds until the step
+  clears it (or 30 minutes past its time, when the step is presumed lost).
+  After a restart, docked work also naps until its first step instead of
+  logging every working pilot in at once.
+- **Out of CPU/powergrid is recognised.** The shortage check also reads the
+  decoded user error ("NotEnoughCpu"), so the pilot gets fitting implants or
+  retires the fit instead of holding on the same error.
+
+- **The server's heap cap follows `.env` again.** 261130.2's
+  `docker/entrypoint.sh` hard-codes `--max-old-space-size=8192`; the add-on
+  now installs it with `EVEJS_SERVER_MAX_OLD_SPACE_MB` (default 8192) for
+  both server starts. The live 16 GB setting was lost in the upgrade because
+  the earlier fix had been a hand edit outside the add-on.
+- **First start after the schema 36 save upgrade no longer fails with
+  "database is locked".** The upgraded save comes out in rollback-journal
+  mode, and switching it to WAL while several processes open a large save
+  timed out (the stock server fails the same way). The save store now
+  retries the switch for up to five minutes.
+
+- **Ported to EveJS 261130.2** (save schema 36; native package 0.2.152.19).
+  31 overlaid server files changed upstream: 22 merged cleanly, 10 were merged
+  by hand. The scheduler worker was rewritten upstream around an async job
+  lane and group saves; our bounded dispatch, batch scheduling, pause/resume,
+  early wakes, lease renewal and filtered lists are carried onto it. The save
+  store's group saves replace our map-telemetry batching; the
+  add-on's direct commits, longer lock wait, members index, customs index,
+  EWAR threat hook and deadline tick scheduler are kept, with upstream's
+  shutdown guards. Three files of the retired 24.01 career goals were removed
+  upstream and leave the overlay. Stock hashes re-read from 261130.2. The
+  schema 36 save rebuild keeps Playerbots' tables (plain key/value tables are
+  copied).
+- **Fixed: a ship boarded from the hangar was not recognised.** The fit
+  catalog remembered one fit per pilot, so a hangar hull boarded for a job
+  failed the fit check, and buying a smaller hull for a job made the bigger
+  one unknown. It now remembers the fit of every hull a pilot owns (up to
+  six), and retiring one hull's fit leaves the others.
+
+## Earlier: EveJS 261126.2 and a dashboard that keeps up
+
+- **Idle bots look online on a daily curve.** A bot with no work and no
+  session shows online during its own play hours: about 30% of the roster
+  around 08:00 and 70% around 20:00 (server time zone, America/Denver by
+  default), one unbroken session a day per bot. No session, no server cost;
+  working bots are always online. The minute record counts `shownOnline`.
+- **Job first, then the ship.** The job sets the hull size: a gate camp flies
+  a frigate or destroyer, belt piracy frigate to cruiser, war and null roams a
+  cruiser, ratting and anomalies the biggest it can fly and afford. Docked at
+  the start of a job, a pilot boards a fitted hangar hull of the right size;
+  one whose jobs want a size it does not own buys that size instead of
+  climbing a tier, and capped jobs never climb past the cap. Old ships stay
+  in the hangar, so pilots build up a few.
+- **Starting combat skills follow experience, not the fit catalog.** A new
+  pilot's combat skills come from its weapon family and experience (fresh,
+  mid-career, veteran): race hulls up to its tier, weapon sizes and, for
+  veterans, specialisations, plus fitting, tank and logistics support.
+  Adding or retiring a catalog fit no longer changes what new pilots know; the
+  catalog picks another family's fit at the same tier when the pilot cannot
+  fly its own. Existing pilots keep their skills.
+- **Bot fleets work on paper together.** Out of sight a bot-led fleet keeps
+  flying: the FC's trip is simulated, and each pilot docked with it gets its
+  share (its own ore for mining, the FC's per-pilot bounty for combat).
+  Pilots in a fleet a person leads always fly live. (Replaces the earlier
+  "stand down out of sight".)
+- **Naps follow the real wait.** A docked pilot naps when its next step will
+  really start 30 s or more from now, counting how late steps are starting,
+  and wakes when the step runs.
+- **World seed: random with a minimum gap.** Seeded plans place each
+  corporation in any free null-sec region at any valid home, never closer
+  than the minimum jumps (default 8, set next to the preview) to another
+  corporation's home.
+
+- **Out-of-memory crash traced and instrumented.** The server's heap climbed
+  about 0.5 GB an hour to its 11 GB cap and the server stalled in garbage
+  collection after about 7 hours. The heap cap in `.env`
+  (`EVEJS_SERVER_MAX_OLD_SPACE_MB`) goes to 16 GB on the live install. A
+  sampling heap profile now runs for the server's whole life: every hour, and
+  when the heap first passes 75%, 85% and 92% of its limit, the log gets
+  "Heap kept by" lines naming the code that holds the memory, and
+  `heap-*.json` / `.heapprofile` files land in `_local/playerbots-perf`.
+  `/playerbots test heap` asks for one now. The minute record gains V8 heap
+  spaces, loaded solar-system scenes (and empty ones), their entities and the
+  session count.
+- **The automatic CPU profile never fired.** It needed tick lag above the
+  limit at every check for 5 minutes, and lag comes in bursts, so one quiet
+  check restarted the clock. It now fires when lag is high in 70% of the
+  checks over 5 minutes.
+- **More work on paper out of sight.** After a quiet trip the pilot no
+  longer undocks in the destination system only to warp to and dock at its
+  job's station: the route ends docked and the hop to the station is on
+  paper. A ship already in space out of sight that needs a station in its
+  system docks at once instead of warping there. Bot-led fleets do not form
+  out of sight, and one left unseen for two minutes stands down so its
+  pilots work solo on paper (superseded above: fleets now work on paper together). Idle
+  pilots drifting in space out of sight are moved into a station every 30
+  seconds. A docked pilot whose next step is 30 s or more away logs off
+  until then.
+- **World seed: re-roll and refresh.** Regions and homes come from a seed
+  shown on the Settings page; the preview and the run use the same seed, and
+  **Re-roll** picks a new one. **Refresh** plans again every corporation
+  without seeded structures (new, failed or never built).
+- **Fixed: ship upgrades looping on "Could not online required module:
+  NotEnoughCpu".** The game's refusal was not recognised as a CPU or
+  powergrid shortage, so the fit was never retired and the pilot held, was
+  released after 20 minutes and bought the same fit again. Up to a third of
+  working pilots were on upgrade jobs.
+
+- **Merged upstream PRs #34 and #35** (bigbang20061). #34: durable flushes off
+  the main thread, indexed task, roster and market hot paths, memoized
+  routes, gate-jump shaping and a compute worker pool. #35: 5-doctrine ship
+  ladders, a tactical combat AI (active tank, capacitor discipline, EWAR,
+  propulsion, laser crystals, fighters), market skill injectors, capitals
+  (off by default) and director self-healing. Combined with ours: the FitALL
+  doctrines stay first and the PR's ladders follow; the shared combat step
+  leads every fight and fires through the tactical AI when it is on (which
+  then picks charges); the tactical engine alone is the fallback.
+
+- **Performance record.** Once a minute the server appends one JSON line to
+  `_local/playerbots-perf/perf-<date>.jsonl` on the host (kept 3 days):
+  event-loop lag and utilization, main-thread and process CPU, memory,
+  garbage collection, scheduler dispatch and start delays, sessions, work
+  (live, offline between steps, in space out of sight by job), the
+  director's cap, pace, batches and jobs a minute, every job step timed by
+  kind and stage (count, total, slowest) with the 20 slowest single steps,
+  every upkeep step by part, and each director assignment by the job it gave
+  (own time). Main-thread profiles (every 30 minutes while lag stays above
+  the limit, or on request) are saved there as a summary and a raw V8
+  profile. `EVEJS_PLAYER_BOTS_PERF_LOG=0` turns it off.
+- **Out of sight, a ship already in space travels on paper too.** It leaves
+  space unseen (docked in its current system) and makes the trip on paper
+  in the trip's normal time, so nobody flies gates where no player can see.
+  Drones out keep it flying until they are home.
+  `EVEJS_PLAYER_BOTS_QUIET_FROM_SPACE=0` turns it off.
+- **Upkeep runs 25 pilots per step**, so its roster-wide scans (PI export,
+  trade and industry policies, the task queue) run once per 25 pilots
+  instead of once per pilot.
+- The director process reuses the roster-wide indexes for 30 s instead of
+  rebuilding them for every batch; the check for running work with no step
+  job runs every 30 minutes instead of every cycle.
+
+- **Main-thread profiler.** `/playerbots test profile [seconds]` (staff), and
+  once on its own when tick lag stays above the director lag limit for 5
+  minutes (at most hourly; `EVEJS_PLAYER_BOTS_AUTO_PROFILE=0` turns it off),
+  profiles the server's main thread and logs, as warnings, the busy share,
+  garbage collection, and the top files, functions and playerbots code
+  causing the time.
+- **The director's batch size follows its own work, not tick lag.** A batch
+  used to drop to 2 bots whenever it took over 8 s of wall time, which under
+  tick lag from elsewhere is mostly waiting, so the fill slowed to a crawl.
+  It now shrinks on the director's own main-thread time; lag is the working
+  cap's business. No per-pilot director think jobs are scheduled while the
+  director process gives out work.
+
+- **Built for 25,000 pilots.** A docked pilot whose job is simulated out of
+  sight (patrol, mission site, mining trip, PI collection, the last hop in a
+  system, a quiet trip), waiting on a build, or holding on stock logs off
+  between steps, like a player during a build, and wakes for its next step.
+  It holds no session meanwhile, so the base server's per-session loops do
+  not grow with it, and it still shows online in watchlists. When a player
+  arrives, bots in the player's own system connect within seconds and the
+  1-3 jump ring fills by up to 400 every 30 s (fewer while the server lags);
+  sleeping jobs there wake and are flown live from where they are. The
+  roster, Max online and Work slots go up to 25,000 (Work slots default
+  25,000); the director's cap bounds running work, not sessions, and gives
+  out up to 120 jobs every 5 s; the old global work cap no longer pauses
+  running jobs. Online checks no longer scan every session. The Director
+  page shows "Working offline". Traders, builders and PI pilots offline
+  between steps check in about every 4 hours for their upkeep.
+- **Save lease 15 minutes**, and each startup logs its timing per 1,000 bots.
+- **Missions level 1-4.** Bots take the highest level their standings allow
+  (the agent authority checks them) and their ship suits: frigates level 1,
+  cruisers 2, battlecruisers and heavy cruisers 3, battleships 4. Live
+  mission fights use the shared combat step (guns, missiles, drones,
+  movement by role) instead of drones only. Pay is learned per level; only
+  missions flown near players count toward the live limit (12).
+- **Paper wars end like real fights.** The losing side pulls out after
+  losing a third of its strength or when outgunned two to one; every pilot
+  that loses a ship goes home; a loss charges hull, fit and cargo and the
+  killmail and war economy carry the full value. The corporation never
+  refunds more than a simulated loss charged.
+- **Fixed: the holding watchdog did not free industry runs** (it used the
+  operation stop, which answered "no active operation"), and jobs that
+  refuse to stop could take every release slot. Industry runs use their own
+  stop, a running build is left alone, and a refused stop waits 20 minutes.
+- **Fixed: simulated missions learned to pay nothing.** Bounties pay every 20
+  minutes, so the wallet barely moved during a live site; live runs now count
+  pending bounties too. Combat patrols record what they earned.
+- Killmails are read 500 a pass. An industry message left in Spanish now
+  reads "Attempt".
+
+- **Chat from the brain arrives.** The server dropped its request to the
+  brain after 8 s, the same time the brain gives the model for a line, so
+  slow lines and their whole batch were lost ("fetch failed"). Requests now
+  wait 20 s; the brain writes lines in the background and answers each as
+  soon as it is ready; the server polls every 2 s and waits up to 30 s for a
+  line before a built-in one. Replies see the system's last 8 local lines.
+  Finding the bots in a system uses an index (rebuilt every 5 s) instead of
+  searching the roster on every local message.
+- **Bot wars out of sight are fought on paper**: war and null-sec roams of
+  corporations at war in the same system fight in 10 s rounds from each fit's
+  DPS and hit points, with killmails naming the enemy pilot. Other paper
+  losses name the system's rats. Simulated mining can lose ships by the
+  learned rate (priors 0.2% high-sec, 2% low-sec, 4% null-sec).
+- **PI upkeep reaches colony owners**: owners of queued upkeep tasks join the
+  add-on cycle whatever their specialty and are put online to do it.
+
+- **More work simulated out of sight, with risk.** Security mission sites,
+  PI container collections, belt piracy, mining escorts, gate camps and war
+  and null-sec roams are done on paper when no player is within range (camps
+  and roams earn nothing there). Each job kind and security band learns its
+  time, pay and loss rate from live runs (kept across restarts; combat trips
+  too); until 5 live runs it pays 70% of the listed value. A simulated loss
+  makes a killmail (grudges, chat and war economy see it) and the pilot pays
+  for the replacement that stays in its hangar. A player coming into range
+  switches the job to live from where it is. Fleet attacks and fleet follows
+  are always led by a human and stay live; sovereignty captures and structure
+  anchoring still run live.
+- **Director page: Simulated vs live** (per job kind and band: live runs,
+  time, pay and loss rate against simulated runs). The live map API carries a
+  `simulated` layer per system for the territory map's new Simulated mode.
+
+- **Fewer ships in space out of sight.** A hop to a station in the same
+  system, with no player in range, is done on paper (60 s, then the pilot is
+  moved docked); with quiet travel between systems, station-to-station jobs
+  (trade runs, hauling, couriers, upgrades, relocations, industry chain
+  trips) no longer undock out of sight. Gang patrols only form where a player is near the corporation's
+  home. The Director page lists pilots still in space out of sight by job
+  and stage, to show what flies live.
+- **Upkeep scaled.** Each add-on cycle now steps only online industry,
+  trade and planetary pilots (plus one pilot for the roster-wide step), and
+  the add-on process spreads those steps over 15 minutes instead of running
+  them back to back.
+
+- **Review fixes.** A fit is retired only after the step following the
+  implant install also fails (implants may count only once the pilot's
+  attributes are read again). GM assistance grants an implant's own skill
+  needs (Cybernetics) before plugging it in.
+
+- **Holding jobs released.** A job holding on the same reason for 20 minutes
+  is stopped (25 a tick) so the pilot can take other work. The Director page
+  shows how many are holding, how many were released, and the commonest
+  holding reasons by job kind.
+
+- **Director lag limit and cap floor are settings** (Settings > Work;
+  `EVEJS_PLAYER_BOTS_DIRECTOR_LAG_LIMIT_MS`, `EVEJS_PLAYER_BOTS_DIRECTOR_CAP_FLOOR`).
+  Defaults: the cap shrinks above 1,000 ms tick lag, grows below 400 ms, and
+  never drops under 1,000 pilots.
+
+- **Sized for 5,000 online.** Max online defaults to 5,000 in Compose. The
+  director counts every online pilot (working or near players) against its
+  cap, so the total stays under Max online. When more pilots qualify to be
+  online than Max online allows, the most important groups are kept (humans,
+  new work, fleets, working pilots, then pilots near players) instead of
+  rotating working pilots offline.
+
+- **Working cap no longer sticks at its floor.** It followed process CPU,
+  which counts every core and never fell below the line, so it shrank to 50
+  and stayed. It now moves every 30 s on tick lag only (down 10% above
+  500 ms, up 10% + 20 below 200 ms), with a floor of 200.
+
+- **Startup crash loop fixed.** Profile 20 left every bot with every skill on
+  disk (about 2.5 million rows). Each startup's journal recovery then ran past
+  the 30 s save lease and the server crashed. The save lease is now 5 minutes
+  (`EVEJS_PERSISTENCE_OWNER_LEASE_MS`), and skill profile 22 trims bots holding
+  more than 300 skills back to their profile plus what their ship and fit
+  need, 200 pilots a pass.
+
+- **Provisioning no longer stalls the server.** The skill pass raised skills
+  for all 5,000 pilots in one go (46,000 grants), held the event loop past
+  the save lease and the server crashed with "database is locked". It now
+  yields every 15 ms and raises skills for at most 150 pilots a pass; the rest
+  follow on later passes.
+
+- **Fitting implants by GM assistance.** When a required module will not go
+  online for lack of CPU or powergrid and GM assistance is on, the pilot gets
+  the fitting implants (CPU Management EE-605 and Weapon Upgrades WU-1005, or
+  Power Grid Management EG-605 and Energy Grid Upgrades EU-705) plugged in and
+  the module is tried again. Occupied implant slots are left alone.
+
+- **Skills stay need-based** (skill profile 21). A short-lived profile 20
+  granted every skill at V to the whole roster in one pass (2.5 million
+  grants), stalled the server long enough to lose its save lease and crash.
+  Bots again get what their ships and jobs need. A fit whose modules still
+  will not go online for lack of CPU or powergrid (after the fitting implants
+  when GM assistance is on) is retired for good and the pilot picks another.
+- **Director batches shrink on a busy server**: at most 30 bots a tick, halved
+  when the last batch took over 3 s, 2 when it took over 8 s.
+
+- **Crowded-system deadlock fixed.** A system with more resident bots than
+  the per-system limit sent its idle pilots to relocate, but relocation was
+  only allowed once that many also *worked* there, so they sat docked. Now a
+  resident count over the limit is enough to move out. The Director page
+  names the exact reason a planned bot was passed over.
+
+- **Director process fixes.** Bots it plans are no longer held back by the
+  old global work cap (the process keeps its own load-scaled cap); skipped
+  bots show the real reason on the Director page; GM restocks with nothing to
+  add are no longer offered.
+
+- **Director process.** Job assignment moved out of the game server into its
+  own process. Every 5 seconds the server sends it a small snapshot (idle
+  bots, how many work, tick lag and CPU); it answers with the bots to try,
+  and the server runs the job choice for just those bots. The server no
+  longer scans every online bot each pass or waits on 5,000 per-bot think
+  jobs. The process paces work so every idle bot is tried within 15 minutes,
+  takes specialties in turn (the one with the smallest share working goes
+  next), retries after 90 s and doubles that for a bot that keeps failing (at
+  most 30 min), and keeps a working cap that shrinks under tick lag or CPU
+  load and grows back to Max online. A bot that finishes a job is tried
+  first. When nothing fits, a bot hauls (with a hauler), rats in a combat
+  ship (buying a first T1 hull if it can pay), or logs off. If the process is
+  down, no new jobs are given out until it restarts. Turn it off in the
+  Director page or with `EVEJS_PLAYER_BOTS_DIRECTOR_PROCESS=0`.
+- **Online means working.** With the director process on, only bots with work,
+  bots in systems a player can see, and bots tied to a human corp, fleet or
+  test are online; the idle rotation is gone.
+- **Director page** on the dashboard (key d): process state, working, in
+  space, working-simulated (out of sight, no ship in space), online, working
+  cap, idle and retry counts, jobs per minute, the last batch, running jobs by
+  kind, jobs given and the commonest reasons bots got nothing.
+
+- **Up to 100 working bots per system** (was 30). A setting saved at the
+  old default of 30 reads as 100 until someone saves it again. The recall
+  fills each system to 80. With GM assistance on, a docked pilot leaving a
+  crowded system is moved at once, and a purchase trip stuck for an hour
+  gets its ship where the pilot is docked (paid at market prices).
+
+- **Recall spreads the bots out.** A recall used to put every pilot in its
+  HQ system; with hundreds there the director treated the system as over its
+  per-system limit and gave almost nobody work, so the bots sat docked. Each
+  system now takes at most 80% of the limit; the rest dock at the nearest
+  stations with room (high security only, from a high-security home).
+
+- **Test round 1 fixes.** Doctrine fits now allow meta (compact, enduring)
+  modules and skip only faction, storyline, officer, deadspace and abyssal
+  items and hulls, so every tier has ships again. Bots only climb to a
+  doctrine hull some high-security market stocks, and a purchase trip that
+  makes no progress for an hour gives up; the hull is skipped for 12 hours
+  (for everyone once three bots miss it). Bots docked in a structure (after a
+  recall to an Upwell HQ) can be picked for tests and GM outfitting. Docked
+  ships with empty guns read their range from cargo ammo and count as gun
+  ships, not drone boats. Gangs recruit online pilots first. Test bots stay
+  online until they reach you. Local chat works out the system from the room
+  name when a docked session reports none.
+- **New test commands:** `/playerbots test stuck` (the jobs most bots here
+  are stuck in, with a sample reason) and `/playerbots test bot <name>` (job,
+  last steps, location, connection and movement). `diag` shows raw chat
+  event counts.
+
+- **Recall all bots** (Settings, two confirmations; `/playerbots recall`):
+  stops every job, forgets cooldowns, breaks up bot fleets and gangs, and
+  teleports every bot docked to its corporation headquarters (or home
+  station). Ships, cargo, skills, wallets, grudges, wars, industry, market
+  orders and colonies are kept.
+- **Corp gangs** of 3-6 (one tackle, one logistics per four, the rest
+  damage; the ship decides the role) for roaming patrols, home defense,
+  grudge hunts and war targets. The most experienced damage pilot leads,
+  calls the primary in fleet chat (biggest threat, then logistics, tackle,
+  the rest; the brain may override near players), and moves extra ships to a
+  secondary once the primary is doomed. Losing gangs call corp chat for help,
+  then cover the tackled and leave together.
+- **Capitals:** wealthy corps buy carriers, force auxiliaries, dreadnoughts
+  and (the richest corp of an alliance, at most 2 per alliance) titans from a
+  wallet holding 3x the price above a 20% reserve. They defend home against 5+
+  hostiles or hostile capitals, join structure fights and big gangs, and rat
+  at home; jump to a corp cyno pilot's cyno (gates otherwise; never highsec).
+  Siege only when safe, triage to save the fleet, fighters recalled under 30%,
+  doomsday only at capitals, titans bridge defense gangs. A lost capital makes
+  the corp cautious for a week. Some veterans train capitals; 1 in 8 combat
+  pilots can light cynos.
+- **Wars:** bot corps declare war freely on rivals (losses, territory), at
+  most 2 open wars each, paid from the war treasury; the brain may pick them.
+- **Combat:** missiles fire only if the target will still be in reach on
+  arrival; damage on its way to a target is shared so gangs spread fire;
+  drones come home before a pursuit warp; fast 2-second steps for up to 12
+  bots where a player can see (load-guarded). Out-of-sight bot fights are
+  10-second damage rounds through the game's damage path (logistics soak
+  some), so a player who arrives finds the survivors damaged and a finished
+  fight keeps its kill.
+- **War economy page and costs:** losses, ISK destroyed, ammo and fuel spent,
+  replacements, doctrine issues and survival by role. The corp replaces lost
+  doctrine and capital ships within its reserve; doctrine ships carry three
+  fights of ammo and restock under a third.
+- **Tests:** `/playerbots test gang | capital <kind> | load [pairs|status] |
+  war`.
+- **Combat step hardening (from contributor feedback).** Movement now really
+  happens: follow beyond 1.5x the orbit, orbit inside 1.2x, keep the current
+  order in between, never resend an order the ship is already flying (the
+  old orbit call silently did nothing). Guns still cycling on an old target
+  stop when the target changes. Ammo loads are checked after the fact and a
+  charge that will not load is skipped for five minutes. A ship with nothing
+  loaded, nothing in the hold and no drones breaks off for supplies. One rule
+  for staying in a fight (the engagement policy) applies whether the bot
+  started it or was shot at, and gun ships no longer withdraw for having no
+  drones. Out-of-sight steps slow down when the server is busy; a fight that
+  goes live drops its pending math result; an anomaly clear a player cuts
+  short pays nothing out of sight, since the live clear pays the real bounties.
+- **In-game tests:** `/playerbots test diag | say | doctrine [role] |
+  spawn <role> | clear` (staff). A reaction loop runs fight-back scans, kill
+  chat and the brain listener every 4 seconds.
+- **Combat doctrine.** Security and piracy pilots fly a short doctrine per
+  tier (1 frigate/destroyer to 5 battleship) and weapon family (blaster,
+  rail, autocannon, artillery, pulse, beam, missile, drone), picked from the
+  FitALL catalog with only Tech I/II modules, each weapon carrying two charge
+  types (close and long range). Pilots keep their family and climb a tier when
+  they have the skills and the money; the corporation issues up to a tenth of
+  its wallet toward a pilot's ship once a day. Security pilots in bot fleets
+  fly the logistics doctrine one time in six.
+- **Doctrine skills.** Combat pilots get every skill their doctrine family
+  needs up to the tier their experience allows (fresh 2, mid-career 3-4,
+  veteran 5) plus range, ammo, targeting and drone support skills.
+- **One combat step, roles from the fit.** Every fight runs the same step:
+  lock, ammo that reaches, guns, drones, tackle and propulsion modules, and
+  movement by role: brawler and sniper orbit at optimal, kiters at optimal
+  plus half falloff with the MWD on, tackle at 7.5 km (scram) or 18 km
+  (point), drone boats at half drone range, logistics repair the most hurt
+  corpmate or fleet mate. Target order: logistics, tackle, then the rest. The
+  old drone routines remain as the fallback.
+- **Out-of-sight combat is math.** Anomaly clears with no player within 3
+  jumps are simulated like patrols; a fight between two bots out of sight is
+  decided from damage and tank and ends in a real kill and killmail.
+- **GM assistance switch (Settings, off by default).** GM outfitting, GM
+  restocks of community fits and the 10× bot industry speed all need it.
+  Off, bots earn, buy and build like players; pilots already in community
+  fits keep them and restock from the market.
+- **Combat ranges from Dogma.** Lock range, drone control range and weapon
+  reach now come from the server's own Dogma (skills, hull bonuses, modules,
+  loaded charges) instead of fixed numbers. Drone boats engage from their
+  drone control range; before, positioning used the drones' own gun range and
+  bots crawled to about 1 km before fighting. Turret reach is optimal plus half
+  falloff; missiles 90% of flight distance; a ship with guns and no drones now
+  counts as combat ready. Bots swap turret charges for the hardest-hitting one
+  in the cargo that still reaches the target.
+- **Real fits for fighters.** GM outfitting now gives security and piracy
+  pilots a community fit from the bundled FitALL catalog (about 5,300 fits
+  taken from killmails, charges included) instead of a drone-only ladder fit:
+  security mostly Marauders, battleships, command ships and HACs; piracy HACs,
+  T3s, recons and T3 destroyers. Only armed fits (two or more guns or
+  launchers with charges, or four or more combat drones) under 1.5 billion ISK
+  (600 million for piracy) are used. The fit is remembered per pilot, is
+  restocked rather than traded down, loads its guns before undocking, and runs
+  anomalies: gun and missile ships no longer need the "right" drones, armor
+  tanks are judged by their armor, and a weapon needs a full load (or 100
+  charges), not 100 charges a heavy launcher cannot hold.
+- **Orbit at optimal; guns on every fight path.** Ships with guns orbit the
+  target at their weapons' optimal (missiles: 90% of flight range), and load
+  the charge that reaches the target first. Anomalies, patrols, local defense
+  and fleet attacks now fire guns and launchers too, not only drones.
+- **Community fits for every job.** Miners get Exhumer and barge fits,
+  fleet boosters Orca/Porpoise/Rorqual fits, traders Deep Space Transports,
+  Blockade Runners and haulers. Out of sight, missing parts of a community fit
+  are restocked straight into the hangar; near players a market restock that
+  fails three times in six hours drops the fit for a fresh one.
+- **Grudges and hunts.** A pilot who destroys a bot's ship is hunted by that
+  corporation's security and piracy pilots for 3 days while within 5 jumps of
+  its home, in low and null security only (a hunt is called off in highsec).
+  Corp chat warns of hostiles within 3 jumps; unarmed miners and haulers in
+  the hostile's system leave.
+- **More chat.** Bots gloat after a kill, salt in local and mourn in corp after
+  a loss, answer players who name them in local (outside the 30 s reply
+  limit), and answer private conversations. These work without the brain,
+  with built-in lines.
+- **Brain memory and models.** The brain keeps grudges, conversations,
+  personalities and corp intel in its own Docker volume
+  (`playerbots-brain-memory`), and sets the tone by relation: friendly to
+  allies, mean to attackers, vengeful to killers. `BRAIN_CHAT_MODEL` writes
+  chat (default: the decision model); `BRAIN_MODEL` makes decisions. A slur
+  filter drops lines that fail it; bots then use their built-in line.
+- **Brain page** on the dashboard: status, lines, decisions, grudges, and a
+  pause switch.
+
+- **Bots fight back.** Security and piracy pilots, and armed miners, answer a
+  pilot who shoots them with everything they have: lock, drones, every gun and
+  launcher, and an orbit at weapons range. Others still run. Every victim calls
+  for help in local and corp chat and talks back. One attack now marks the
+  attacker's corporation hostile; armed bots engage hostile pilots on sight in
+  low and null security, and hunt any intruder in their claimed nullsec.
+  Local defense (corp security coming to help) is on by default in every
+  system: up to 4 responders per attack, 8 per system, 60 server-wide.
+- **Bots no longer drift.** A pilot left in space with no job (after a failed
+  start or a blocked job) docks at the nearest station so it can work again,
+  and a failed start waits 10 minutes, not an hour.
+- **GM outfitting.** Pilots no player can see start in the ship their job
+  needs: skills granted, hull and fit placed in their hangar, Jita value
+  charged (own wallet first, then the corporation). Security starts near the
+  top of its ladder (new Ishtar rung); miners on barges and exhumers
+  (Retriever, Covetor, Skiff, Mackinaw, Hulk), and about one in twelve in an
+  Orca or Rorqual leading the mining fleets. Near players none of this
+  happens. Needs the GM assistance switch (off by default).
+- **Live range 3 jumps; simulated pilots carry on in space.** A simulated
+  mining trip or patrol cut short by a player continues live from the belt
+  with its haul so far, instead of starting over docked.
+- **Brain add-on** (`addons/playerbots/brain`, service `playerbots-brain`):
+  an Ollama model (local, or on another machine through Open WebUI's
+  `/ollama` proxy) writes the bots' chat and picks jobs for bots near players
+  and each bot corporation's priorities every 15 minutes. Bots answer players
+  in local and banter where players can hear. When gemma4 (or any model in
+  `BRAIN_PAUSE_WHEN_LOADED`) is loaded on the GPU the brain goes quiet: bots
+  announce it, use built-in lines, and announce its return.
+- **Dashboard:** Killmails are their own page again (they had been folded into
+  World as a tab). Reputation lists every open war as "X declared war on Y",
+  shows the direction on each grievance, and lets you choose which bot
+  corporation acts when marking, declaring or forgiving.
+- **Work by priority, not only by specialty.** A pilot's specialty is now its
+  corporation's first priority rather than its only work. Each pilot has an
+  ordered list: its specialty, then the corporation's dashboard priorities,
+  then mining, industry, trade and planetary work. About 40% of each
+  corporation leads with a secondary priority
+  (`EVEJS_PLAYER_BOTS_SECONDARY_WORK_SHARE`), and anyone whose specialty has
+  nothing for it right now falls through to the next kind instead of waiting.
+  Pilots never swap a role ship for a fallback (only the mining ladder may
+  buy a first hull). Non-industry pilots help with corporation industry
+  chains when the queue outgrows the builders.
+- **Director throughput.** The director starts up to 60 jobs per pass (was
+  20; `EVEJS_PLAYER_BOTS_DIRECTOR_ASSIGNMENTS_PER_PASS`), recovers up to 40
+  capsules and capacity-queued pilots per pass, and a pilot with no work in
+  any priority is looked at again after 90 seconds instead of on every pass,
+  so passes stop spending their time on pilots they cannot place.
+- **Industry chains: bot corporations build the whole tree.** A bot-run
+  corporation with a headquarters office now plans production from its own
+  needs (the hulls, modules and drones its pilots fly, kept stocked for
+  replacements) and from profit (a rotating sample of everything buildable,
+  priced against its full input tree). Each target is expanded through the
+  server's blueprint data into reactions, components, invention and the
+  product, T1 through T3 and capitals, netted against what the corp holds.
+  Industry pilots work the plan at headquarters from the Industry hangar with
+  corporation blueprints: originals are bought and researched, copied for
+  invention, T2 copies invented from datacores and T3 from ancient relics.
+  Inputs come from the corp's hangars first and are bought (with a corp
+  advance) when short, hauled home in as many trips as it takes. Up to five
+  jobs run at once per builder, through the normal industry authority; bot
+  jobs finish `EVEJS_PLAYER_BOTS_INDUSTRY_SPEED` times faster (default 10).
+  Finished goods are listed at headquarters: doctrine items near cost for the
+  members, profit items at market value. What cannot be built where the corp
+  is (no reactor, no capital yard, missing skills, no seller for the
+  blueprint) is bought instead for a day. `EVEJS_PLAYER_BOTS_INDUSTRY_CHAINS=0`
+  turns it off; corporations without an office keep the old single-blueprint
+  cycle.
+- **Supply for the chains.** While a plan needs minerals or planetary goods,
+  the corp's miners refine and deliver to headquarters and PI pilots deliver
+  there instead of selling (unless deposits were turned off by hand).
+  Security patrols salvage their wrecks for the rig materials a plan needs.
+  New gathering jobs fetch what nobody else covers: gas from nearby systems,
+  moon materials from low or null security, and relics, datacores and
+  decryptors from exploration sites. Gathering is resolved docked at a nearby
+  station and value-balanced (`EVEJS_PLAYER_BOTS_GATHER_ISK_PER_HOUR`, default
+  20M), then filed in the corp's Industry hangar.
+- **Performance:** anomaly selection and war-base search read the cached
+  roster instead of rebuilding all 5,000 bot records per call.
+- **Offline simulation: mining and security patrols nobody can see are
+  resolved docked.** A miner or a PvE security patrol about to undock in a
+  system with no real player in it or within a jump now stays docked for the
+  trip time and comes back with what a live trip brings: ore sized to its hold
+  at its fitted lasers' rate, or a recent live patrol's kills, bounty and loot
+  replayed. Live trips keep calibrating both, so simulated output matches live
+  output on average. Everything after the trip (unload, refine, sell, corp
+  share, repair) is the normal docked pipeline. A player arriving ends the
+  trip early with its share and the next trip is flown live. PvP modes,
+  anomaly sites, escorts, fleets, missions and sovereignty still fly live.
+  `EVEJS_PLAYER_BOTS_OFFLINE_SIM=0` turns it off.
+- **Quiet travel: bots don't fly routes nobody can see.** A live route puts
+  the bot's ship in the space simulation in every system it passes, about six
+  server steps per jump; on a large world that is much of the server's work,
+  spent where no player is looking. When a docked bot starts a route and no
+  real player is on it or within a jump of it, the bot now stays docked for
+  the trip time (45 s a jump) and is moved, docked, to a station or one of its
+  corporation's structures nearest the destination; the live route finishes
+  from there. A player coming near the route cancels the quiet trip and the
+  bot flies the rest. `EVEJS_PLAYER_BOTS_QUIET_TRAVEL=0` turns it off;
+  `EVEJS_PLAYER_BOTS_QUIET_SECONDS_PER_JUMP` and
+  `EVEJS_PLAYER_BOTS_QUIET_BUFFER_JUMPS` tune it.
+
+- **Fixed: installing broke the market.** The throttle on the per-second
+  structure tick made `tickStructures()` return nothing between passes, and
+  the market reads its structure list from that call, so market windows
+  failed with "Structure market snapshot is unavailable". Only the space
+  tick's own call is throttled now; `tickStructures()` always runs and
+  returns the structures.
+- **Fixed: install checksum errors.** Two files changed in #32 without the
+  package manifest being rebuilt, so the installer rejected them. The
+  manifest and packages are rebuilt, and a test now fails when a file and
+  its manifest checksum disagree.
+
+- **Trade routes carry their stargate path.** The map intel's routes include
+  the systems bots fly through (the same route their navigation plans), so
+  the Territory Map draws the real path instead of a straight line.
+
+- **Sovereignty bots stay near home.** They flew 20-25 jumps to the first
+  neutral hub they could find. They now only take hubs within 10 jumps of
+  their corporation's territory (claims, held systems and anchored stations;
+  EVEJS_PLAYER_BOTS_SOV_MAX_HUB_JUMPS to change it), and operations already
+  heading further away turn back.
+
+- **Startup no longer dies on a locked database.** A large world flushes
+  several big tables at startup from more than one process, and SQLite's 5 s
+  lock wait ran out ("FLUSH_ERROR: database is locked"). The wait is now 30 s
+  (EVEJS_GAMESTORE_BUSY_TIMEOUT_MS to change it).
+  Startup also waits up to 30 s (was 10 s) for the scheduler process to
+  answer while thousands of jobs are queued at once
+  (EVEJS_SCHEDULER_REQUEST_TIMEOUT_MS).
+- **The per-second structure tick runs at most every 2 seconds.**
+
+- **Lighter space tick with many pilots in structures.** Each active system
+  rebuilt every Upwell structure's scene entity every second, and counting
+  docked pilots scanned every character for each structure. The tick's
+  structure sync now runs at most every 4 seconds per system (syncs after a
+  state change still run at once), and docked counts come from one scan a
+  second. A profile of a seeded world had these at about 40% of server CPU.
+- **Sovereignty bots get their full time on the hub.** The 45-minute
+  participation limit counted from when the operation was queued, so a long
+  trip or a busy scheduler used it up before the bot arrived and no hub was
+  ever captured. It now counts from arrival; the whole operation still ends
+  after 4 hours.
+- **Bot corporations no longer get "EVEJS <specialty>" names.** Once the
+  sci-fi names run out, new corporations get generated names that fit their
+  specialty, and existing bot-run "EVEJS" corporations (and their seeded
+  alliances) are renamed once at startup.
+- **Star class in the map data**, for the Territory Map's Stars view.
+- **Bots in bot corporations can be invited again** (issue #29). Bots never
+  give up their roles the way a player does before quitting, so `/bots invite`
+  failed with `CrpCantQuitNotInStasis`. A non-CEO bot in a bot-run corporation
+  now drops its roles and titles when it accepts an invitation; bots in
+  player-run corporations still need their roles removed there, and a bot CEO
+  gets a clear "cannot leave" message.
+- **`/bots corp inviteall` works without a configured target**: it fills the
+  caller's own player corporation. The error for an unset target now names the
+  Docker setting (`EVEJS_PLAYER_BOTS_RECRUITMENT_CORPORATION` in `.env`).
+
+- **Works with EveJS 261126.2** (was 261125.3). Three server files the
+  add-on replaces changed upstream (`network/tcp/index.js`,
+  `chat/xmppStubServer.js`, `market/marketProxyService.js`) and merged without
+  conflicts. Native package 0.2.152.18. Saves already on 261125.3 need no
+  conversion; EveJS 261126.2's own upgrade now also handles the far drone
+  target points and renews its lock on large saves.
 - **Works with EveJS 261125.3** (was 261115.2). The 34 server files whose
   stock version changed were merged onto the new versions; see the pull
   request for the hand-resolved ones. EveJS 261125.3 needs Node.js 26, so the
@@ -21,6 +840,141 @@ the Windows launcher package adds a fourth number for its own releases.
   twice the page's default refresh, so most refreshes showed old numbers. It
   now keeps one for 5 seconds, and longer only when building it is expensive
   (20 times its build time, at most 30 seconds).
+- **Saves upgrade to 261125.3.** Earlier releases stored an `orderID` on
+  every wallet market transaction. EveJS 261125.3's save upgrade rejects that
+  field ("Invalid character_market_transactions field or shape"), and its new
+  schema would refuse such writes afterwards. The add-on no longer stores it.
+  The upgrade also rejected ships whose far "fly in this direction" target
+  point (1e17 m, from stock EveJS) was saved as a long integer literal; bots
+  fly so much that their saves have many. Before running the EveJS 261125.3
+  update on an existing save, stop the server and run
+  `tools/playerbots/prepare-save-for-evejs-261125.py` on the `gamestore.sqlite`
+  (Docker: in the `evejs-data` volume). It removes the `orderID` fields and
+  rewrites those coordinates as floats of the same value. It also clears two
+  more things the new schema has no place for: the
+  `retiredFoundingOperationID` the roster reset left on emptied bot
+  corporations, and the planet launch receipts
+  (`launchOperationReceiptsByKey`) kept in `planetRuntimeState`. The add-on no
+  longer writes either; launch receipts, which stop a retried launch from
+  firing twice, are now kept in memory until EveJS restarts.
+- **EveJS keeps answering while the director plans.** With a 5,000-pilot
+  roster the dashboard timed out almost all the time, and so did the add-on's
+  own calls. A CPU profile of the live server showed 85% of its time in the
+  director pass, which stopped yielding once it had been parked for 2 seconds
+  in total. On a busy server that came within seconds, and the rest of the
+  pass ran as one block of about 5 minutes. Passes now keep yielding to the
+  rest of EveJS. Each pilot's turn is also much cheaper: the PI collection
+  check no longer copies every planet launch ever made (45% of the time),
+  player buy orders and the set of bot owners are kept for a few seconds
+  instead of rereading all 5,000 character records per pilot (16%), and the
+  mining escort check reads operations without copying them all (13%).
+- **Map data for the Territory Map add-on.** The private API answers
+  `GET /v1/map/static` (every solar system's position, security and region,
+  and the stargate links) and `GET /v1/map/live` (the pilots in each system
+  and current sovereignty), with the usual add-on token.
+- **Territory claims and territory wars.** Corporations claim null-sec
+  territory around an Upwell station they have anchored in null-sec: that
+  system first, then up to five in all, each a stargate jump from one they
+  hold. Bot corporations claim on their own, one system every 30 minutes,
+  preferring unclaimed systems; a corporation that loses its last station in
+  its territory loses its claims. The Territory Map can also claim and
+  unclaim for any corporation (`POST /v1/map/claim` and `/v1/map/unclaim`,
+  `GET /v1/map/corporations`). Claims are saved with the other Playerbots
+  data. When two corporations claim the same system, a bot corporation among
+  them declares a normal war on the other (war bill, 24-hour timer,
+  Crimewatch; never on a corporation in its own alliance), and its war pilots
+  go after rival pilots in contested systems first, or patrol them when none
+  is online. `/v1/map/live` lists claims, contested systems and the war for
+  each contested pair. `EVEJS_PLAYER_BOTS_TERRITORY_AUTOCLAIM=0` stops bot
+  claims; `EVEJS_PLAYER_BOTS_TERRITORY_WARS=0` stops territory wars.
+- **Structure reads no longer stall the server.** Every structure lookup
+  ran a full structure tick (all timers, fuel and service modules, cloning
+  their inventory). With thousands of pilots docked and shopping in Upwell
+  structures, one director pass made thousands of lookups and froze the
+  server for minutes at a time (80% of CPU in a profile). The tick now runs
+  at most every 2 seconds; reads in between use the current data.
+- **Claims are spent when captured.** A claimed system gets a neutral
+  Sovereignty Hub to capture; sovereignty pilots go for their corporation's
+  claims first. Once the corporation holds the system's sovereignty, the
+  claim no longer counts against its five, so it can claim the next system.
+  New claims may link to held systems as well as claims and stations, and a
+  system claimed by one corporation and held by another is contested.
+- **World seed (optional).** Settings → World seed gives every corporation
+  a near-equal start in null-sec without simulating it: its own null-sec
+  region (spread as far apart as possible; corporations that already have a
+  null-sec station keep their region), an Astrahus headquarters, a Raitaru
+  and an Athanor brought online with service modules and fuel, three
+  claimed systems with sovereignty (founding an alliance where a corporation
+  has none), 2B ISK, its bots docked in its structures, and a few market
+  orders and manufacturing jobs. A preview shows the plan first, a typed
+  confirmation starts it, and the director waits while it runs. Repeating it
+  only finishes missing steps.
+- **Quieter logs.** Per-pilot "Addon step" lines, hundreds a minute, are
+  logged only when a step is slow.
+- **Empire intel for the Territory Map.** `GET /v1/map/intel?corp=<id>`
+  reports the cargo routes bots are running, where they mine and fight,
+  kills in the last 24 hours, open wars and every structure by system, plus
+  one corporation's online pilots, bot work, structures, territory, wars and
+  threats (war targets, recent kills and contested claims in or next to its
+  space), and the main job in each system. `POST /v1/map/command` sends a
+  corporation's bots to mine a system, or to defend it (half gate camp its
+  stargates, half patrol its belts and anomalies): idle pilots start at
+  once, busy ones stop their current job and follow within two minutes.
+  Combat operations accept a patrol system for this, and gate camps a
+  stargate in it.
+- **Pilots in crowded systems no longer stall the director.** About 3,700
+  of 5,000 pilots sat in starter systems over the per-system cap, where the
+  only work is a relocation trip, and those are limited to 100 at a time. The
+  director still ran its full planning for each of them on every pass and then
+  discarded it, so passes took so long that the pilots who could work were
+  rarely reached; 4,130 pilots showed "Waiting for the director". While every
+  relocation slot is taken, those pilots are now skipped. And the cap now
+  restricts only the pilots beyond it: in a crowded system up to the cap (100
+  by default) may still take work there. Before, every resident of a system
+  over the cap could only relocate, so ten crowded starter systems held about
+  4,700 pilots that could not work at all.
+- **No long freeze from site upkeep after a restart.** The pass that removes
+  the seeded sites of unloaded systems purged up to 500 sites in one call, and
+  EveJS scans every item for each purged site. Right after a restart every
+  unloaded system's sites qualify at once, so the first pass held the server
+  for 45 to 55 seconds; EveJS 261126.2 then lost its database lease and exited
+  ("database is locked"). A pass now purges five sites at a time for at most a
+  quarter of a second, and comes back every 10 seconds instead of every minute
+  while sites are still waiting.
+- **Less steady load from online bots.** A second profile, after the
+  director fixes, showed two costs that grow with the number of bots online.
+  EveJS's 30-second chat presence pass sent each session a Local member list
+  and built every list by scanning all sessions; it now skips playerbot
+  sessions, which have no client to receive it (35% of the time). The
+  add-on's 30-second corporation reconcile walked every connected bot in one
+  pass, and the bot role cache it relied on held 5,000 entries and emptied
+  itself whenever it was full, so with 5,000 bots online it almost never hit
+  (21%). The cache now drops only its oldest entry and has room for the
+  largest roster, and the reconcile runs in short slices.
+- **No new work while the roster seeds.** By default the director now gives
+  no pilot new work until gradual seeding reaches the roster target, so new
+  pilots arrive on a quiet server. Running work finishes as usual. Turn on
+  Settings > Autonomous work > "Work while seeding" (or set
+  `EVEJS_PLAYER_BOTS_DIRECTOR_WHILE_SEEDING=1`) to keep assigning work
+  during seeding.
+- **Large rosters start reliably.** At startup the bot fleet upkeep asked,
+  for every candidate pilot, whether it was due online, and each answer
+  rebuilt the whole 5,000-pilot connection plan. That held EveJS for over a
+  minute just after its scheduler started, its startup calls timed out, and
+  it exited ("Authority scheduler command schedule ... timed out"). The plan
+  is now built once and reused for a few seconds.
+- **Large rosters no longer crash EveJS at startup.** EveJS connected every
+  online bot in one pass before it did anything else. With 5,000 bots online
+  that held the server for about 15 minutes; EveJS 261125.3 then lost its
+  database lease and stopped ("persistence owner lease lost", "database is
+  locked"). Bots now connect in short batches in the background, and the
+  server answers health checks and keeps its leases meanwhile.
+- **Bots no longer repeat empty sales.** A pilot holding goods with no buy
+  order and no reference price ran a sale that sold and listed nothing, and the
+  director gave it the same sale again at once. One live save had 156,635 such
+  sales from 156 pilots (one pilot ran 7,169), each logged as "Sale completed:
+  0 units". After a sale that sold and listed nothing, the pilot now waits two
+  hours before trying that stock again and does other work meanwhile.
 - **Less load from the dashboard.** Identical reads from several tabs or
   views share one request to EveJS, and EveJS skips reads the dashboard has
   already given up on instead of building answers nobody receives. When EveJS
@@ -239,12 +1193,12 @@ On the `corp-logos` branch of the ubermidas fork.
 On the `housekeeping` branch of the ubermidas fork, offered upstream.
 Docker add-on 0.2.152, native package 0.2.152.16.
 
-### Luna 0.2.152.14 to 0.2.152.16 by @xrizonx
+### Luna 0.2.152.14 to 0.2.152.16 by @ubermidas
 
-Merged from rizonx's native package. The native package built here installs
-the same files as his 0.2.152.16, except that `sqliteStore.js` also keeps the
-customs inspection row layout that PR #14 relies on, and it upgrades his
-0.2.152.13 to 0.2.152.16 installs in place.
+Merged from the Windows native package (packaged by @xrizonx). The native
+package built here installs the same files as that 0.2.152.16, except that
+`sqliteStore.js` also keeps the customs inspection row layout that PR #14
+relies on, and it upgrades earlier 0.2.152.13 to 0.2.152.16 installs in place.
 
 - **Agent missions.** Fitted security, industry and trade pilots run level 1
   Security, Mining and Distribution missions for high-security agents within
@@ -255,7 +1209,7 @@ customs inspection row layout that PR #14 relies on, and it upgrades his
   human-led corporation (was 60%), 35% of each profitable job to a bot-led
   one (was 20%).
 - **Far fewer disk writes.** Each bot task is its own saved row instead of
-  one large record rewritten on every change (in rizonx's test, 64 task
+  one large record rewritten on every change (in Luna's test, 64 task
   updates fell from 71.8 MiB to 0.25 MiB of SQLite log writes). Bot,
   scheduler and map saves are written once instead of twice. Map statistics
   are saved every 60 seconds (`MAP_SAVE_SECONDS`, 2–120). EveJS's verbose
@@ -282,9 +1236,9 @@ per-task rows.
   a direct install in place, and `--remove` restores the original files.
 - The release ZIP carries the native package, so one download covers both.
 
-### Luna 0.2.152.13 by @xrizonx
+### Luna 0.2.152.13 by @ubermidas
 
-Merged from rizonx's native package; the native package built here installs
+Merged from the Windows native package (packaged by @xrizonx); the native package built here installs
 byte-identical files.
 
 - The dashboard reads director assignments once per snapshot instead of once
@@ -380,7 +1334,7 @@ Known limits:
   launches and 1 in 20 sets up colonies.
 - Customs inspection cases are saved one row at a time.
 
-## Luna update by @xrizonx (Windows 0.2.152.10)
+## Luna update by @ubermidas (Windows 0.2.152.10, packaged by @xrizonx)
 
 Merged into the fork, so it ships with both the Docker add-on and the
 Windows package.

@@ -5,6 +5,10 @@ services:
     healthcheck:
       timeout: 20s
     environment:
+      EVEJS_SERVER_MAX_OLD_SPACE_MB: ${EVEJS_SERVER_MAX_OLD_SPACE_MB:-8192}
+      # A large world (thousands of pilots) can take longer than 30 s to recover
+      # its save journal at startup; a short lease then expires and it crashes.
+      EVEJS_PERSISTENCE_OWNER_LEASE_MS: ${EVEJS_PERSISTENCE_OWNER_LEASE_MS:-900000}
       EVEJS_PLAYER_BOTS_TARGET: ${EVEJS_PLAYER_BOTS_TARGET:-500}
       EVEJS_PLAYER_BOTS_ROSTER_CEILING: ${EVEJS_PLAYER_BOTS_ROSTER_CEILING:-1500}
       EVEJS_PLAYER_BOTS_ROSTER_SEED_ENABLED: ${EVEJS_PLAYER_BOTS_ROSTER_SEED_ENABLED:-1}
@@ -14,10 +18,10 @@ services:
       EVEJS_PLAYER_BOTS_ROSTER_SEED_MAX_PROCESS_CPU_PERCENT: ${EVEJS_PLAYER_BOTS_ROSTER_SEED_MAX_PROCESS_CPU_PERCENT:-85}
       EVEJS_PLAYER_BOTS_ROSTER_SEED_MAX_SINGLE_BOT_MS: ${EVEJS_PLAYER_BOTS_ROSTER_SEED_MAX_SINGLE_BOT_MS:-1000}
       EVEJS_PLAYER_BOTS_STARTUP_SEED_BATCH_SIZE: ${EVEJS_PLAYER_BOTS_STARTUP_SEED_BATCH_SIZE:-0}
-      EVEJS_PLAYER_BOTS_MAX_ONLINE: ${EVEJS_PLAYER_BOTS_MAX_ONLINE:-300}
+      EVEJS_PLAYER_BOTS_MAX_ONLINE: ${EVEJS_PLAYER_BOTS_MAX_ONLINE:-5000}
       EVEJS_PLAYER_BOTS_CONNECTION_WINDOW_MS: ${EVEJS_PLAYER_BOTS_CONNECTION_WINDOW_MS:-28800000}
-      EVEJS_PLAYER_BOTS_MAX_PER_SYSTEM: ${EVEJS_PLAYER_BOTS_MAX_PER_SYSTEM:-30}
-      EVEJS_PLAYER_BOTS_MAX_CONCURRENT_WORK: ${EVEJS_PLAYER_BOTS_MAX_CONCURRENT_WORK:-5000}
+      EVEJS_PLAYER_BOTS_MAX_PER_SYSTEM: ${EVEJS_PLAYER_BOTS_MAX_PER_SYSTEM:-100}
+      EVEJS_PLAYER_BOTS_MAX_CONCURRENT_WORK: ${EVEJS_PLAYER_BOTS_MAX_CONCURRENT_WORK:-25000}
       EVEJS_PLAYER_BOTS_MAX_CONCURRENT_CAPACITY_RELOCATIONS: ${EVEJS_PLAYER_BOTS_MAX_CONCURRENT_CAPACITY_RELOCATIONS:-100}
       EVEJS_PLAYER_BOTS_MAX_CONCURRENT_COLONY_SETUPS: ${EVEJS_PLAYER_BOTS_MAX_CONCURRENT_COLONY_SETUPS:-10}
       EVEJS_PLAYER_BOTS_ADDON_INTERVAL_MS: ${EVEJS_PLAYER_BOTS_ADDON_INTERVAL_MS:-300000}
@@ -67,7 +71,67 @@ services:
       EVEJS_PLAYER_BOTS_VERBOSE_TRACE_FILES: ${EVEJS_PLAYER_BOTS_VERBOSE_TRACE_FILES:-0}
       EVEJS_PLAYER_BOTS_TELEMETRY_FILE: ${EVEJS_PLAYER_BOTS_TELEMETRY_FILE:-0}
       EVEJS_PLAYER_BOTS_TELEMETRY_QUEUE_SCAN: ${EVEJS_PLAYER_BOTS_TELEMETRY_QUEUE_SCAN:-0}
-      EVEJS_SCHEDULER_MAX_CONCURRENT_DISPATCH: ${EVEJS_SCHEDULER_MAX_CONCURRENT_DISPATCH:-24}
+      # Scheduler: steps running at once, extra slots for bots near players,
+      # and the per-turn budget for starting handlers (ms; more = more bot
+      # steps a minute, a little more player latency).
+      EVEJS_SCHEDULER_MAX_CONCURRENT_DISPATCH: ${EVEJS_SCHEDULER_MAX_CONCURRENT_DISPATCH:-64}
+      EVEJS_SCHEDULER_URGENT_EXTRA_SLOTS: ${EVEJS_SCHEDULER_URGENT_EXTRA_SLOTS:-8}
+      EVEJS_SCHEDULER_HANDLER_ENTRY_BUDGET_MS: ${EVEJS_SCHEDULER_HANDLER_ENTRY_BUDGET_MS:-25}
+      # Bot behaviour switches (1 on, 0 off) and limits.
+      EVEJS_PLAYER_BOTS_MINER_DEFENSE: ${EVEJS_PLAYER_BOTS_MINER_DEFENSE:-1}
+      EVEJS_PLAYER_BOTS_THREAT_SIGHTING: ${EVEJS_PLAYER_BOTS_THREAT_SIGHTING:-1}
+      EVEJS_PLAYER_BOTS_APPEAR_AT_SITE: ${EVEJS_PLAYER_BOTS_APPEAR_AT_SITE:-1}
+      EVEJS_PLAYER_BOTS_WAIT_FOR_SAVES: ${EVEJS_PLAYER_BOTS_WAIT_FOR_SAVES:-0}
+      EVEJS_PLAYER_BOTS_SEED_HEAP_PERCENT: ${EVEJS_PLAYER_BOTS_SEED_HEAP_PERCENT:-75}
+      # Live out of sight while the server has headroom (pilots; 0 = only a
+      # player's area is live), and the load that shrinks it.
+      EVEJS_PLAYER_BOTS_LIVE_BUDGET: ${EVEJS_PLAYER_BOTS_LIVE_BUDGET:-1500}
+      EVEJS_PLAYER_BOTS_LIVE_MAX_P95_MS: ${EVEJS_PLAYER_BOTS_LIVE_MAX_P95_MS:-600}
+      EVEJS_PLAYER_BOTS_LIVE_MAX_HEAP_PERCENT: ${EVEJS_PLAYER_BOTS_LIVE_MAX_HEAP_PERCENT:-78}
+      # Bot steps' share of each game-loop turn while no player is online.
+      EVEJS_SCHEDULER_IDLE_ENTRY_BUDGET_MS: ${EVEJS_SCHEDULER_IDLE_ENTRY_BUDGET_MS:-100}
+      EVEJS_PLAYERBOTS_COMPUTE_THREADS: ${EVEJS_PLAYERBOTS_COMPUTE_THREADS:-0}
+      EVEJS_PLAYER_BOTS_BRAIN_REPLY_WAIT_MS: ${EVEJS_PLAYER_BOTS_BRAIN_REPLY_WAIT_MS:-10000}
+      # Playerbots brain (addons/playerbots/brain): empty URL turns it off.
+      EVEJS_PLAYER_BOTS_BRAIN_URL: ${EVEJS_PLAYER_BOTS_BRAIN_URL:-}
+      EVEJS_PLAYER_BOTS_BRAIN_CHAT_WAIT_MS: ${EVEJS_PLAYER_BOTS_BRAIN_CHAT_WAIT_MS:-30000}
+      # Performance record: a JSON line a minute plus main-thread profiles, in
+      # _local/playerbots-perf on the host (kept 3 days). 0 turns it off.
+      EVEJS_PLAYER_BOTS_PERF_DIR: /var/lib/evejs-playerbots-perf
+      EVEJS_PLAYER_BOTS_PERF_LOG: ${EVEJS_PLAYER_BOTS_PERF_LOG:-1}
+    volumes:
+      - ./_local/playerbots-perf:/var/lib/evejs-playerbots-perf
+
+  # The bots' brain: talks to an Ollama model (local or on another machine,
+  # e.g. Open WebUI's /ollama proxy) so chat and decisions run off-server.
+  playerbots-brain:
+    image: evejs-local
+    pull_policy: never
+    entrypoint: ["node", "/app/addons/playerbots/brain/index.js"]
+    command: []
+    # The image runs as "node", but a new named volume is created root-owned,
+    # so the brain could not save its memory (personas, grudges) to /data.
+    user: "0:0"
+    environment:
+      BRAIN_OLLAMA_URL: ${BRAIN_OLLAMA_URL:-}
+      BRAIN_OLLAMA_API_KEY: ${BRAIN_OLLAMA_API_KEY:-}
+      BRAIN_MODEL: ${BRAIN_MODEL:-qwen2.5:14b}
+      BRAIN_CHAT_MODEL: ${BRAIN_CHAT_MODEL:-}
+      BRAIN_JOB_DECISION_MS: ${BRAIN_JOB_DECISION_MS:-180000}
+      BRAIN_MEMORY_FILE: /data/brain-memory.json
+      BRAIN_KEEP_ALIVE: ${BRAIN_KEEP_ALIVE:-10m}
+      BRAIN_PAUSE_WHEN_LOADED: ${BRAIN_PAUSE_WHEN_LOADED:-gemma4}
+      BRAIN_LINE_TIMEOUT_MS: ${BRAIN_LINE_TIMEOUT_MS:-8000}
+      BRAIN_CONCURRENCY: ${BRAIN_CONCURRENCY:-2}
+      BRAIN_PULL_MODEL: ${BRAIN_PULL_MODEL:-1}
+      NODE_OPTIONS: --max-old-space-size=128
+    volumes:
+      - playerbots-brain-memory:/data
+    networks:
+      - default
+    restart: "no"
+    stop_grace_period: 10s
+    mem_limit: 256m
 
   playerbots-addon:
     image: evejs-local
@@ -79,6 +143,7 @@ services:
         condition: service_healthy
     environment:
       EVEJS_PLAYER_BOTS_ADDON_URL: http://server:26004
+      EVEJS_PLAYER_BOTS_BRAIN_URL: ${EVEJS_PLAYER_BOTS_BRAIN_URL:-}
       EVEJS_PLAYER_BOTS_IMAGE_SERVER_URL: ${EVEJS_PLAYER_BOTS_IMAGE_SERVER_URL:-http://server:26001/}
       EVEJS_PLAYER_BOTS_ADDON_TOKEN: ${EVEJS_PLAYER_BOTS_ADDON_TOKEN:-}
       EVEJS_PLAYER_BOTS_ADDON_INTERVAL_MS: ${EVEJS_PLAYER_BOTS_ADDON_INTERVAL_MS:-300000}
@@ -93,3 +158,47 @@ services:
     restart: "no"
     stop_grace_period: 20s
     mem_limit: 512m
+
+  # Optional local Ollama for the brain. Off unless .env sets
+  # COMPOSE_PROFILES=local-brain (CPU) or local-brain-gpu (NVIDIA GPU; needs
+  # the NVIDIA container toolkit / Docker Desktop GPU support). Choose "Local
+  # Ollama container" on the dashboard's Brain page to use it; a remote
+  # Ollama or Open WebUI needs neither profile.
+  playerbots-ollama:
+    profiles: ["local-brain"]
+    image: ollama/ollama:0.12.6
+    volumes:
+      - playerbots-ollama:/root/.ollama
+    environment:
+      OLLAMA_KEEP_ALIVE: ${BRAIN_KEEP_ALIVE:-10m}
+      OLLAMA_NUM_PARALLEL: ${BRAIN_CONCURRENCY:-2}
+    networks:
+      - default
+    restart: unless-stopped
+    mem_limit: ${BRAIN_OLLAMA_MEM_LIMIT:-12g}
+
+  playerbots-ollama-gpu:
+    profiles: ["local-brain-gpu"]
+    image: ollama/ollama:0.12.6
+    volumes:
+      - playerbots-ollama:/root/.ollama
+    environment:
+      OLLAMA_KEEP_ALIVE: ${BRAIN_KEEP_ALIVE:-10m}
+      OLLAMA_NUM_PARALLEL: ${BRAIN_CONCURRENCY:-2}
+    networks:
+      default:
+        aliases:
+          - playerbots-ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+    mem_limit: ${BRAIN_OLLAMA_MEM_LIMIT:-12g}
+
+volumes:
+  playerbots-brain-memory:
+  playerbots-ollama:

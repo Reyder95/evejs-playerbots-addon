@@ -35,7 +35,7 @@ function getHubStationIDForBot(botOrCharacterID) {
     const characterID = Number(bot ? bot.characterID : botOrCharacterID) || 0;
     if (characterID) {
       try {
-        const runtime = require("./playerBotRuntime");
+        const runtime = economyBotRuntimeRef || (economyBotRuntimeRef = require("./playerBotRuntime"));
         const record = typeof runtime.getBotByCharacterID === "function" ? runtime.getBotByCharacterID(characterID) : null;
         if (record) bot = record;
       } catch (_) {
@@ -49,7 +49,7 @@ function getHubStationIDForBot(botOrCharacterID) {
 
 let marketDatabase = null;
 const MARKET_SUPPLY_CACHE_MS = 30_000;
-const MARKET_SUPPLY_CACHE_MAX_ENTRIES = 256;
+const MARKET_SUPPLY_CACHE_MAX_ENTRIES = 2048;
 const marketSupplyCache = new Map();
 const marketSupplyRegionQueryCache = new WeakMap();
 let marketSupplyRegionIDs = null;
@@ -75,20 +75,20 @@ function writeMarketSupplyCache(cache, typeID, offers, readAt = Date.now()) {
   cache.set(typeID, { readAt, offers });
 }
 
+let playerBotMarketReader = null;
 function openMarketDatabase() {
-  if (marketDatabase) return marketDatabase;
-  const { DatabaseSync } = require("node:sqlite");
-  const dataRoot = process.env.EVEJS_DATA_ROOT;
-  const databasePath = process.platform !== "win32" && dataRoot
-    ? path.join(dataRoot, "market", "market.sqlite")
-    : path.resolve(__dirname, "../../../../externalservices/market-server/data/generated/market.sqlite");
-  marketDatabase = new DatabaseSync(databasePath, { readOnly: true });
-  return marketDatabase;
+  if (!playerBotMarketReader) {
+    playerBotMarketReader = require("./playerBotMarketDatabase").createMarketReader({
+      repoRoot: path.resolve(__dirname, "../../../.."),
+      warn: (message) => require("../../utils/logger").warn(message),
+    });
+  }
+  return playerBotMarketReader.open();
 }
 
 function getMarketSupplyRegionIDs() {
   if (marketSupplyRegionIDs) return marketSupplyRegionIDs;
-  const systems = require("../../space/worldData").getSolarSystems();
+  const systems = (economyWorldDataRef || (economyWorldDataRef = require("../../space/worldData"))).getSolarSystems();
   marketSupplyRegionIDs = [...new Set([
     0,
     ...systems.map((system) => Math.trunc(Number(system.regionID) || 0)).filter((regionID) => regionID > 0),
@@ -148,22 +148,22 @@ function querySellOffers(database, typeID, regionIDs) {
   })).filter((row) => row.stationID && row.price > 0 && row.quantity > 0);
 }
 
+// Bot characters and corporations change rarely, and building the set reads
+// every bot's character record. The director asks for it once per candidate
+// pilot, so keep it briefly. Callers must not modify the returned set.
+const BOT_OWNER_IDS_TTL_MS = 15_000;
+let botOwnerIDsCache = null;
+let botOwnerIDsCachedAt = 0;
+
+let economyBotRuntimeRef = null;
+let economyWorldDataRef = null;
+
 function getBotOwnerIDs() {
-  const bots = require("./playerBotRuntime").listBots();
-  const owners = new Set();
-  for (const bot of bots) {
-    const characterID = Number(bot.characterID) || 0;
-    const corporationID = Number(bot.specialtyCorporationID) || 0;
-    const currentCorporationID = Number(bot.corporationID) || 0;
-    if (characterID > 0) owners.add(characterID);
-    if (corporationID > 0) owners.add(corporationID);
-    if (currentCorporationID > 0) owners.add(currentCorporationID);
-  }
-  return owners;
+  return (typeof economyBotRuntimeRef !== "undefined" ? (economyBotRuntimeRef || (economyBotRuntimeRef = require("./playerBotRuntime"))) : require("./playerBotRuntime")).getMarketBotOwnerIDs();
 }
 
 function isJitaStation(stationID) {
-  const worldData = require("../../space/worldData");
+  const worldData = typeof economyWorldDataRef !== "undefined" ? (economyWorldDataRef || (economyWorldDataRef = require("../../space/worldData"))) : require("../../space/worldData");
   const station = worldData.getStationByID(Number(stationID));
   if (Number(station && station.solarSystemID) === JITA_SYSTEM_ID) return true;
   try {
@@ -174,12 +174,104 @@ function isJitaStation(stationID) {
   }
 }
 
-// Open buy orders placed by players (not bots) outside Jita.
-function listPlayerBuyOrders(limit = 50, typeID = null, regionID = null) {
+// Open buy orders placed by players (not bots) outside Jita. Planning asks
+// the same question for many pilots in a row, so answers are kept for a few
+// seconds; a sale still checks the live order before it fills.
+const PLAYER_BUY_ORDERS_TTL_MS = 5_000;
+const playerBuyOrdersCache = new Map();
+let buyOrdersPartitionSnapshot = null;
+
+function readMarketDataVersion(db) {
+  if (!db || db.isRealSqlite !== true) return null;
   try {
-    const normalizedLimit = Math.max(1, Math.trunc(Number(limit) || 50));
-    const normalizedTypeID = Math.trunc(Number(typeID)) || 0;
-    const normalizedRegionID = Math.trunc(Number(regionID)) || 0;
+    const row = db.prepare("PRAGMA data_version").get();
+    const dv = Number(row && row.data_version);
+    return Number.isSafeInteger(dv) ? dv : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function buildBuyOrdersPartition(db, dataVersion, botOwners) {
+  const rows = db.prepare(
+    "SELECT order_id, owner_id, is_corp, station_id, solar_system_id, region_id, type_id, price, vol_remaining, min_volume " +
+    "FROM market_orders WHERE bid = 1 AND state = 'open' AND vol_remaining > 0 AND solar_system_id != ? " +
+    "ORDER BY price DESC, issued_at",
+  ).all(JITA_SYSTEM_ID);
+  const all = [];
+  const byType = new Map();
+  const byRegion = new Map();
+  const byTypeRegion = new Map();
+  const byOrderID = new Map();
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (botOwners.has(Number(row.owner_id))) continue;
+    all.push(row);
+    byOrderID.set(Number(row.order_id), row);
+    const tID = Math.trunc(Number(row.type_id)) || 0;
+    const rID = Math.trunc(Number(row.region_id)) || 0;
+    let tBucket = byType.get(tID);
+    if (!tBucket) { tBucket = []; byType.set(tID, tBucket); }
+    tBucket.push(row);
+    let rBucket = byRegion.get(rID);
+    if (!rBucket) { rBucket = []; byRegion.set(rID, rBucket); }
+    rBucket.push(row);
+    const trKey = `${tID}:${rID}`;
+    let trBucket = byTypeRegion.get(trKey);
+    if (!trBucket) { trBucket = []; byTypeRegion.get(trKey, trBucket); }
+    trBucket.push(row);
+  }
+  return { db, dataVersion, ownerCount: botOwners.size, at: Date.now(), all, byType, byRegion, byTypeRegion, byOrderID };
+}
+
+function listPlayerBuyOrders(limit = 50, typeID = null, regionID = null) {
+  const normalizedLimit = Math.max(1, Math.trunc(Number(limit) || 50));
+  const normalizedTypeID = Math.trunc(Number(typeID)) || 0;
+  const normalizedRegionID = Math.trunc(Number(regionID)) || 0;
+  try {
+    const db = openMarketDatabase();
+    const dv = readMarketDataVersion(db);
+    if (dv !== null) {
+      const botOwners = getBotOwnerIDs();
+      const now = Date.now();
+      if (
+        !buyOrdersPartitionSnapshot ||
+        buyOrdersPartitionSnapshot.db !== db ||
+        buyOrdersPartitionSnapshot.dataVersion !== dv ||
+        buyOrdersPartitionSnapshot.ownerCount !== botOwners.size ||
+        now - buyOrdersPartitionSnapshot.at >= 30_000
+      ) {
+        buyOrdersPartitionSnapshot = buildBuyOrdersPartition(db, dv, botOwners);
+      }
+      const bucket = normalizedTypeID > 0 && normalizedRegionID > 0
+        ? (buyOrdersPartitionSnapshot.byTypeRegion.get(`${normalizedTypeID}:${normalizedRegionID}`) || [])
+        : normalizedTypeID > 0
+          ? (buyOrdersPartitionSnapshot.byType.get(normalizedTypeID) || [])
+          : normalizedRegionID > 0
+            ? (buyOrdersPartitionSnapshot.byRegion.get(normalizedRegionID) || [])
+            : buyOrdersPartitionSnapshot.all;
+      return bucket.slice(0, normalizedLimit).map((row) => ({ ...row }));
+    }
+  } catch (_) {
+    // Fall back to standard query cache for stubbed test databases.
+  }
+  const key = `${normalizedLimit}:${normalizedTypeID}:${normalizedRegionID}`;
+  const now = Date.now();
+  let cached = playerBuyOrdersCache.get(key);
+  if (!cached || now - cached.at >= PLAYER_BUY_ORDERS_TTL_MS) {
+    if (playerBuyOrdersCache.size > 2_000) {
+      for (const [cachedKey, entry] of playerBuyOrdersCache) {
+        if (now - entry.at >= PLAYER_BUY_ORDERS_TTL_MS) playerBuyOrdersCache.delete(cachedKey);
+      }
+    }
+    cached = { at: now, rows: queryPlayerBuyOrders(normalizedLimit, normalizedTypeID, normalizedRegionID) };
+    playerBuyOrdersCache.set(key, cached);
+  }
+  return cached.rows.map((row) => ({ ...row }));
+}
+
+function queryPlayerBuyOrders(normalizedLimit, normalizedTypeID, normalizedRegionID) {
+  try {
     const typeClause = normalizedTypeID > 0 ? " AND type_id = ?" : "";
     const regionClause = normalizedRegionID > 0 ? " AND region_id = ?" : "";
     const botOwners = [...getBotOwnerIDs()];
@@ -196,6 +288,16 @@ function listPlayerBuyOrders(limit = 50, typeID = null, regionID = null) {
   } catch (error) {
     return [];
   }
+}
+
+function listPlayerBuyPriceQuotes(limit = 50, typeID = null, regionID = null) {
+  return listPlayerBuyOrders(limit, typeID, regionID).map((row) => ({
+    stationID: Number(row.station_id) || 0,
+    regionID: Number(row.region_id) || 0,
+    ownerID: Number(row.owner_id) || 0,
+    price: Number(row.price) || 0,
+    quantity: Number(row.vol_remaining) || 0,
+  }));
 }
 
 // Read-only supply used to plan a bot's shopping destination. The trade
@@ -468,6 +570,7 @@ module.exports = {
   listOpenBuyOrders,
   getJitaReferencePrice,
   listPlayerBuyOrders,
+  listPlayerBuyPriceQuotes,
   getBotOwnerIDs,
   getListingReferencePrice,
   _testing: {
@@ -483,3 +586,4 @@ module.exports = {
     MARKET_SUPPLY_CACHE_MS,
   },
 };
+
