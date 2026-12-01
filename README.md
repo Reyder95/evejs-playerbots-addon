@@ -282,6 +282,9 @@ fleet; staff can command any bot. Every command, with examples:
 | `/playerbots mine <bot>` | Send a bot mining |
 | `/playerbots pause <bot>` / `resume <bot>` | Stop or restart one bot's own decisions |
 | `/bots corp recall` / `corp work` | Recall your corporation home / send it back to work |
+| `/bots corp ships set <job> <styles>` | What kind of ships the corporation flies, e.g. `set security concord` (CEO/staff) |
+| `/bots corp voice set <text>` | The corporation's brain guide: how its pilots talk and handle danger (CEO/staff) |
+| `call me <name>` | Said in local or to a bot: every bot calls you that from then on |
 | `/bots corp inviteall` | Invite every eligible bot into the recruitment corporation (your own corporation when none is set) |
 
 ---
@@ -416,6 +419,9 @@ and so on; see [Roster and population](GUIDE.md#roster-and-population)).
 | `EVEJS_PLAYER_BOTS_SEED_HEAP_PERCENT` | 75 | Roster growth pauses above this share of the heap |
 | `EVEJS_PLAYERBOTS_COMPUTE_THREADS` | 0 (auto) | Compute threads for industry/trade maths (auto: cores - 2, max 6) |
 | `EVEJS_PLAYER_BOTS_BRAIN_REPLY_WAIT_MS` | 10000 | How long a bot named in local waits for the brain's answer |
+| `BRAIN_PROVIDER` | `ollama` | The brain's model server: `ollama`, `openai` (any OpenAI-compatible API) or `anthropic` (the Claude API); the Brain page's choice wins |
+| `BRAIN_API_URL` / `BRAIN_API_KEY` | empty | Address (empty: the provider's own) and API key for `openai` or `anthropic` |
+| `BRAIN_GUIDE_MS` | 1800000 | How often the brain grows corporation guides |
 | `EVEJS_SCHEDULER_DEAD_LETTER_ATTEMPTS` | 25 | Retries before a scheduled job is set aside |
 
 </details>

@@ -4,7 +4,10 @@
 // says something in local: it calls its corpmates in, and it talks back to
 // the attacker. Lines come from the brain add-on (a local Ollama model, see
 // addons/playerbots/brain) when it is running and answers in time; the canned
-// lines here are only the emergency fallback, so a bot is never silent.
+// lines here are only the emergency fallback, so a bot called by name, sent a
+// private message or attacked is never silent. A bot that only chimes in on
+// local talk stays quiet when the brain has no answer in time: a stock line
+// there reads as a reply that ignores what the player said.
 //
 // One line per bot per incident window keeps local readable.
 
@@ -28,14 +31,15 @@ const CANNED = Object.freeze({
     "Hostile {attacker} spotted in {system}. All hands, tackle on sight.",
     "You don't belong here, {attacker}.",
   ],
+  // Kept for the test command; a bot chiming in on local never uses these
+  // (say() stays quiet without the brain's words).
   reply: [
     "o7",
-    "Busy, ask me later.",
     "Fly safe.",
-    "Not now, {attacker}, I'm working.",
+    "o/",
   ],
-  pm: ["What do you want, {attacker}?", "Busy. Make it quick.", "o/"],
-  mention: ["Yeah, {attacker}?", "Who's asking?", "What?"],
+  pm: ["{attacker}, can't talk right now, I'm in the middle of something. Try me again in a bit.", "Busy at the moment, {attacker}. Ping me again later.", "o/ {attacker}, give me a few minutes."],
+  mention: ["{attacker}, one sec, busy here.", "Heard you, {attacker}. Give me a minute.", "o7 {attacker}, can't talk right now."],
   gloat: ["gf {attacker}, not.", "Enjoy the pod ride, {attacker}.", "Should have stayed docked, {attacker}."],
   salt: ["Enjoy it while it lasts, {attacker}.", "This isn't over, {attacker}.", "Lucky shot. I'll be back."],
   mourn: ["Lost my ship to {attacker} in {system}. Who's up for revenge?", "{attacker} killed me in {system}. Hunt them."],
@@ -54,6 +58,7 @@ const deps = {
   worldData: lazy("../../space/worldData"),
   xmpp: lazy("../chat/xmppStubServer"),
   channelRules: lazy("../chat/channelRules"),
+  names: lazy("./playerBotPlayerNamesRuntime"),
 };
 
 function positive(value) {
@@ -71,11 +76,15 @@ function context(bot, extra = {}) {
   const playerID = positive(extra.attackerCharacterID || extra.intruderCharacterID);
   const allied = Boolean(playerID && ((positive(attacker.corporationID) && positive(attacker.corporationID) === positive(character.corporationID)) ||
     (positive(attacker.allianceID) && positive(attacker.allianceID) === positive(character.allianceID))));
+  // What the player asked to be called, when they did (playerBotPlayerNamesRuntime).
+  let preferredName = "";
+  try { preferredName = playerID ? deps.names().preferredName(playerID) : ""; } catch (_) { preferredName = ""; }
   return {
     name: bot.characterName,
     corp: corporation.tickerName || corporation.corporationName || "corp",
     system: system.solarSystemName || system.name || "here",
-    attacker: extra.attackerName || attacker.characterName || "pilot",
+    attacker: preferredName || extra.attackerName || attacker.characterName || "pilot",
+    ...(preferredName ? { preferredName } : {}),
     playerID,
     allied,
     specialty: bot.specialty,
@@ -166,6 +175,12 @@ async function say(bot, kind, values, options = {}) {
   // built-in lines without asking.
   if (!text && !deps.brain().paused()) {
     try { text = await deps.brain().requestLine(bot, kind, values); } catch (_) { text = null; }
+  }
+  // Chiming in on local talk needs the brain's words; a stock line would not
+  // match what the player said.
+  if (!text && kind === "reply") {
+    remember({ ok: false, kind, name: bot.characterName, error: "the brain had no answer in time; stayed quiet" });
+    return null;
   }
   if (!text) text = canned(kind, values, id + Date.now() / 60_000);
   try {
@@ -259,5 +274,5 @@ module.exports = {
   onSighting,
   say,
   deliverToRoom,
-  _testing: { canned, fill, said, deps, recent, sayNow, speak },
+  _testing: { canned, context, fill, said, deps, recent, sayNow, speak },
 };

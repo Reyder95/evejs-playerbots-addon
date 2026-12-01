@@ -83,6 +83,25 @@ in `styles.css` rather than inline styles, keep pages readable at 390 px wide,
 and add a guide topic in `guide-content.js` (and a `PAGE_TOPICS` entry) for a
 new page.
 
+## Design notes
+
+- **Offline modules.** Combat and mining code bring offline modules online
+  through `playerBotModuleOnlineRuntime.js` before reading a ship's weapons
+  or firing lasers; never skip an offline module silently. Refusals are
+  retried after a minute and logged once per module every half hour.
+- **Ship styles** (`playerBotCorpShipStylesRuntime.js`) only filter which
+  catalog fits a corporation's pilots get (`styledRungs`/`styledPick` in
+  `playerBotFitCatalogRuntime.js`); doctrine, GM outfitting and skill plans
+  all go through `doctrineRung`/`pick`, so a style reaches them all. Always
+  fall back to the usual doctrine when no styled fit fits.
+- **Words players give bots** (preferred names, corporation guides) pass
+  `playerBotChatFilterRuntime.js`, which uses the brain's own slur filter and
+  refuses everything when it cannot find it. Do not remove the filter.
+- **The brain's providers** live in `addons/playerbots/brain/providers.js`.
+  Everything that asks a model goes through `complete()` in the brain, so it
+  keeps using the one active model. Corporation system prompts come from
+  `prompts.systemPrompt()`.
+
 ## Changing server files
 
 Edit the file under `integration/server/`, then refresh its hashes in

@@ -113,6 +113,9 @@ services:
     # so the brain could not save its memory (personas, grudges) to /data.
     user: "0:0"
     environment:
+      BRAIN_PROVIDER: ${BRAIN_PROVIDER:-ollama}
+      BRAIN_API_URL: ${BRAIN_API_URL:-}
+      BRAIN_API_KEY: ${BRAIN_API_KEY:-}
       BRAIN_OLLAMA_URL: ${BRAIN_OLLAMA_URL:-}
       BRAIN_OLLAMA_API_KEY: ${BRAIN_OLLAMA_API_KEY:-}
       BRAIN_MODEL: ${BRAIN_MODEL:-qwen2.5:14b}
@@ -124,6 +127,7 @@ services:
       BRAIN_LINE_TIMEOUT_MS: ${BRAIN_LINE_TIMEOUT_MS:-8000}
       BRAIN_CONCURRENCY: ${BRAIN_CONCURRENCY:-2}
       BRAIN_PULL_MODEL: ${BRAIN_PULL_MODEL:-1}
+      BRAIN_GUIDE_MS: ${BRAIN_GUIDE_MS:-1800000}
       NODE_OPTIONS: --max-old-space-size=128
     volumes:
       - playerbots-brain-memory:/data

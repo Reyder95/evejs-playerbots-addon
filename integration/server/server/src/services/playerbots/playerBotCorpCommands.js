@@ -730,6 +730,8 @@ const HELP = [
   "/bots corp status [corporationID] - show where the corporation's pilots are",
   "/bots corp hq [corporationID] [list | set <structureOrStationID> | clear] - show, list or change the HQ the commands above use (set/clear: CEO or staff)",
   "/bots corp deposit [corporationID] [status | on | off | auto | deliveries | hangar <1-7>] - deliver completed mining and PI output to the corporation HQ instead of selling it",
+  "/bots corp ships [corporationID] [status | set <job> <styles...> | clear [job]] - what kind of ships the corporation flies (set/clear: CEO or staff)",
+  "/bots corp voice [corporationID] [show | set <guide text> | clear | forget] - the corporation's brain guide: how its pilots talk and handle danger (set/clear/forget: CEO or staff)",
   "Omit the corporation ID to use your own corporation. Staff/admin may use any corporation.",
 ].join("\n");
 
@@ -1056,7 +1058,11 @@ function commandHeadquarters(parsed, session, corporationID, options = {}) {
 
 // Appended (never substituted) to the existing /bots help text by the preload.
 const BOTS_HELP_ADDENDUM = [
-  "Corporation commands: /bots corp <recall|work|status|hq|deposit|help> ... (also /playerbots corp ...)",
+  "Corporation commands: /bots corp <recall|work|status|hq|deposit|ships|voice|help> ... (also /playerbots corp ...)",
+  "/bots corp ships [corporationID] set <all|combat|security|piracy|mining|hauling> <styles...> - fly real fits of these ship makers and weapons, e.g. set security concord, or set combat caldari missiles (CEO or staff)",
+  "/bots corp ships [corporationID] clear [job] - back to the usual doctrine; /bots corp ships [corporationID] lists the choices",
+  "/bots corp voice [corporationID] set <text> - the corporation's brain guide: how pilots talk to each other and strangers, and how they handle danger (CEO or staff; checked by the chat filter)",
+  "/bots corp voice [corporationID] [show | clear | forget] - show the guide and what the brain learned; clear the guide; forget the learned lessons (CEO or staff)",
   "/bots corp recall [corporationID] [station|structure <id>] - stop every pilot's work, send them to the corporation HQ, dock and hold (pause) them there",
   "/bots corp work [corporationID] [auto|mine|pi|director] [trips <n>] [station|structure <id>] - release the hold, then start work. auto: planetary pilots set up PI, security/piracy/sovereignty pilots go back to the director, everyone else mines",
   "/bots corp status [corporationID] - pilots docked at the HQ, held, travelling, working (by operation) and idle, plus recall progress",
@@ -1081,13 +1087,83 @@ function withBotsHelp(session, chatHub, options, baseMessage) {
 
 // Appended (never substituted) to the end of the /bots usage text; /bots help also gets the full section.
 function usageSuffix(argumentText) {
-  const concise = " | corp recall|work|status|hq|deposit|help [corporationID] (whole-corporation orders: recall pilots to the corporation HQ, dock and hold them, then put them to work)";
+  const concise = " | corp recall|work|status|hq|deposit|ships|voice|help [corporationID] (whole-corporation orders: recall pilots to the corporation HQ, dock and hold them, then put them to work; ship styles and brain guides)";
   return /^\s*help\s*$/i.test(String(argumentText || "")) ? `${concise}\n\n${BOTS_HELP_ADDENDUM}` : concise;
+}
+
+// ----------------------------------------------------- ships and voice
+// Ship styles (playerBotCorpShipStylesRuntime) and the corporation's brain
+// guide (playerBotCorpVoiceRuntime) take free words, so they are parsed here
+// before the generic argument parser.
+
+function shipStyles() { return require("./playerBotCorpShipStylesRuntime"); }
+function corpVoice() { return require("./playerBotCorpVoiceRuntime"); }
+
+// "[corporationID] rest...": the ID may be bare or in braces.
+function splitCorporation(words) {
+  const first = String(words[0] || "").replace(/^[{<[(]+|[}>\])]+$/g, "");
+  if (/^\d{5,}$/.test(first)) return { corporationID: positive(first), rest: words.slice(1) };
+  return { corporationID: 0, rest: words };
+}
+
+function commandShips(corporationID, words) {
+  const action = String(words[0] || "status").toLowerCase();
+  const styles = shipStyles();
+  if (action === "status" || action === "list" || action === "show") {
+    const rows = styles.describe(corporationID);
+    return [rows.length ? `Ship styles for corporation ${corporationID}:\n${rows.map((row) => `- ${row.text}`).join("\n")}`
+      : `Corporation ${corporationID} flies the usual doctrine (no ship style set).`,
+    `Set one with /bots corp ships ${corporationID} set <job> <styles...>. Jobs: ${styles.JOBS.join(", ")}. ${styles.describeChoices()}`].join("\n");
+  }
+  if (action === "set") return styles.setStyles(corporationID, words[1], words.slice(2)).message;
+  if (action === "clear") return styles.clearStyles(corporationID, words[1] || "").message;
+  return `Unknown /bots corp ships action: ${action}. Use status, set or clear.`;
+}
+
+function commandVoice(corporationID, words, rawText) {
+  const action = String(words[0] || "show").toLowerCase();
+  const voices = corpVoice();
+  if (action === "show" || action === "status") {
+    const info = voices.describe(corporationID);
+    return [
+      info.voice ? `Guide for corporation ${corporationID}:\n${info.voice}` : `Corporation ${corporationID} has no written guide. Write one with /bots corp voice ${corporationID} set <text>.`,
+      info.lessons.length ? `What the brain learned:\n${info.lessons.map((lesson) => `- ${lesson}`).join("\n")}` : "The brain has not learned anything for it yet.",
+    ].join("\n");
+  }
+  if (action === "set") {
+    const text = String(rawText || "").replace(/^\s*\S+\s+(?:[{<[(]?\d{5,}[}>\])]?\s+)?set\s+/i, "");
+    return voices.setVoice(corporationID, text).message;
+  }
+  if (action === "clear") return voices.clearVoice(corporationID).message;
+  if (action === "forget") return voices.forgetLessons(corporationID).message;
+  return `Unknown /bots corp voice action: ${action}. Use show, set, clear or forget.`;
+}
+
+function handleStyleOrVoice(session, argumentText, reply) {
+  const words = String(argumentText || "").trim().split(/\s+/).filter(Boolean);
+  const subcommand = String(words.shift() || "").toLowerCase();
+  const { corporationID: given, rest } = splitCorporation(words);
+  const corporationID = given || positive(session && (session.corporationID || session.corpid));
+  if (!corporationID) return reply("Give a corporationID, or select a character that belongs to a corporation.");
+  if (!canControlCorporation(session, corporationID)) {
+    return reply("You can only change your own corporation; staff/admin can change any corporation.");
+  }
+  const action = String(rest[0] || "").toLowerCase();
+  const changes = ["set", "clear", "forget"].includes(action);
+  if (changes && !canManageHeadquarters(session, corporationID)) {
+    return reply(`Only the CEO or staff can change the corporation's ${subcommand === "ships" ? "ship style" : "brain guide"}.`);
+  }
+  try {
+    return reply(subcommand === "ships" ? commandShips(corporationID, rest) : commandVoice(corporationID, rest, argumentText));
+  } catch (error) {
+    return reply(`Could not change it: ${error.message}`);
+  }
 }
 
 function handle(session, argumentText, chatHub, options = {}) {
   const replies = state.deps.replies();
   const reply = (message) => replies.handledResult(chatHub, session, options, message);
+  if (/^\s*(ships|voice)\b/i.test(String(argumentText || ""))) return handleStyleOrVoice(session, argumentText, reply);
   const parsed = parseArguments(argumentText);
   if (parsed.subcommand === "help" || parsed.error) {
     return reply(parsed.error ? `${parsed.error}\n${HELP}` : BOTS_HELP_ADDENDUM);
@@ -1233,7 +1309,8 @@ function selectBots(corporationID, characterIDs) {
   return selected;
 }
 
-const DASHBOARD_ACTIONS = new Set(["recall", "work", "cancel", "hq-set", "hq-clear", "deposit", "pause", "resume"]);
+const DASHBOARD_ACTIONS = new Set(["recall", "work", "cancel", "hq-set", "hq-clear", "deposit", "pause", "resume",
+  "ships-set", "ships-clear", "voice-set", "voice-clear", "voice-forget"]);
 
 /*
  * Structured corporation orders for the operator dashboard. No session: the
@@ -1279,6 +1356,19 @@ function runCorporationCommand(corporationID, action, args = {}) {
     if (!allowed.includes(depositAction)) return { success: false, message: "Choose on, off, auto, deliveries or hangar." };
     const message = commandDeposit({ depositAction, depositDivision: positive(args.division) }, null, id, { operator: true });
     return done(/^Deposit for corporation/.test(message), message);
+  }
+  if (name === "ships-set" || name === "ships-clear") {
+    const result = name === "ships-set"
+      ? shipStyles().setStyles(id, args.job, Array.isArray(args.styles) ? args.styles : String(args.styles || "").split(/[\s,]+/))
+      : shipStyles().clearStyles(id, String(args.job || ""));
+    appendCommandLog(id, { source: "dashboard", action: name, message: result.message, success: result.success });
+    return { success: result.success, message: result.message, orders: describeOrders(id), styles: shipStyles().describe(id) };
+  }
+  if (name === "voice-set" || name === "voice-clear" || name === "voice-forget") {
+    const voices = corpVoice();
+    const result = name === "voice-set" ? voices.setVoice(id, args.text) : name === "voice-clear" ? voices.clearVoice(id) : voices.forgetLessons(id);
+    appendCommandLog(id, { source: "dashboard", action: name, message: result.message, success: result.success });
+    return { success: result.success, message: result.message, orders: describeOrders(id), voice: voices.describe(id) };
   }
   if (name === "cancel") {
     cancelOrders(id);

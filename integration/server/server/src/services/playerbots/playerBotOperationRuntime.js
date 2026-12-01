@@ -1834,7 +1834,7 @@ async function advanceMining(operation, bot) {
     const result = owner ? await interruptions.readUntilInterrupted(owner, miningRead) : await miningRead;
     // Do not write any stale mining snapshot, even if a dependency ignores cancellation.
     if (result.interrupted || !isCurrent()) return { delayMs: 1000, interrupted: true };
-    if (result.noOre) {
+    if (result.noOre || result.needsRefit) {
       space.stopMining(bot);
       operation.stage = "return";
       record(operation, result.message);
@@ -2672,14 +2672,15 @@ function doctrineStocked(rung) {
   return ok;
 }
 
-function doctrineStep(bot, role, fromTier, inDoctrine) {
+function doctrineStep(bot, role, fromTier, inDoctrine, options = {}) {
   let catalog;
   try { catalog = require("./playerBotFitCatalogRuntime"); } catch (_) { return null; }
   const balance = Number(require("../account/walletState").getCharacterWallet(bot.characterID)?.balance) || 0;
   const budget = balance + corpShipAllowance(bot);
   const logi = role === "security" && inBotFleet(bot) && (Number(bot.characterID) % 6 === 0);
   const doctrineRole = logi ? "logistics" : role;
-  const top = inDoctrine ? Math.min(5, fromTier + 1) : Math.min(5, Math.max(2, fromTier + 1));
+  const top = Number(options.maxTier) > 0 ? Math.min(5, Number(options.maxTier))
+    : inDoctrine ? Math.min(5, fromTier + 1) : Math.min(5, Math.max(2, fromTier + 1));
   // Job first: never climb past the hull size the pilot's jobs want.
   let jobs = null;
   try { jobs = require("./playerBotJobHullRuntime"); } catch (_) { jobs = null; }
@@ -2687,6 +2688,8 @@ function doctrineStep(bot, role, fromTier, inDoctrine) {
   for (let tier = top; tier > fromTier && tier >= 1; tier -= 1) {
     const rung = catalog.doctrineRung(bot, doctrineRole, tier, (candidate) => canUseRung(bot, candidate));
     if (!rung || !canUseRung(bot, rung)) continue;
+    // Leaving an off-style ship: only the corporation's style will do.
+    if (options.styledOnly && !rung.styled) continue;
     if (jobs && jobs.hullSize(rung.hullTypeID) > sizeCap) continue;
     if (doctrineMissed(bot.characterID, rung.hullTypeID) || !doctrineStocked(rung)) continue;
     const cost = doctrineCost(rung);
@@ -2738,6 +2741,14 @@ function nextShipUpgrade(bot, role = "mining", options = {}) {
       if (combatRole && catalogRung.doctrine) {
         const forJob = jobSizeStep(bot, role);
         if (forJob) return forJob;
+      }
+      // A ship off the corporation's style is swapped for a styled one at the
+      // same tier or above, when the pilot can fly and afford it.
+      let offStyle = false;
+      try { offStyle = combatRole && require("./playerBotFitCatalogRuntime").offStyle(bot, role, catalogRung); } catch (_) { offStyle = false; }
+      if (offStyle) {
+        const styled = doctrineStep(bot, role, 0, true, { styledOnly: true, maxTier: (Number(catalogRung.tier) || 1) + 1 });
+        if (styled) return styled;
       }
       return combatRole && catalogRung.doctrine ? doctrineStep(bot, role, Number(catalogRung.tier) || 1, true) : null;
     }

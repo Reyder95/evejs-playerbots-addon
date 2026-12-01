@@ -2,8 +2,9 @@
 
 // Playerbots brain: a small service that thinks for the bots so the EveJS
 // server does not have to. It sits between the server's bridge
-// (playerBotBrainBridge.js) and an Ollama: the local playerbots-ollama
-// container, or a remote Ollama / Open WebUI, chosen on the dashboard.
+// (playerBotBrainBridge.js) and a language model chosen on the dashboard:
+// the local playerbots-ollama container, a remote Ollama / Open WebUI, any
+// OpenAI-compatible API, or the Claude API (providers.js).
 //
 //   POST /v1/events   { events: [...], snapshot? } ->
 //                     { lines: [{ eventID, text }], commands: [...] }
@@ -23,8 +24,10 @@
 // part rules are worst at, which keeps it fast on a CPU.
 //
 // Environment (the starting values; the dashboard's saved settings win):
-//   BRAIN_PORT (26010)  BRAIN_OLLAMA_URL (empty: the local container)
-//   BRAIN_OLLAMA_API_KEY  BRAIN_MODEL (qwen2.5:14b)  BRAIN_CHAT_MODEL
+//   BRAIN_PORT (26010)  BRAIN_PROVIDER (ollama | openai | anthropic)
+//   BRAIN_OLLAMA_URL (empty: the local container)  BRAIN_API_URL (openai or
+//   anthropic; empty: the provider's own address)
+//   BRAIN_OLLAMA_API_KEY / BRAIN_API_KEY  BRAIN_MODEL (qwen2.5:14b)  BRAIN_CHAT_MODEL
 //   BRAIN_LINE_TIMEOUT_MS (8000)  BRAIN_CONCURRENCY (2)
 //   BRAIN_PULL_MODEL (1: pull missing models on a local Ollama)
 //   BRAIN_SETTINGS_FILE (/data/brain-settings.json)
@@ -33,6 +36,7 @@ const http = require("node:http");
 const memory = require("./memory");
 const prompts = require("./prompts");
 const filter = require("./filter");
+const providers = require("./providers");
 
 const PORT = Number(process.env.BRAIN_PORT) || 26010;
 // Settings: from the environment, overridden by the dashboard's saved
@@ -47,12 +51,17 @@ const ENV_URL = String(process.env.BRAIN_OLLAMA_URL || process.env.OLLAMA_URL ||
 const cfg = {};
 function defaults() {
   const remote = Boolean(ENV_URL) && ENV_URL !== LOCAL_OLLAMA_URL;
+  const provider = providers.PROVIDERS.includes(String(process.env.BRAIN_PROVIDER || "").toLowerCase())
+    ? String(process.env.BRAIN_PROVIDER).toLowerCase() : "ollama";
   return {
+    provider,
     mode: remote ? "remote" : "local",
     remoteUrl: remote ? ENV_URL : "",
+    // OpenAI-compatible or Claude API address; empty uses the provider's own.
+    apiUrl: String(process.env.BRAIN_API_URL || "").trim().replace(/\/+$/, ""),
     // Open WebUI's built-in Ollama proxy (http://host:3000/ollama) needs an
-    // Open WebUI API key; a bare Ollama needs none.
-    apiKey: String(process.env.BRAIN_OLLAMA_API_KEY || "").trim(),
+    // Open WebUI API key; a bare Ollama needs none. OpenAI and Claude need theirs.
+    apiKey: String(process.env.BRAIN_API_KEY || process.env.BRAIN_OLLAMA_API_KEY || "").trim(),
     // Decisions (jobs, corp strategy, personas) and chat can use different models.
     model: process.env.BRAIN_MODEL || "qwen2.5:14b",
     chatModel: process.env.BRAIN_CHAT_MODEL || "",
@@ -75,18 +84,28 @@ const SETTING_LIMITS = {
   lineTimeoutMs: [1_000, 120_000], decisionTimeoutMs: [5_000, 600_000], jobDecisionMs: [30_000, 3_600_000], concurrency: [1, 16],
 };
 const KEY_MASK = "********";
+const ANTHROPIC_DEFAULT_MODEL = "claude-haiku-5-5";
 function normalizeSettings(input, base) {
   const out = { ...base };
-  if (!input || typeof input !== "object") return out;
+  if (!input || typeof input !== "object") return finishSettings(out, base);
   if (["local", "remote"].includes(input.mode)) out.mode = input.mode;
+  if (providers.PROVIDERS.includes(input.provider)) out.provider = input.provider;
   if (typeof input.remoteUrl === "string") out.remoteUrl = input.remoteUrl.trim().replace(/\/+$/, "").slice(0, 300);
+  if (typeof input.apiUrl === "string") out.apiUrl = input.apiUrl.trim().replace(/\/+$/, "").slice(0, 300);
   if (typeof input.apiKey === "string" && input.apiKey !== KEY_MASK) out.apiKey = input.apiKey.trim().slice(0, 500);
   for (const key of ["model", "chatModel", "keepAlive", "pauseWhenLoaded"]) if (typeof input[key] === "string") out[key] = input[key].trim().slice(0, 200);
   for (const [key, [min, max]] of Object.entries(SETTING_LIMITS)) {
     if (input[key] !== undefined && input[key] !== "" && Number.isFinite(Number(input[key]))) out[key] = Math.max(min, Math.min(max, Math.trunc(Number(input[key]))));
   }
   if (typeof input.pullModel === "boolean") out.pullModel = input.pullModel;
+  return finishSettings(out, base);
+}
+function finishSettings(out, base) {
   if (!out.model) out.model = base.model || "qwen2.5:14b";
+  out.provider = providers.PROVIDERS.includes(out.provider) ? out.provider : "ollama";
+  // An Ollama tag means nothing to the Claude API: its fastest model instead.
+  if (out.provider === "anthropic" && /:/.test(out.model)) out.model = ANTHROPIC_DEFAULT_MODEL;
+  if (out.provider === "anthropic" && /:/.test(out.chatModel || "")) out.chatModel = "";
   return out;
 }
 function loadSettings() {
@@ -96,7 +115,8 @@ function loadSettings() {
 }
 function saveSettings(input) {
   const next = normalizeSettings(input, cfg);
-  if (next.mode === "remote" && !/^https?:\/\/.+/i.test(next.remoteUrl)) throw new Error("A remote Ollama needs an http(s) address.");
+  if (next.provider === "ollama" && next.mode === "remote" && !/^https?:\/\/.+/i.test(next.remoteUrl)) throw new Error("A remote Ollama needs an http(s) address.");
+  if (next.provider !== "ollama" && next.apiUrl && !/^https?:\/\/.+/i.test(next.apiUrl)) throw new Error("The API address must start with http:// or https://.");
   fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
   const tmp = `${SETTINGS_FILE}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
@@ -106,6 +126,17 @@ function saveSettings(input) {
 }
 loadSettings();
 const ollamaUrl = () => (cfg.mode === "remote" ? cfg.remoteUrl : LOCAL_OLLAMA_URL);
+const isOllama = () => (cfg.provider || "ollama") === "ollama";
+// Where requests go and with which key (providers.js).
+function target() {
+  if (isOllama()) return { provider: "ollama", url: ollamaUrl(), apiKey: cfg.mode === "remote" ? cfg.apiKey : "" };
+  return { provider: cfg.provider, url: providers.baseUrl({ provider: cfg.provider, url: cfg.apiUrl }), apiKey: cfg.apiKey };
+}
+const serverUrl = () => target().url;
+// One completion from the chosen provider.
+function complete(options) {
+  return providers.generate(target(), { keepAlive: isOllama() ? cfg.keepAlive : undefined, model: activeModel(), ...options });
+}
 // One model does everything (chat and decisions), so the GPU never swaps
 // between two. With a separate chat model configured, the brain picks the
 // faster of the two once: the smaller on disk when it starts (no model is
@@ -127,7 +158,7 @@ function pickActive(reason, choice) {
 }
 async function timeModel(model, timeoutMs = 60_000) {
   const t0 = Date.now();
-  await ollama("/api/generate", { model, prompt: "o7", stream: false, options: { num_predict: 4 }, keep_alive: cfg.keepAlive }, timeoutMs);
+  await complete({ model, prompt: "o7", maxTokens: 4, timeoutMs });
   noteSpeed(model, Date.now() - t0);
   return Date.now() - t0;
 }
@@ -137,7 +168,7 @@ function failureKind(error) {
   const name = String(error && error.name || "");
   const message = String(error && error.message || error || "");
   if (name === "TimeoutError" || name === "AbortError" || /aborted|timeout/i.test(message)) return "tooSlow";
-  if (/^ollama \d+/.test(message)) return "refused";
+  if (/^(ollama|openai|anthropic) \d+/.test(message)) return "refused";
   if (/fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ECONNRESET/i.test(message)) return "unreachable";
   return "other";
 }
@@ -156,10 +187,18 @@ const headers = () => ({ "content-type": "application/json", ...(cfg.mode === "r
 const pauseWords = () => String(cfg.pauseWhenLoaded || "").split(",").map((v) => v.trim().toLowerCase()).filter(Boolean);
 // Settings as the dashboard sees them: the key itself is never sent back.
 function publicSettings() {
-  return { ...cfg, apiKey: cfg.apiKey ? KEY_MASK : "", localUrl: LOCAL_OLLAMA_URL, url: ollamaUrl() };
+  return { ...cfg, apiKey: cfg.apiKey ? KEY_MASK : "", localUrl: LOCAL_OLLAMA_URL, url: serverUrl(), providers: providers.PROVIDERS,
+    defaultUrls: providers.DEFAULT_URLS };
 }
 const CORP_STRATEGY_MS = 15 * 60_000;
 const BANTER_MS = 20 * 60_000;
+// Bots do not banter over a player who is talking: they wait this long after
+// the last thing a player said in that system.
+const BANTER_QUIET_MS = 3 * 60_000;
+// Corporation guides grow at most this often, a couple of corporations at a time.
+const GUIDE_MS = Number(process.env.BRAIN_GUIDE_MS) || 30 * 60_000;
+const GUIDE_BATCH = 2;
+const GUIDE_MIN_EVENTS = 4;
 const GANG_CALL_MS = 30_000;
 const DECISION_BATCH = 20;
 const PRIORITY_IDS = ["economy", "logistics", "planetary", "security", "patrols", "wars", "sovereignty", "stations", "ships"];
@@ -171,7 +210,17 @@ const state = {
   paused: false, pausedBy: null, pending: [], thinking: false,
   lastCorpStrategyAt: 0, lastJobsAt: 0, lastBanterBySystem: new Map(), lastGangCall: new Map(), decided: 0,
   manualPause: false, recentLines: [], recentDecisions: [], filtered: 0, personasPending: new Set(),
+  voices: new Map(), lastGuideAt: 0, guidesVersion: 0, guidesSent: -1, guidesGrown: 0,
 };
+
+// A corporation's own guide text, as the server last sent it.
+function rememberVoice(corporationID, text) {
+  const id = Number(corporationID) || 0;
+  if (!id) return;
+  const value = String(text || "").trim().slice(0, 1500);
+  if (value) state.voices.set(id, value); else state.voices.delete(id);
+  if (state.voices.size > 5_000) state.voices.delete(state.voices.keys().next().value);
+}
 
 function remember(list, entry, limit = 40) {
   list.push({ at: new Date().toISOString(), ...entry });
@@ -201,6 +250,7 @@ function prompt(event) {
   ].filter(Boolean).join("\n");
 }
 
+// Ollama-only calls (pull, loaded models); words go through complete().
 async function ollama(path, body, timeoutMs) {
   const response = await fetch(`${ollamaUrl()}${path}`, {
     method: "POST",
@@ -225,27 +275,38 @@ function memoryFor(event) {
     persona: memory.persona(event.characterID),
     relation: playerID ? memory.relation(event.characterID, playerID, c.allied === true) : (c.allied ? { kind: "ally" } : null),
     conversation: playerID ? memory.conversation(event.characterID, playerID) : [],
+    gossip: playerID ? memory.gossipAbout(playerID, 4) : [],
     intel: event.persona && event.persona.corporationID ? memory.corpIntel(event.persona.corporationID, 3) : [],
   };
+}
+
+// The system prompt for a corporation: its leadership's guide (sent by the
+// server with each event and snapshot) and the lessons learned here.
+function guideFor(corporationID) {
+  const id = Number(corporationID) || 0;
+  return { voice: id ? state.voices.get(id) || "" : "", lessons: id ? memory.corpGuide(id).lessons : [] };
 }
 
 async function writeLine(event) {
   ensurePersona(event);
   const model = chatModel();
-  let result;
+  const corporationID = Number(event.persona && event.persona.corporationID) || 0;
+  if (corporationID && typeof event.voice === "string") rememberVoice(corporationID, event.voice);
+  let response;
   try {
-    result = await ollama("/api/generate", {
+    response = await complete({
       model,
+      system: prompts.systemPrompt(guideFor(corporationID)),
       prompt: prompts.chatPrompt(event, memoryFor(event)),
-      stream: false,
-      options: { num_predict: 64, temperature: 0.95, top_p: 0.9 },
-      keep_alive: cfg.keepAlive,
-    }, cfg.lineTimeoutMs);
+      maxTokens: 64,
+      temperature: 0.95,
+      timeoutMs: cfg.lineTimeoutMs,
+    });
   } catch (error) {
     noteFailure("chat line", model, error);
     return "";
   }
-  const text = clean(result && result.response);
+  const text = clean(response);
   if (!text) return "";
   if (!filter.allowed(text)) {
     state.filtered += 1;
@@ -273,12 +334,42 @@ function ensurePersona(event) {
 }
 
 // Game events the server reports: they feed memory and the threat rules.
+function corporationOf(event) {
+  const direct = Number(event.corporationID) || 0;
+  if (direct) return direct;
+  const bot = ((state.lastSnapshot && state.lastSnapshot.bots) || []).find((entry) => entry.characterID === Number(event.characterID));
+  return bot ? Number(bot.corporationID) || 0 : 0;
+}
+
 function learn(events) {
   for (const event of events) {
-    if (event.type === "attacked" && event.attackerCharacterID) memory.attacked(event.characterID, event.attackerCharacterID, event.attackerName);
-    if (event.type === "loss" && event.killerCharacterID) memory.killedBy(event.characterID, event.killerCharacterID, event.killerName);
-    if (event.type === "kill" && event.victimCharacterID) memory.killed(event.characterID, event.victimCharacterID, event.victimName);
-    if (event.type === "sighting" && event.corporationID) memory.sighting(event.corporationID, event.playerCharacterID, event.playerName, event.systemID);
+    const corporationID = corporationOf(event);
+    const who = (event.persona && event.persona.name) || event.botName || "a pilot";
+    if (event.type === "attacked" && event.attackerCharacterID) {
+      memory.attacked(event.characterID, event.attackerCharacterID, event.attackerName);
+      memory.corpLog(corporationID, `${who} was attacked by ${event.attackerName || "a pilot"}${event.systemName ? ` in ${event.systemName}` : ""}.`);
+    }
+    if (event.type === "loss" && event.killerCharacterID) {
+      memory.killedBy(event.characterID, event.killerCharacterID, event.killerName);
+      memory.corpLog(corporationID, `${who} lost a ship to ${event.killerName || "a pilot"}.`);
+    }
+    if (event.type === "kill" && event.victimCharacterID) {
+      memory.killed(event.characterID, event.victimCharacterID, event.victimName);
+      memory.corpLog(corporationID, `${who} killed ${event.victimName || "a pilot"}.`);
+    }
+    if (event.type === "sighting" && event.corporationID) {
+      memory.sighting(event.corporationID, event.playerCharacterID, event.playerName, event.systemID);
+      memory.corpLog(event.corporationID, `Hostile ${event.playerName || "pilot"} was seen near home.`);
+    }
+    if (event.type === "player-name" && event.playerCharacterID) {
+      memory.notePlayer(event.playerCharacterID, event.characterName);
+      memory.callMe(event.playerCharacterID, event.name || "");
+    }
+    if (event.type === "corp-voice" && event.corporationID) rememberVoice(event.corporationID, event.voice);
+    if (event.type === "corp-guide-forget" && event.corporationID) {
+      memory.forgetCorpGuide(event.corporationID);
+      state.guidesVersion += 1;
+    }
   }
 }
 
@@ -341,13 +432,10 @@ function decide(events, snapshot) {
 // ---------------------------------------------------------------- thinking
 
 // Ask the model for JSON; null when it cannot answer in time or well.
-async function askJSON(promptText, maxTokens) {
+async function askJSON(promptText, maxTokens, system = prompts.BASE_SYSTEM) {
   if (isPaused()) return null;
-  const result = await ollama("/api/generate", {
-    model: activeModel(), prompt: promptText, stream: false, format: "json",
-    options: { num_predict: maxTokens, temperature: 0.4 }, keep_alive: cfg.keepAlive,
-  }, cfg.decisionTimeoutMs);
-  try { return JSON.parse(String(result && result.response || "")); } catch (_) { return null; }
+  const text = await complete({ system, prompt: promptText, maxTokens, temperature: 0.4, json: true, timeoutMs: cfg.decisionTimeoutMs });
+  return providers.parseJSON(text);
 }
 
 // The next job for idle bots near players.
@@ -412,9 +500,9 @@ async function gangCalls(snapshot) {
       "You are the fleet commander of a small EVE Online gang fighting players.",
       `Gang: ${JSON.stringify({ purpose: gang.purpose, members: gang.members, tank: gang.tank, losses: gang.losses, primary: gang.primary })}.`,
       `Enemies on grid: ${JSON.stringify(gang.enemies)}.`,
-      "Pick the primary (an enemy entityID) and say whether to retreat (true only when losing badly).",
+      "Pick the primary (an enemy entityID) and say whether to retreat (true only when losing badly, or when your corporation's rules say to leave).",
       'Answer JSON only: {"primary":123,"retreat":false}',
-    ].join("\n"), 120);
+    ].join("\n"), 120, prompts.systemPrompt(guideFor(gang.corporationID)));
     if (!answer) continue;
     if (Number(answer.primary) > 0 && gang.enemies.some((enemy) => enemy.entityID === Number(answer.primary))) {
       state.pending.push({ type: "gang-primary", gangID: gang.id, targetEntityID: Number(answer.primary) });
@@ -438,19 +526,76 @@ async function banter(snapshot) {
   }
   for (const [systemID, bots] of bySystem) {
     if (bots.length < 2 || Date.now() - Number(state.lastBanterBySystem.get(systemID) || 0) < BANTER_MS) continue;
+    const here = (snapshot.players || []).filter((p) => p.systemID === systemID);
+    // A player who is talking gets answered, not talked over.
+    if (here.some((p) => Number.isFinite(Number(p.lastSpokeAgoMs)) && Number(p.lastSpokeAgoMs) < BANTER_QUIET_MS)) continue;
     state.lastBanterBySystem.set(systemID, Date.now());
     const [a, b] = bots.sort(() => Math.random() - 0.5);
-    const answer = await askJSON([
-      `Two EVE Online pilots chat in local. ${a.name} (${a.specialty}, doing ${a.job ? a.job.kind : "nothing"}) and ${b.name} (${b.specialty}, doing ${b.job ? b.job.kind : "nothing"}).`,
-      "Write a two-line exchange, casual player banter, under 100 characters each, no slurs.",
-      'Answer JSON only: {"first":"...","second":"..."}',
-    ].join("\n"), 120);
+    // Half the time, with a player in local, they talk about that player.
+    const subject = here.length && Math.random() < 0.5 ? here[Math.floor(Math.random() * here.length)] : null;
+    const player = subject ? {
+      characterID: subject.characterID,
+      name: memory.preferred(subject.characterID) || subject.name || memory.playerName(subject.characterID) || "that pilot",
+      facts: playerFacts(subject.characterID, [a, b]),
+    } : null;
+    const answer = await askJSON(prompts.banterPrompt(a, b, { past: memory.conversation(a.characterID, b.characterID), player }),
+      120, prompts.systemPrompt(guideFor(a.corporationID)));
+    const spoken = [];
     for (const [who, text] of [[a, answer && answer.first], [b, answer && answer.second]]) {
       const line = clean(text);
       if (!line || !filter.allowed(line)) continue;
+      spoken.push([who, line]);
       state.pending.push({ type: "say", characterID: who.characterID, text: line });
-      remember(state.recentLines, { characterID: who.characterID, name: who.name, kind: "banter", text: line });
+      remember(state.recentLines, { characterID: who.characterID, name: who.name, kind: player ? "gossip" : "banter", text: line });
     }
+    // Both remember the exchange; talk about a player is kept as gossip.
+    for (const [who, line] of spoken) {
+      memory.said(a.characterID, b.characterID, who.name, line);
+      memory.said(b.characterID, a.characterID, who.name, line);
+      if (player) memory.gossip(player.characterID, who.characterID, who.name, line);
+    }
+  }
+}
+
+// What two bots know about a player, in plain words.
+function playerFacts(playerID, bots) {
+  const facts = [];
+  const preferredName = memory.preferred(playerID);
+  if (preferredName) facts.push(`They asked to be called ${preferredName}.`);
+  for (const bot of bots) {
+    const relation = memory.relation(bot.characterID, playerID);
+    if (relation.kind === "attacked") facts.push(`They attacked ${bot.name} ${relation.attacks} time(s).`);
+    if (relation.kind === "defeated") facts.push(`They killed ${bot.name} ${relation.killedBy} time(s).`);
+    if (relation.kind === "victor") facts.push(`${bot.name} killed them ${relation.kills} time(s).`);
+    const talk = memory.conversation(bot.characterID, playerID).slice(-2);
+    for (const line of talk) facts.push(`${line.from === "you" ? bot.name : line.from} said to ${line.from === "you" ? "them" : bot.name}: "${line.text}"`);
+  }
+  for (const line of memory.gossipAbout(playerID, 2)) facts.push(`${line.from} said: "${line.text}"`);
+  return facts.slice(0, 8);
+}
+
+// Each corporation's guide grows from what it went through: a couple of
+// corporations every half hour, the ones with the most new to learn from.
+async function growGuides(snapshot) {
+  if (Date.now() - state.lastGuideAt < GUIDE_MS) return;
+  state.lastGuideAt = Date.now();
+  const rows = new Map((snapshot.corporations || []).map((row) => [Number(row.corporationID), row]));
+  for (const id of state.voices.keys()) if (!rows.has(id)) rows.set(id, { corporationID: id });
+  const due = [...rows.values()]
+    .map((row) => ({ row, guide: memory.corpGuide(row.corporationID) }))
+    .filter(({ guide }) => guide.newSince >= GUIDE_MIN_EVENTS)
+    .sort((a, b) => b.guide.newSince - a.guide.newSince)
+    .slice(0, GUIDE_BATCH);
+  for (const { row, guide } of due) {
+    const specialties = Object.entries(row.specialties || {}).sort((a, b) => b[1] - a[1]);
+    const answer = await askJSON(prompts.guidePrompt({ ...row, name: row.name, specialty: specialties[0] && specialties[0][0], voice: state.voices.get(Number(row.corporationID)) }, guide), 500);
+    const lessons = (answer && Array.isArray(answer.lessons) ? answer.lessons : [])
+      .map((lesson) => clean(lesson)).filter((lesson) => lesson && filter.allowed(lesson)).slice(0, 8);
+    if (!lessons.length) continue;
+    memory.setCorpLessons(row.corporationID, lessons);
+    state.guidesVersion += 1;
+    state.guidesGrown += 1;
+    remember(state.recentDecisions, { type: "corp-guide", corporationID: Number(row.corporationID), priorityIDs: lessons.slice(0, 2) });
   }
 }
 
@@ -468,6 +613,7 @@ async function think(snapshot) {
     }
     await gangCalls(snapshot);
     await banter(snapshot);
+    await growGuides(snapshot);
   } catch (error) {
     noteFailure("decision", activeModel(), error);
   } finally {
@@ -478,6 +624,8 @@ async function think(snapshot) {
 
 // Go quiet while another model (gemma4 by default) is loaded on the GPU.
 async function checkPause() {
+  // Only a shared Ollama GPU can be taken by another model.
+  if (!isOllama()) { state.paused = false; state.pausedBy = null; return; }
   try {
     const loaded = await fetch(`${ollamaUrl()}/api/ps`, { headers: headers(), signal: AbortSignal.timeout(5_000) }).then((r) => r.json());
     const names = (loaded.models || []).map((m) => String(m.name || m.model || "").toLowerCase());
@@ -493,6 +641,7 @@ async function handleEvents(body) {
   const events = Array.isArray(body && body.events) ? body.events.slice(0, 64) : [];
   learn(events);
   if (body && body.snapshot) {
+    for (const [id, voice] of Object.entries(body.snapshot.voices || {})) rememberVoice(id, voice);
     state.lastSnapshot = body.snapshot;
     think(body.snapshot).catch(() => {});
   }
@@ -507,13 +656,17 @@ async function handleEvents(body) {
   const lines = finishedLines.splice(0).filter((line) => Date.now() - line.at < 60_000).map(({ eventID, text }) => ({ eventID, text }));
   state.served += lines.length;
   const commands = [...decide(events, state.lastSnapshot), ...state.pending.splice(0, 400)];
-  return { lines, commands, brain: { online: state.modelReady && !isPaused(), pausedBy: state.manualPause ? "dashboard" : state.pausedBy } };
+  // The learned guides go back to the server when they change (for the
+  // corporation's chat command and the dashboard).
+  const guides = state.guidesSent !== state.guidesVersion ? memory.guides() : undefined;
+  state.guidesSent = state.guidesVersion;
+  return { lines, commands, ...(guides ? { guides } : {}), brain: { online: state.modelReady && !isPaused(), pausedBy: state.manualPause ? "dashboard" : state.pausedBy, provider: cfg.provider || "ollama" } };
 }
 
 // The dashboard's view of the brain.
 function overview() {
   return {
-    model: activeModel(), chatModel: activeModel(), activeReason: state.activeReason || "", decisionModel: cfg.model, ollama: ollamaUrl(), mode: cfg.mode, modelReady: state.modelReady, lastError: state.lastError || null,
+    model: activeModel(), chatModel: activeModel(), activeReason: state.activeReason || "", decisionModel: cfg.model, ollama: serverUrl(), provider: cfg.provider || "ollama", mode: cfg.mode, modelReady: state.modelReady, lastError: state.lastError || null,
     online: state.modelReady && !isPaused(), paused: isPaused(), pausedBy: state.manualPause ? "dashboard" : state.pausedBy,
     served: state.served, decided: state.decided, filtered: state.filtered, failed: state.failed, pending: state.pending.length,
     failures: state.failures, lastFailure: state.lastFailure, configuredChatModel: cfg.chatModel || cfg.model,
@@ -522,78 +675,90 @@ function overview() {
     recentLines: state.recentLines.slice(-25).reverse(),
     recentDecisions: state.recentDecisions.slice(-25).reverse(),
     grudges: memory.topGrudges(20),
+    guides: memory.guides().slice(0, 50), guidesGrown: state.guidesGrown, voices: state.voices.size,
   };
 }
 
 
 async function testServer(body = {}) {
+  const provider = providers.PROVIDERS.includes(body.provider) ? body.provider : (cfg.provider || "ollama");
   const mode = body.mode === "remote" ? "remote" : body.mode === "local" ? "local" : cfg.mode;
-  const url = mode === "remote" ? String(body.remoteUrl || cfg.remoteUrl || "").trim().replace(/\/+$/, "") : LOCAL_OLLAMA_URL;
   const key = typeof body.apiKey === "string" && body.apiKey !== KEY_MASK ? body.apiKey.trim() : cfg.apiKey;
-  if (!/^https?:\/\/.+/i.test(url)) return { ok: false, mode, url, error: "Enter an http(s) address." };
+  const url = provider === "ollama"
+    ? (mode === "remote" ? String(body.remoteUrl || cfg.remoteUrl || "").trim().replace(/\/+$/, "") : LOCAL_OLLAMA_URL)
+    : providers.baseUrl({ provider, url: typeof body.apiUrl === "string" ? body.apiUrl : cfg.apiUrl });
+  const where = { provider, url, apiKey: provider === "ollama" && mode !== "remote" ? "" : key };
+  if (!/^https?:\/\/.+/i.test(url)) return { ok: false, provider, mode, url, error: "Enter an http(s) address." };
+  // The Claude API and OpenAI's own need a key; a local OpenAI-compatible
+  // server (vLLM, LM Studio, llama.cpp) often does not.
+  if (!key && (provider === "anthropic" || url === providers.DEFAULT_URLS.openai)) return { ok: false, provider, mode, url, error: "This provider needs an API key." };
   const started = Date.now();
+  let models = [];
+  let listError = "";
   try {
-    const response = await fetch(`${url}/api/tags`, {
-      headers: { "content-type": "application/json", ...(mode === "remote" && key ? { authorization: `Bearer ${key}` } : {}) },
-      signal: AbortSignal.timeout(8_000),
-    });
-    if (!response.ok) return { ok: false, mode, url, ms: Date.now() - started, error: `answered ${response.status}${response.status === 401 || response.status === 403 ? " (check the API key)" : ""}` };
-    const tags = await response.json();
-    const models = (tags.models || []).map((m) => String(m.name || m.model || "")).filter(Boolean).sort();
-    // How long each chosen model takes to say one word, cold or warm: a chat
-    // model slower than the line timeout means bots fall back to built-in lines.
-    const timings = [];
-    const wanted = [...new Set([body.model || cfg.model, body.chatModel || cfg.chatModel || body.model || cfg.model].filter(Boolean))];
-    for (const name of wanted) {
-      if (!models.some((m) => m.startsWith(name))) { timings.push({ model: name, ok: false, error: "not on this server" }); continue; }
-      const t0 = Date.now();
-      try {
-        const answer = await fetch(`${url}/api/generate`, {
-          method: "POST",
-          headers: { "content-type": "application/json", ...(mode === "remote" && key ? { authorization: `Bearer ${key}` } : {}) },
-          body: JSON.stringify({ model: name, prompt: "o7", stream: false, options: { num_predict: 4 }, keep_alive: cfg.keepAlive }),
-          signal: AbortSignal.timeout(60_000),
-        });
-        timings.push({ model: name, ok: answer.ok, ms: Date.now() - t0, ...(answer.ok ? {} : { error: `answered ${answer.status}` }) });
-        if (answer.ok && url === ollamaUrl()) noteSpeed(name, Date.now() - t0);
-      } catch (error) {
-        timings.push({ model: name, ok: false, ms: Date.now() - t0, error: error.message });
-      }
-    }
-    const fastest = timings.filter((row) => row.ok).sort((a, b) => a.ms - b.ms)[0];
-    if (fastest && url === ollamaUrl() && modelCandidates().includes(fastest.model)) pickActive("the fastest on Test connection", fastest.model);
-    return { ok: true, mode, url, ms: Date.now() - started, models, timings, lineTimeoutMs: cfg.lineTimeoutMs, using: activeModel() };
+    models = (await providers.listModels(where, 8_000)).map((m) => m.name).sort();
   } catch (error) {
-    return { ok: false, mode, url, ms: Date.now() - started,
-      error: mode === "local" ? `${error.message}. Is the local Ollama container running? (COMPOSE_PROFILES=local-brain or local-brain-gpu in .env, then rebuild)` : error.message };
+    // An OpenAI-compatible server without a model list can still answer.
+    if (provider === "ollama" || /401|403/.test(String(error.message))) {
+      return { ok: false, provider, mode, url, ms: Date.now() - started,
+        error: provider === "ollama" && mode === "local" ? `${error.message}. Is the local Ollama container running? (COMPOSE_PROFILES=local-brain or local-brain-gpu in .env, then rebuild)` : error.message };
+    }
+    listError = error.message;
   }
+  // How long each chosen model takes to say one word: a model slower than the
+  // line timeout means bots fall back to built-in lines.
+  const timings = [];
+  const fallbackModel = provider === "anthropic" ? ANTHROPIC_DEFAULT_MODEL : cfg.model;
+  const wanted = [...new Set([body.model || fallbackModel, body.chatModel || cfg.chatModel || body.model || fallbackModel].filter(Boolean))];
+  for (const name of wanted) {
+    if (models.length && !models.some((m) => m.startsWith(name))) { timings.push({ model: name, ok: false, error: "not on this server" }); continue; }
+    const t0 = Date.now();
+    try {
+      await providers.generate(where, { model: name, prompt: "o7", maxTokens: 4, timeoutMs: 60_000, keepAlive: provider === "ollama" ? cfg.keepAlive : undefined });
+      timings.push({ model: name, ok: true, ms: Date.now() - t0 });
+      if (url === serverUrl()) noteSpeed(name, Date.now() - t0);
+    } catch (error) {
+      timings.push({ model: name, ok: false, ms: Date.now() - t0, error: error.message });
+    }
+  }
+  const fastest = timings.filter((row) => row.ok).sort((a, b) => a.ms - b.ms)[0];
+  if (fastest && url === serverUrl() && modelCandidates().includes(fastest.model)) pickActive("the fastest on Test connection", fastest.model);
+  const ok = timings.some((row) => row.ok) || (models.length > 0 && !timings.length);
+  return { ok, provider, mode, url, ms: Date.now() - started, models, timings, lineTimeoutMs: cfg.lineTimeoutMs, using: activeModel(),
+    ...(listError ? { note: `No model list (${listError}).` } : {}), ...(ok ? {} : { error: (timings[0] && timings[0].error) || listError || "no answer" }) };
 }
 
 async function ensureModel() {
   if (state.pulling) return;
   state.pulling = true;
   try {
-    const tags = await fetch(`${ollamaUrl()}/api/tags`, { headers: headers(), signal: AbortSignal.timeout(5_000) }).then((r) => r.json());
-    for (const name of modelCandidates()) {
-      const have = (tags.models || []).some((m) => String(m.name || "").startsWith(name));
-      if (!have && cfg.pullModel && cfg.mode === "local") {
-        console.log(`[brain] pulling ${name} ...`);
-        await ollama("/api/pull", { name, stream: false }, 60 * 60_000);
+    let listed = [];
+    try { listed = await providers.listModels(target(), 8_000); } catch (error) {
+      // Ollama must answer; an API without a model list is tried directly.
+      if (isOllama()) throw error;
+      listed = [];
+    }
+    if (isOllama()) {
+      for (const name of modelCandidates()) {
+        const have = listed.some((m) => m.name.startsWith(name));
+        if (!have && cfg.pullModel && cfg.mode === "local") {
+          console.log(`[brain] pulling ${name} ...`);
+          await ollama("/api/pull", { name, stream: false }, 60 * 60_000);
+        }
       }
     }
     // One model for everything: the smaller of the two on disk, unless Test
-    // connection already timed them.
+    // connection already timed them (APIs give no sizes: the first is used).
     if (!state.activeModel) {
-      const sizes = new Map((tags.models || []).map((m) => [String(m.name || m.model || ""), Number(m.size) || 0]));
-      const sizeOf = (name) => { for (const [key, size] of sizes) if (key.startsWith(name)) return size; return 0; };
-      const present = modelCandidates().filter((name) => sizeOf(name) > 0);
+      const sizeOf = (name) => { for (const m of listed) if (m.name.startsWith(name)) return m.size || 1; return 0; };
+      const present = isOllama() ? modelCandidates().filter((name) => sizeOf(name) > 0) : modelCandidates();
       const smallest = present.sort((a, b) => sizeOf(a) - sizeOf(b))[0] || cfg.model;
       pickActive(present.length > 1 ? "the smaller model" : "the only model", smallest);
     }
     // Warm it so the first line is fast.
     await timeModel(activeModel(), 300_000);
     state.modelReady = true;
-    console.log(`[brain] model ${activeModel()} ready on ${cfg.mode} Ollama (${speed.get(activeModel()).ms} ms)`);
+    console.log(`[brain] model ${activeModel()} ready on ${isOllama() ? `${cfg.mode} Ollama` : cfg.provider} (${speed.get(activeModel()).ms} ms)`);
   } catch (error) {
     state.lastError = String(error.message || error).slice(0, 200);
     console.log(`[brain] model not ready yet: ${error.message}; retrying in 30 s`);
@@ -609,7 +774,7 @@ const server = http.createServer((request, response) => {
     response.end(JSON.stringify(payload));
   };
   if (request.method === "GET" && request.url === "/health") {
-    return send(200, { ok: true, model: cfg.model, mode: cfg.mode, ollama: ollamaUrl(), modelReady: state.modelReady, paused: state.paused, pausedBy: state.pausedBy,
+    return send(200, { ok: true, model: cfg.model, provider: cfg.provider || "ollama", mode: cfg.mode, ollama: serverUrl(), modelReady: state.modelReady, paused: state.paused, pausedBy: state.pausedBy,
       served: state.served, decided: state.decided, pending: state.pending.length, failed: state.failed });
   }
   if (request.method === "GET" && request.url === "/v1/overview") return send(200, overview());
@@ -670,7 +835,7 @@ const server = http.createServer((request, response) => {
 });
 
 if (require.main === module) {
-  server.listen(PORT, "0.0.0.0", () => console.log(`[brain] listening on ${PORT}, model ${cfg.model} on ${cfg.mode} Ollama`));
+  server.listen(PORT, "0.0.0.0", () => console.log(`[brain] listening on ${PORT}, model ${cfg.model} on ${isOllama() ? `${cfg.mode} Ollama` : cfg.provider}`));
   memory.load();
   setInterval(() => memory.save(), 30_000).unref();
   for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => { memory.save(true); process.exit(0); });
@@ -679,5 +844,5 @@ if (require.main === module) {
   setInterval(checkPause, 30_000).unref();
 }
 
-module.exports = { prompt, clean, decide, handleEvents, checkPause, chooseJobs, corpStrategy, banter, overview, learn, memoryFor, state,
+module.exports = { prompt, clean, decide, handleEvents, checkPause, chooseJobs, corpStrategy, banter, growGuides, playerFacts, overview, learn, memoryFor, state, target, complete,
   settings: { cfg, normalizeSettings, defaults, publicSettings, saveSettings, loadSettings, testServer, LOCAL_OLLAMA_URL } };

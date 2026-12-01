@@ -367,7 +367,10 @@ function droneStacks(bot, shipID, wantMining) {
 
 function weaponModules(items) {
   const fitting = deps.fitting();
-  return items.filter((item) => HIGH_SLOT_FLAGS.includes(Number(item.flagID)) && fitting.isFittedModuleItem(item))
+  // Offline weapons cannot fire (the server refuses them); the combat step
+  // brings them online first (playerBotModuleOnlineRuntime).
+  return items.filter((item) => HIGH_SLOT_FLAGS.includes(Number(item.flagID)) && fitting.isFittedModuleItem(item) &&
+    fitting.isEffectivelyOnlineModule(item))
     .map((item) => ({ item, effect: weaponEffectName(item.typeID) }))
     .filter((entry) => entry.effect);
 }

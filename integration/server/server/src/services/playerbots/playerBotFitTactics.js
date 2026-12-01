@@ -911,6 +911,9 @@ function engageTactical(bot, context = {}) {
   const targetID = Number(target && target.itemID) || 0;
   if (!bot || !session || !scene || !shipID || !targetID) return null;
 
+  // Offline guns are skipped below, so bring them online first
+  // (playerBotModuleOnlineRuntime): offline weapons left pilots on drones only.
+  try { require("./playerBotModuleOnlineRuntime").ensureShipModulesOnline(bot, session, shipID); } catch (_) { /* skipped while offline */ }
   const cap = getShipCapabilities(bot.characterID, shipID);
   const scrambled = Number(entity.warpScrambleStatus) > 0;
 

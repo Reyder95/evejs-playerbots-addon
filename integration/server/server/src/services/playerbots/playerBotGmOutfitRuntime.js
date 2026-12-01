@@ -148,7 +148,13 @@ function plan(bot) {
     let fit = null;
     try {
       const current = deps.catalog().ladderRungFor(bot, role, character.shipTypeID);
-      if (current) {
+      // Killmail fits can carry faction and officer modules: keep the bill sane.
+      const accept = (rung) => Boolean(rung) && costOf(rung) <= CATALOG_CAPS[role];
+      // A fit that breaks the corporation's ship style is replaced by a styled
+      // one; with none to hand, the pilot keeps (and restocks) what it flies.
+      const offStyle = Boolean(current && typeof deps.catalog().offStyle === "function" && deps.catalog().offStyle(bot, role, current));
+      const styled = typeof deps.catalog().styledPick === "function" ? deps.catalog().styledPick(bot, role, { accept }) : null;
+      if (current && (!offStyle || !styled)) {
         // Already in one: restock what is missing straight into the hangar
         // (faction and officer parts are often not on the market).
         if (deps.operations().hasRoleShipFit(bot, role, { allowPartialDrones: true })) return null;
@@ -156,9 +162,9 @@ function plan(bot) {
         if (!missingParts(bot, current, stationID).size) return null;
         return { role, rung: current, stationID, catalog: true, restock: true };
       }
-      // Killmail fits can carry faction and officer modules: keep the bill sane.
-      const accept = (rung) => Boolean(rung) && costOf(rung) <= CATALOG_CAPS[role];
-      if (role === "security" || role === "piracy") {
+      // The corporation's ship style, at whatever tier its hulls are.
+      fit = styled;
+      if (!fit && (role === "security" || role === "piracy")) {
         // The doctrine: tier 5 for half, 4 for a third, 3 for the rest.
         const roll = hash(`${bot.characterID}:rung`) % 100;
         for (const tier of roll < 50 ? [5, 4, 3] : roll < 85 ? [4, 3] : [3, 2]) {

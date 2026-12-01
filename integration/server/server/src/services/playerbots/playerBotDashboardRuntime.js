@@ -1232,6 +1232,16 @@ function createPlayerBotDashboardRuntime(options = {}) {
       const info = depositRuntime.describeSettings(id);
       deposit = { enabled: Boolean(info.enabled), explicit: Boolean(info.explicit), label: String(info.label || ""), target: String(info.target || ""), division: Number(info.division) || 0 };
     } catch { deposit = null; }
+    // What kind of ships the corporation flies, and its brain guide.
+    let shipStyles = null;
+    try {
+      const styles = require("./playerBotCorpShipStylesRuntime");
+      shipStyles = { current: styles.describe(id), jobs: styles.JOBS.slice(),
+        makers: Object.entries(styles.MAKERS).map(([key, value]) => ({ id: key, label: value.label })),
+        weapons: Object.entries(styles.WEAPONS).map(([key, value]) => ({ id: key, label: value.label })) };
+    } catch { shipStyles = null; }
+    let voice = null;
+    try { voice = require("./playerBotCorpVoiceRuntime").describe(id); } catch { voice = null; }
     const ownStationID = positiveInteger(record.stationID);
     return {
       generatedAt: current.generatedAt,
@@ -1249,6 +1259,8 @@ function createPlayerBotDashboardRuntime(options = {}) {
         systemName: systemInfo(structure.solarSystemID).name,
       })),
       deposit,
+      shipStyles,
+      voice,
       orders,
       log,
       autowork: autoworkCache,

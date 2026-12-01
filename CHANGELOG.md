@@ -3,6 +3,59 @@
 Newest first. The Docker add-on keeps the upstream version number (0.2.152);
 the Windows launcher package adds a fourth number for its own releases.
 
+## Unreleased: bots fight with their guns, remember players, and corporations choose their ships
+
+- **Security pilots fire their guns again.** Pilots whose guns had gone
+  offline fought with drones only: the combat code quietly skipped offline
+  weapons. Pilots now bring offline guns, launchers and tackle back online in
+  space, the way a player would (`playerBotModuleOnlineRuntime.js`). When the
+  server refuses (onlining in space needs a nearly full capacitor, an
+  undamaged module, its skills, CPU and powergrid), the pilot keeps fighting
+  with drones, the reason is logged once per module every half hour, and the
+  ship is refitted when it docks.
+- **Miners stop firing offline lasers.** Miners brought offline lasers back
+  online too; when they will not come online, the miner goes home to refit
+  instead of retrying lasers the server refuses every few seconds
+  (`MODULE_NOT_ONLINE` in the logs).
+- **Corporations choose what kind of ships they fly.** A CEO (or staff, or
+  the dashboard's Corporations page) names, per job, the ship makers and
+  weapons the corporation flies: `/bots corp ships set security concord`,
+  `/bots corp ships set combat caldari missiles`. Makers: Amarr, Caldari,
+  Gallente, Minmatar, CONCORD, empire navy, Guristas, Serpentis, Angel Cartel,
+  Blood Raiders, Sansha, Mordu's Legion, Sisters of EVE, Triglavian, EDENCOM
+  and ORE; weapons: drones, missiles, projectiles, hybrids, lasers (or one
+  turret type). Pilots get real community fits on those hulls, with the
+  charges they were flown with, and train the skills those exact fits need.
+  Pilots switch at their next refit as skills and wallets allow; where no
+  fit of the style exists, the usual doctrine keeps everyone flying.
+- **Each corporation has a brain guide that grows.** A corporation's
+  leadership can write how its pilots talk to each other and to strangers
+  and how they handle danger (`/bots corp voice set ...`, or the
+  Corporations page). The brain also learns lessons for every corporation
+  from its losses, kills, fights and sightings, every half hour for the two
+  corporations with the most to learn from, and keeps them. Chat lines,
+  banter and fleet calls in a fight follow both. The Brain page lists what
+  it learned; `/bots corp voice forget` starts over. Guides pass the slur
+  filter.
+- **Bots remember players.** A player who says "call me Luna" in local, corp
+  chat or a private message is called that by every bot from then on ("call
+  me by my name" goes back). Bots remember their banter with each other and
+  pick it up next time, and half the banter near a player is now gossip about
+  that player: what they remember of them and what others said. A bot asked
+  about that player later knows the gossip.
+- **Replies that match what was said.** A bot chiming in on local talk now
+  stays quiet when the brain has no answer in time, instead of a stock line
+  that ignored what the player said. Called by name or sent a private
+  message, it still answers, honestly: "one sec, busy here". Short common
+  words in a bot's name ("Iron", "Sun") no longer count as calling it; its
+  full name, or a first or last name used to address it, does. Bots wait
+  three minutes after a player last spoke before they banter over them.
+- **The brain works with OpenAI-compatible APIs and the Claude API**, as
+  well as Ollama. Pick the provider on the Brain page (or `BRAIN_PROVIDER`,
+  `BRAIN_API_URL`, `BRAIN_API_KEY`); Test connection lists the models. It
+  still runs one model for everything. API keys stay in your `.env` or the
+  brain's volume, never in the add-on.
+
 ## Unreleased: bots are heard in local
 
 - **No more log-in rush half an hour after a restart.** After a restart,

@@ -392,6 +392,8 @@ function step(bot, targetEntityID, options = {}) {
   if (!target) return { handled: false };
   try {
     if (outOfSight(bot, attached, target)) return { handled: true, outOfSight: true };
+    // Offline guns and tackle cannot fire: bring them online first.
+    try { require("./playerBotModuleOnlineRuntime").ensureShipModulesOnline(bot, attached.session, attached.entity.itemID); } catch (_) { /* skipped while offline */ }
     let profile = deps.ranges().profile(bot, attached.entity.itemID, attached.entity);
     const modules = fittedModules(bot, attached.entity.itemID);
     const role = roleOf(bot, attached.entity.itemID, profile);

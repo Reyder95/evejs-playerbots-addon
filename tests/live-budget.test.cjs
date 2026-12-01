@@ -53,7 +53,9 @@ test("scheduler: bot steps get a bigger share of each turn while no player is on
 test("brain: one model for chat and decisions, the smaller until Test times them", () => {
   const text = fs.readFileSync(path.join(__dirname, "../addons/playerbots/brain/index.js"), "utf8");
   assert.match(text, /const chatModel = activeModel;/);
-  assert.match(text, /model: activeModel\(\), prompt: promptText/);
+  // Every completion (chat, decisions, guides) goes through complete(), which uses the one active model.
+  assert.match(text, /model: activeModel\(\), \.\.\.options/);
+  assert.match(text, /const text = await complete\(\{ system, prompt: promptText/);
   assert.match(text, /pickActive\(present\.length > 1 \? "the smaller model" : "the only model", smallest\)/);
   assert.match(text, /pickActive\("the fastest on Test connection", fastest\.model\)/);
 });

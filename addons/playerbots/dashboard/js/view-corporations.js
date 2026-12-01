@@ -13,6 +13,9 @@ let roster = null;
 let priorityDraft = null;
 let priorityDirty = false;
 let hqDraft = "";
+let shipsJob = "security";
+let shipsDraft = "";
+let voiceDraft = null;
 let workMode = "auto";
 let workTrips = 1;
 let listFilter = "";
@@ -132,6 +135,45 @@ function hqHtml() {
       <p class="mb-8"><strong>${detail.deposit.enabled ? `Deposited to ${esc(detail.deposit.label)}` : "Sold on the market"}</strong> <span class="muted">${detail.deposit.explicit ? "(set by hand)" : "(automatic)"}</span></p>
       <div class="subform"><select class="field" data-deposit="mode" aria-label="Change where output goes"><option value="">Change where it goes…</option><option value="on">Deposit at HQ</option><option value="off">Sell</option><option value="auto">Automatic</option><option value="hangar">Deposit to one hangar division…</option><option value="deliveries">Deposit to Corporation Deliveries (not visible in EveJS)</option></select>
       <label class="muted">division <input class="field" type="number" min="1" max="7" value="${detail.deposit.division || 1}" data-deposit="division" class="w-60"></label></div>` : ""}
+  </div>`;
+}
+
+// What kind of ships the corporation flies, per job (real community fits).
+function shipsHtml() {
+  const info = detail.shipStyles;
+  if (!info) return `<div class="panel-head"><div><h2>${icon("ship")}Ship style</h2></div></div><div class="panel-body"><p class="muted">Not available on this server.</p></div>`;
+  const jobLabel = { all: "Every job", combat: "Combat (security, piracy, sovereignty)", security: "Security", piracy: "Piracy", mining: "Mining", hauling: "Hauling" };
+  const choices = [...info.makers.map((m) => [m.id, `${m.label} ships`]), ...info.weapons.map((w) => [w.id, `with ${w.label}`])];
+  return `<div class="panel-head"><div><h2>${icon("ship")}Ship style</h2><p>What kind of ships its pilots fly. They get real community fits on those hulls and train the skills those fits need.</p></div></div>
+  <div class="panel-body">
+    ${info.current.length ? info.current.map((row) => `<div class="strip order-row"><strong>${esc(row.text)}</strong><button class="btn small ghost" type="button" data-ships="clear" data-job="${esc(row.job)}" aria-label="Clear ${esc(row.job)}" title="Back to the usual doctrine">${icon("close", { size: 16 })}</button></div>`).join("")
+      : `<p class="muted mb-8">The usual doctrine: pilots fly what their race, skills and wallet suggest.</p>`}
+    <div class="subform">
+      <select class="field" data-ships="job" aria-label="Job">${info.jobs.map((job) => `<option value="${esc(job)}"${job === shipsJob ? " selected" : ""}>${esc(jobLabel[job] || job)}</option>`).join("")}</select>
+      <input class="field minw-280" type="text" list="ship-style-choices" data-ships="styles" placeholder="e.g. concord, or caldari missiles" value="${esc(shipsDraft)}" aria-label="Ship styles">
+      <datalist id="ship-style-choices">${choices.map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join("")}</datalist>
+      <button class="btn primary" type="button" data-ships="set">${icon("check")}<span>Set</span></button>
+    </div>
+    <p class="muted small mt-4">Makers: ${esc(info.makers.map((m) => m.id).join(", "))}. Weapons: ${esc(info.weapons.map((w) => w.id).join(", "))}. Combine a maker and a weapon, e.g. <code>gallente drones</code>. Pilots switch at their next refit.</p>
+  </div>`;
+}
+
+// The corporation's brain guide: what its leadership wrote, and what the brain learned.
+function voiceHtml() {
+  const info = detail.voice;
+  if (!info) return `<div class="panel-head"><div><h2>${icon("brain")}Brain guide</h2></div></div><div class="panel-body"><p class="muted">Not available on this server.</p></div>`;
+  const text = voiceDraft === null ? info.voice || "" : voiceDraft;
+  return `<div class="panel-head"><div><h2>${icon("brain")}Brain guide</h2><p>How this corporation's pilots talk to each other and to strangers, and how they handle danger.</p></div></div>
+  <div class="panel-body">
+    <textarea class="field" rows="5" maxlength="1200" data-voice="text" placeholder="e.g. We are polite to strangers and call each other by first names. Call for help at the first shot; leave when outnumbered three to one.">${esc(text)}</textarea>
+    <div class="subform">
+      <button class="btn primary" type="button" data-voice="set">${icon("check")}<span>Save guide</span></button>
+      ${info.voice ? `<button class="btn ghost" type="button" data-voice="clear">Clear guide</button>` : ""}
+      ${info.lessons.length ? `<button class="btn ghost" type="button" data-voice="forget">Forget what it learned</button>` : ""}
+    </div>
+    <h3 class="section-label">What the brain learned</h3>
+    ${info.lessons.length ? `<ul class="mt-4">${info.lessons.map((lesson) => `<li>${esc(lesson)}</li>`).join("")}</ul>${info.revisedAt ? `<p class="muted small">Revised ${when(new Date(info.revisedAt).toISOString())}.</p>` : ""}`
+      : `<p class="muted">Nothing yet. The brain writes lessons after the corporation has been through a few fights, losses or sightings.</p>`}
   </div>`;
 }
 
@@ -329,6 +371,8 @@ const drawDetail = coalesce(async (reloadRoster) => {
   if (!$("corp-logo").contains(document.activeElement)) $("corp-logo").innerHTML = logoHtml(c);
   replaceKeepingFocus($("corp-hq"), hqHtml());
   $("corp-prio").innerHTML = prioritiesHtml(summary.corporationPriorityOptions || []);
+  replaceKeepingFocus($("corp-ships"), shipsHtml());
+  replaceKeepingFocus($("corp-voice"), voiceHtml());
   replaceKeepingFocus($("corp-roster"), rosterHtml(roster, { specialties: c.specialties || [], selectionActions: selectionActions() }));
   $("corp-log").innerHTML = logHtml();
 });
@@ -337,7 +381,7 @@ async function runCorp(action, args, confirmText) {
   if (confirmText && !(await confirmDialog("Confirm order", confirmText, "Send order"))) return;
   try {
     const result = await corpCommand(detail.corporation.corporationID, action, args);
-    toast(result.message, "good");
+    toast(result.message, result.success === false ? "bad" : "good");
   } catch (error) {
     toast(error.message, "bad");
   }
@@ -385,7 +429,8 @@ async function renderDetail(fresh) {
       <div class="corp-tabs" id="corp-sections" data-active="${esc(detailTab)}">
         <div class="tab-overview"><div id="corp-status" class="panel"></div>
           <div class="grid-2 top"><div id="corp-orders" class="panel"></div><div id="corp-hq" class="panel"></div></div>
-          <div id="corp-prio" class="panel"></div></div>
+          <div id="corp-prio" class="panel"></div>
+          <div class="grid-2 top"><div id="corp-ships" class="panel"></div><div id="corp-voice" class="panel"></div></div></div>
         <div class="tab-pilots"><div id="corp-roster" class="panel"></div></div>
         <div class="tab-logo"><div id="corp-logo" class="panel"></div></div>
         <div class="tab-log"><div id="corp-log" class="panel"></div></div>
@@ -443,6 +488,37 @@ async function renderDetail(fresh) {
     $("corp-orders").addEventListener("change", (event) => {
       if (event.target.dataset.corpArg === "mode") workMode = event.target.value;
       if (event.target.dataset.corpArg === "trips") workTrips = Math.max(1, Math.min(20, Number(event.target.value) || 1));
+    });
+    $("corp-ships").addEventListener("click", (event) => {
+      const button = event.target.closest("[data-ships]");
+      if (!button || button.tagName !== "BUTTON") return;
+      if (button.dataset.ships === "clear") return void runCorp("ships-clear", { job: button.dataset.job }, null);
+      const styles = shipsDraft.split(/[\s,]+/).filter(Boolean);
+      if (!styles.length) return toast("Name at least one ship style, e.g. concord.", "bad");
+      shipsDraft = "";
+      void runCorp("ships-set", { job: shipsJob, styles }, null);
+    });
+    $("corp-ships").addEventListener("input", (event) => {
+      if (event.target.dataset.ships === "styles") shipsDraft = event.target.value;
+    });
+    $("corp-ships").addEventListener("change", (event) => {
+      if (event.target.dataset.ships === "job") shipsJob = event.target.value;
+    });
+    $("corp-voice").addEventListener("input", (event) => {
+      if (event.target.dataset.voice === "text") voiceDraft = event.target.value;
+    });
+    $("corp-voice").addEventListener("click", (event) => {
+      const button = event.target.closest("[data-voice]");
+      if (!button || button.tagName !== "BUTTON") return;
+      const kind = button.dataset.voice;
+      if (kind === "set") {
+        const text = String(voiceDraft === null ? (detail.voice && detail.voice.voice) || "" : voiceDraft).trim();
+        if (!text) return toast("Write the guide first.", "bad");
+        voiceDraft = null;
+        return void runCorp("voice-set", { text }, null);
+      }
+      if (kind === "clear") { voiceDraft = null; return void runCorp("voice-clear", {}, "Clear this corporation's brain guide? Its pilots go back to the brain's own judgement."); }
+      if (kind === "forget") return void runCorp("voice-forget", {}, "Forget everything the brain learned for this corporation? It starts learning again from new fights and sightings.");
     });
     $("corp-hq").addEventListener("input", (event) => {
       if (event.target.dataset.hq === "id") hqDraft = event.target.value;
