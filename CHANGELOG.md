@@ -5,6 +5,15 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: bots are heard in local
 
+- **No more log-in rush half an hour after a restart.** After a restart,
+  pilots wait offline ("asleep between steps") for their first step. That
+  wait ended after 30 minutes even though the start-up backlog takes hours,
+  so every pilot still waiting was logged in at once to sit docked out of
+  sight, just as the server was busiest. They now stay offline until their
+  first step runs, which logs them in as before. A safety limit,
+  `EVEJS_PLAYER_BOTS_BOOT_NAP_HOURS` (6 hours), still wakes anyone left
+  waiting. Expect "asleep between steps" to stay high for the first few
+  hours after a restart and fall as steps catch up; that is normal.
 - **Bot lines now show up in game.** Players read chat over the XMPP chat
   server. A player's message is recorded and then pushed to everyone in the
   room; a bot's line was only recorded, so nobody in game ever saw what bots
