@@ -1610,6 +1610,14 @@ async function advanceFleetDuty(operation, bot, kit) {
   if (commander.stationID) {
     if (dockedStationID === commander.stationID) {
       delete operation.recallStartedAtMs;
+      // A combat pilot docked with its FC checks its ammunition before the fleet undocks.
+      if ((fleetType === "escort" || fleetType === "combat") && Date.now() - Number(operation.rearmCheckedAtMs || 0) > 10 * 60_000) {
+        operation.rearmCheckedAtMs = Date.now();
+        try {
+          const rearmed = await require("./playerBotRearmRuntime").rearm(bot);
+          if (rearmed.needed) kit.record(operation, rearmed.message);
+        } catch (_) { /* undocks with what it has */ }
+      }
       const paper = await paperShare(operation, bot, commanderID, fleetType, kit);
       if (paper) return paper;
       await handOverWhileDocked(operation, bot, commander, kit);
@@ -1741,6 +1749,11 @@ async function finishWithdrawal(operation, bot, kit) {
   if (!repaired.repaired) operation.flyDamagedUntilMs = Date.now() + 10 * 60 * 1000;
   else delete operation.flyDamagedUntilMs;
   kit.record(operation, repaired.message);
+  // Empty guns and an empty hold: take on ammunition before going back.
+  try {
+    const rearmed = await require("./playerBotRearmRuntime").rearm(bot);
+    if (rearmed.needed) kit.record(operation, rearmed.message);
+  } catch (_) { /* rejoins with what it has */ }
   await saveFleetKit(kit, operation);
 }
 

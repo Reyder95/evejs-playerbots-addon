@@ -5,6 +5,24 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: security forces fight again, standing orders, HQ stewards, better chat
 
+- **Fixed: combat ships that sat in a belt and did not shoot.** A fleet
+  guard could pass as a combat fit with empty guns and an empty hold (a
+  hull taken from a saved or catalog fit, such as a Kronos). In the belt
+  the combat step then reported "out of ammunition" and the guard left to
+  dock, and docking never gave it any, so it came back and left again.
+  Three changes:
+  - A combat pilot that docks with empty guns now **rearms**: for each kind
+    of weapon it takes a standard charge the weapon accepts (antimatter,
+    EMP, multifrequency crystals, Scourge missiles), up to half its free
+    hold, and pays the market reference price plus 20% from its wallet. The
+    charges come from the station's stores, so it can rearm where nothing
+    is on sale. It happens after a withdrawal, after any retreat to a
+    station, and before a fleet undocks with its FC.
+    `EVEJS_PLAYER_BOTS_REARM=0` turns it off.
+  - A ship with **drones still in its bay** is no longer "out of
+    ammunition": it stays and fights with them.
+  - The pilot's log says what it took on and what it cost, or why it could
+    not.
 - **Memory relief.** After ten hours with 5,000 bots the server's heap sat
   at 90% of its limit and the game loop froze for seconds at a time
   collecting garbage. Most of it was two EveJS caches with no size limit,

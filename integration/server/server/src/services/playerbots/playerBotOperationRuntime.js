@@ -7081,6 +7081,11 @@ async function advanceThreatRetreat(operation, bot) {
     const targetID = Number(operation.threatRetreat.attackerEntityID) || 0;
     const resumeStatus = operation.threatRetreat.resumeStatus;
     delete operation.threatRetreat;
+    // A combat pilot that docked with empty guns takes on ammunition here.
+    try {
+      const rearmed = await require("./playerBotRearmRuntime").rearm(bot);
+      if (rearmed.needed) record(operation, rearmed.message);
+    } catch (_) { /* resumes with what it has */ }
     if (operation.kind === "threat-retreat") {
       return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, `Evacuated to station ${dockedStationID} after incoming aggression from ${targetID || "an unknown attacker"}.`);
     }

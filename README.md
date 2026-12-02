@@ -482,6 +482,7 @@ and so on; see [Roster and population](GUIDE.md#roster-and-population)).
 | `EVEJS_PLAYER_BOTS_HIRING` | 1 | Corporations hire new pilots: orders from the Corporations page and from bot corporations nightly, seeded in one window from 04:00 while every bot stands down (0: off) |
 | `EVEJS_PLAYER_BOTS_TRADE_DEALS` | 1 | Trade deals between corporations, deliveries by escorted haulers, standing, alliance offers and the daily report by mail (0: off) |
 | `EVEJS_PLAYER_BOTS_MEMORY_TRIM_AT` | 70 | Heap use (percent of its limit) above which cached skill maps and docked bots' fitting snapshots are dropped; `EVEJS_PLAYER_BOTS_MEMORY_KEEPER=0` turns the relief off |
+| `EVEJS_PLAYER_BOTS_REARM` | 1 | A docked combat pilot with empty guns and no ammunition aboard takes on standard charges, paid from its wallet (0: off) |
 | `EVEJS_PLAYER_BOTS_SECURITY_CALL` | 1 | Security pilots answer a player's "security" or "under attack" in local or corp chat (0: off) |
 | `EVEJS_PLAYER_BOTS_STRUCTURE_FIT` | 1 | The HQ steward fits its headquarters structure with weapons, defences, ammunition and services (0: off) |
 | `EVEJS_PLAYER_BOTS_HQ_STEWARD` | 1 | One pilot per bot corporation holds its HQ: takes control of its guns, tidies its hangars, broadcasts propaganda (0: off) |

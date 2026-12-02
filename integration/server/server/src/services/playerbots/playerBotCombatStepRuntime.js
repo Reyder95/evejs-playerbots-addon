@@ -90,7 +90,8 @@ function retargetWeapons(bot, attached, modules, targetID) {
 }
 
 // Out of ammunition: nothing loaded, nothing in the hold for the guns, no
-// drones. Reloading (a charge in the hold) is only a pause.
+// drones in space or in the bay. Reloading (a charge in the hold) is only a
+// pause.
 function isDry(bot, attached, profile, modules) {
   if (!profile || !profile.weapons.length && !modules.length) return false;
   const weapons = modules.filter((item) => deps.fitting().typeHasEffectName(positive(item.typeID), "turretFitted") ||
@@ -102,7 +103,14 @@ function isDry(bot, attached, profile, modules) {
   if (loaded) return false;
   const inHold = weapons.some((item) => deps.ranges().ammoOptions(bot, positive(attached.entity.itemID), item).length > 0);
   if (inHold) return false;
-  return deps.combat().getControlledDrones(attached.scene, attached.entity.itemID).length === 0;
+  if (deps.combat().getControlledDrones(attached.scene, attached.entity.itemID).length > 0) return false;
+  // Drones still in the bay count: the ship fights on with them.
+  try {
+    const store = require("../inventory/itemStore");
+    const bay = store.listCharacterItems(positive(bot.characterID), { locationID: positive(attached.entity.itemID), flagID: store.ITEM_FLAGS.DRONE_BAY }) || [];
+    if (bay.length > 0) return false;
+  } catch (_) { /* no bay to read */ }
+  return true;
 }
 
 // One rule for staying, whether the bot started the fight or was shot at:
