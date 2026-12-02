@@ -11,6 +11,48 @@
 > memory relief) is fresh from the live server and still being proven in play.
 > For the love of the Emperor, please open an issue on GitHub if something is
 > not working as intended, rather than reporting it in Discord.
+>
+> **Install with Docker.** Docker Compose is the only suggested way to install
+> this version. The EVEJS Launcher / native Windows route is still in the
+> repository but is **not really supported** here: it is not what the live
+> server runs and it is not tested with each change.
+
+## Install or update in three commands (Docker)
+
+You need EveJS **261130.2** set up with Docker, Docker with the Compose v2
+plugin, Python 3.10+ and Git.
+
+**Fresh install**
+
+```sh
+git clone https://github.com/kroryan/eveC-playerbots-addon
+cd eveC-playerbots-addon
+python3 install.py /path/to/evejs --start
+```
+
+**Update** (same folder, any time this repository changes)
+
+```sh
+cd eveC-playerbots-addon
+git pull
+python3 install.py /path/to/evejs --start
+```
+
+On Windows use `python` in place of `python3`, and your EveJS folder (for
+example `C:\EVE\evejs-261130.2`) in place of `/path/to/evejs`.
+
+The installer checks your EveJS version and every file it will replace before
+it writes anything, backs up what it replaces, never touches the game
+database, rebuilds the EveJS image, starts the server, waits until it is
+healthy and starts the bots. An update is the same command: it recognises what
+the last install wrote and only stops to ask about server files someone
+changed by hand (rerun with `--replace-conflicts` to take the new ones). Add
+`--dry-run` to see what it would do without changing anything. Expect 20 to
+30 minutes for the rebuild, then open the dashboard at
+`http://127.0.0.1:8080`.
+
+**Give it time after every install or update:** bots take about an hour to
+look busy and up to a day to settle, and each restart starts that over.
 
 **A living population for your EveJS server.** Playerbots are real EveJS
 characters, in real corporations, who play the game on their own. They mine,
@@ -51,8 +93,9 @@ On Windows, double-click `install.cmd`, or run `python install.py`.
 
 It asks for your EveJS folder and how you run EveJS:
 
-1. **Docker Compose**
+1. **Docker Compose** (the suggested route)
 2. **Native**: Node.js on this PC, through EVEJS Launcher or `StartServer.bat`
+   (not really supported in this repository; see the note at the top)
 
 Every route checks your EveJS version and every file it will replace before
 writing anything, backs up what it replaces, and never touches the game
@@ -79,6 +122,10 @@ mode or Server Panel? Give the installer your extra Compose files once; see
 [Other Compose setups](GUIDE.md#other-compose-setups).
 
 ### Native: EVEJS Launcher or StartServer.bat (no Docker)
+
+> **Not really supported here.** Docker is the only suggested way to install
+> this version. The native route below is kept for reference and may lag
+> behind the Docker add-on.
 
 You need EveJS **261130.2** run natively with **Node.js 26.13+** (what EveJS 261130.2 requires), and Python
 3.10+ for the installer. The native package is
