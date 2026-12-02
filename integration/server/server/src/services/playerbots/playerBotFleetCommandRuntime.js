@@ -1613,6 +1613,7 @@ async function advanceFleetDuty(operation, bot, kit) {
       // A combat pilot docked with its FC checks its ammunition before the fleet undocks.
       if ((fleetType === "escort" || fleetType === "combat") && Date.now() - Number(operation.rearmCheckedAtMs || 0) > 10 * 60_000) {
         operation.rearmCheckedAtMs = Date.now();
+        await saveFleetKit(kit, operation);
         try {
           const rearmed = await require("./playerBotRearmRuntime").rearm(bot);
           if (rearmed.needed) kit.record(operation, rearmed.message);

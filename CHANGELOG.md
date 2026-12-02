@@ -145,15 +145,17 @@ the Windows launcher package adds a fourth number for its own releases.
 - **Online pilots are not left idle.** A pilot with no work in its
   corporation's priorities now takes a job of last resort instead of
   waiting: whatever its current ship is fitted for (mining, a security
-  patrol), an agent mission (pilots of any job may run one their ship can
-  do), and, with GM assistance on, the ship its own job needs, even near a
+  patrol), and, with GM assistance on, the ship its own job needs, even near a
   player. Planetary pilots waiting for a colony setup slot work this way
   too. Near a player an idle pilot is tried again within 90 seconds however
   often it found nothing (out of sight the wait still grows to 30 minutes),
   the wait shrinks when a player arrives, and up to ten a tick are given
   work even when the working cap is full. Pilots in capsules are still
   handled by ship recovery first. `EVEJS_PLAYER_BOTS_LAST_RESORT_JOBS=0`
-  turns the last-resort jobs off.
+  turns the last-resort jobs off. Agent missions as a last resort are off
+  by default: with thousands of idle pilots they overloaded the game thread
+  (clients could not log in). `EVEJS_PLAYER_BOTS_LAST_RESORT_MISSIONS=1`
+  turns them on.
 - **Corporation ship SKINs.** A corporation's page has a Ship SKINs tab:
   one row for each hull the corporation's bots are flying, with a dropdown of
   every SKIN that hull can wear (a CONCORD corporation's Marshal lists

@@ -1816,8 +1816,8 @@ function chooseFallbackAssignment(bot, operations) {
 
 // The job of last resort: an online pilot with nothing in its corporation's
 // priorities still gets work, so none sits idle. In order: whatever its
-// current ship is fitted for, an agent mission (any job may run one), then,
-// with GM assistance on, the ship its own job needs (playerBotGmOutfitRuntime).
+// current ship is fitted for, an agent mission when those are switched on
+// (see below), then, with GM assistance on, the ship its own job needs (playerBotGmOutfitRuntime).
 // EVEJS_PLAYER_BOTS_LAST_RESORT_JOBS=0 turns it off.
 function lastResortEnabled() {
   return String(process.env.EVEJS_PLAYER_BOTS_LAST_RESORT_JOBS || "1").trim() !== "0";
@@ -1834,7 +1834,10 @@ function chooseLastResortAssignment(bot, operations, context = {}) {
       if (fits("security")) return { kind: "combat", mode: "security", lastResort: true };
     }
   } catch (_) { /* next option */ }
-  if (context.missionAllowed === true) {
+  // Missions for every idle pilot cost the game thread dearly (each one runs
+  // a dungeon site and inventory scans), so they are opt-in:
+  // EVEJS_PLAYER_BOTS_LAST_RESORT_MISSIONS=1.
+  if (context.missionAllowed === true && String(process.env.EVEJS_PLAYER_BOTS_LAST_RESORT_MISSIONS || "0").trim() === "1") {
     try {
       const plan = require("./playerBotAgentMissionRuntime").getPlan(bot, readSharedCharacterRecord(bot.characterID), operations, null, { anyJob: true });
       if (plan) return { kind: "agent-mission", plan, lastResort: true };
