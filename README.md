@@ -1,5 +1,17 @@
 # EveJS Playerbots
 
+> **What this repository is, for now.** `eveC-playerbots-addon` currently holds
+> the **live, working version** of the Playerbots add-on: the JavaScript code
+> running on Luna's (@ubermidas) EveJS 261130.2 server today, published as it
+> is. It stays that way **until the conversion to C starts**; from then on this
+> repository becomes the home of the C version. Until that happens, treat
+> everything here as the current EveJS add-on, not as a C port.
+>
+> Much of the newest work (hiring, trade deals, moon mining, ship SKINs, the
+> memory relief) is fresh from the live server and still being proven in play.
+> For the love of the Emperor, please open an issue on GitHub if something is
+> not working as intended, rather than reporting it in Discord.
+
 **A living population for your EveJS server.** Playerbots are real EveJS
 characters, in real corporations, who play the game on their own. They mine,
 build, trade, run planetary colonies, patrol, fight wars and claim space, and
