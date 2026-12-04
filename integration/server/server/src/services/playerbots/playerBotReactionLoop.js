@@ -22,6 +22,14 @@ function beat() {
   try { require("./playerBotFightBackRuntime").scanIntruders(now); } catch (error) { state.lastError = `scan: ${error.message}`; }
   // Security and piracy pilots shoot lawful targets and home rats on sight.
   try { require("./playerBotProactiveEngageRuntime").sweep(now); } catch (error) { state.lastError = `proactive: ${error.message}`; }
+  // Fleet chat orders: retries and standing follow/escort orders.
+  if (state.ticks % 2 === 0) {
+    try { require("./playerBotFleetOrdersRuntime").tick(now); } catch (error) { state.lastError = `fleet orders: ${error.message}`; }
+  }
+  // Defense fleets for bot structures' reinforcement timers.
+  if (state.ticks % 15 === 0) {
+    try { require("./playerBotStructureDefenseRuntime").tickTimers(now); } catch (error) { state.lastError = `timers: ${error.message}`; }
+  }
   try { require("./playerBotBrainBridge").pollKillmails(now); } catch (error) { state.lastError = `killmails: ${error.message}`; }
   if (state.ticks % 15 === 0) {
     try { require("./playerBotGangRuntime").maintain(now); } catch (error) { state.lastError = `gangs: ${error.message}`; }

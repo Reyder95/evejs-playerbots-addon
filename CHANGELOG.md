@@ -5,6 +5,51 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **Lag: the biggest hotspot is gone.** About a third of the server's main
+  thread went to Crimewatch looking up a client session for every pilot
+  with a timer, on every scene tick, with a full scan of all sessions for
+  each bot (bots have no client session). Bots now skip that pass and it
+  runs once a second for the whole server instead of once per scene.
+- **Bots defend their corporation's structures.** Shooting a bot
+  corporation's structure raises the alarm: up to 12 security and piracy
+  pilots of the owners, their alliance and their trade-deal partners come
+  (in space in the system: lock and fire; docked there: undock; idle within
+  5 jumps: fly in and hold the structure's grid). The attacker's corporation
+  is marked hostile; a player corporation that attacks three times in a day
+  gets a war declaration (normal bill and timer). A structure knocked into
+  reinforcement gets a defense fleet of up to 24 pilots (within 10 jumps) on
+  its grid 15 minutes before the timer. Corp chat sounds the alarm and a
+  pilot on grid answers the attacker in local. Player corporations'
+  structures are left to their players. `EVEJS_PLAYER_BOTS_STRUCTURE_DEFENSE=0`
+  turns it off.
+- **Player-led gangs.** The fleet boss or fleet commander gives orders in
+  fleet chat, in plain words, to the bots of their corporation or alliance
+  in the fleet: link a fitting (a saved fitting link or ship DNA) and they
+  get that ship (GM assistance supplies it when on, otherwise they buy it
+  with the corporation helping); "undock", "follow" / "on me" / "warp to
+  me", "escort" / "guard me", "attack" / "shoot my target" (your latest
+  lock), "primary <name>" (a ship or pilot on your grid, lawful targets
+  only), "stop" / "stand down", "dock up". Several at once work ("undock and
+  follow"). Anything else that reads like an order is read by the brain.
+  Follow and escort are standing orders: bots fall back in after an attack
+  or a refit. Bots answer "copy"-style in fleet chat.
+- **Guns fire when the lock lands.** A combat step that starts a lock steps
+  again as the lock completes, instead of waiting for the next step (4 to
+  15 s) for the first volley. Fights started on sight are kept going every
+  beat while the target lives.
+- **Intel and threats in chat.** Players' local, corp, private and fleet
+  chat is read for intel: "reds in Jita", "gang +10 in X", "camp on the
+  gate" make the bot corporations that heard it log the sighting, pull
+  their miners out of that system and send up to 4 security pilots to
+  patrol it (within 5 jumps of home). "Coming for your Astrahus" puts up to
+  6 guards on the grid of the threatened corporation's structures. A bot
+  named in corp or fleet chat answers there, with the brain's tools.
+- **The brain knows more.** Every line a bot writes now carries its ship,
+  where it is, its wallet, its corporation's standing orders and enemies and
+  what happened to its corporation lately; structure attacks, timers,
+  threats and chat intel go into the corporation's memory. Job picks see
+  each pilot's ship and wallet. WTS/WTB talk offers the trade-deal tool.
+  Player chat and fleet orders still come before background thinking.
 - **Corporation ship makers are strict.** When a corporation's ship style
   names hull makers (CONCORD, Caldari, a pirate faction...), its security and
   piracy pilots fly only those makers' hulls. No more falling back to another

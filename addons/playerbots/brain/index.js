@@ -285,6 +285,8 @@ function memoryFor(event) {
     conversation: playerID ? memory.conversation(event.characterID, playerID) : [],
     gossip: playerID ? memory.gossipAbout(playerID, 4) : [],
     intel: event.persona && event.persona.corporationID ? memory.corpIntel(event.persona.corporationID, 3) : [],
+    // The corporation's recent history: each bot speaks knowing it.
+    corpEvents: event.persona && event.persona.corporationID ? memory.corpGuide(event.persona.corporationID).log.slice(-4).map((entry) => entry.text) : [],
   };
 }
 
@@ -304,13 +306,13 @@ const GAME_TOOLS = Object.freeze([
     parameters: { type: "object", properties: {}, required: [] } },
   { name: "change_fit", description: "Go and refit your ship, when the player asks you to change your fit or your ship. style: what they asked for (for example armor, shield, missiles, drones, lasers), or empty.",
     parameters: { type: "object", properties: { style: { type: "string" } }, required: [] } },
-  { name: "trade_deal", description: "Open a trade deal between your corporation and the player's corporation, when the player asks to trade with your corporation, open a trade deal or set up a trade route.",
+  { name: "trade_deal", description: "Open a trade deal between your corporation and the player's corporation, when the player asks to trade with your corporation, open a trade deal or set up a trade route, or wants to buy from or sell to your corporation (WTS, WTB).",
     parameters: { type: "object", properties: {}, required: [] } },
   { name: "go_home", description: "Stop what you are doing and dock at home, when the player tells you to go home or dock up.",
     parameters: { type: "object", properties: {}, required: [] } },
 ]);
-const TOOL_KINDS = new Set(["reply", "mention", "pm"]);
-const ASKS_FOR_ACTION = /\b(fleet|join|follow|with me|on me|x up|where|location|position|link|fit|refit|fitting|swap|ship|dock|go home|head home|return|come|trade deal|trade route|trade with|deal)\b/i;
+const TOOL_KINDS = new Set(["reply", "mention", "pm", "corp-reply", "fleet-reply"]);
+const ASKS_FOR_ACTION = /\b(fleet|join|follow|with me|on me|x up|where|location|position|link|fit|refit|fitting|swap|ship|dock|go home|head home|return|come|trade deal|trade route|trade with|deal|wts|wtb|buy|buying|sell|selling|price|contract)\b/i;
 
 // Chat comes first: decisions (job picks, corporation reviews, banter) wait
 // while a chat line is being written, so a player's answer never queues
@@ -337,6 +339,14 @@ function toolCommands(event, calls) {
 }
 
 async function writeLine(event) {
+  // A fleet order in plain words: JSON actions, not a chat line.
+  if (event.kind === "interpret") {
+    try {
+      const answer = await askJSON(prompts.orderPrompt((event.context || {}).heard), 120);
+      state.ordersRead = (state.ordersRead || 0) + 1;
+      return answer ? JSON.stringify({ actions: Array.isArray(answer.actions) ? answer.actions.slice(0, 4) : [] }) : "";
+    } catch (error) { noteFailure("fleet order", activeModel(), error); return ""; }
+  }
   ensurePersona(event);
   const model = chatModel();
   const corporationID = Number(event.persona && event.persona.corporationID) || 0;
@@ -442,6 +452,18 @@ function learn(events) {
       memory.notePlayer(event.playerCharacterID, event.characterName);
       memory.callMe(event.playerCharacterID, event.name || "");
     }
+    if (event.type === "structure-attacked" && event.corporationID) {
+      memory.corpLog(event.corporationID, `Our ${event.structureName || "structure"} was attacked by ${event.attackerName || "hostiles"}; ${event.defenders || 0} pilots went to defend it.`);
+    }
+    if (event.type === "structure-timer" && event.corporationID) {
+      memory.corpLog(event.corporationID, `We formed up to defend the ${event.structureName || "structure"} timer.`);
+    }
+    if (event.type === "structure-threat" && event.corporationID) {
+      memory.corpLog(event.corporationID, `Someone threatened our ${event.structureName || "structure"}: "${String(event.report || "").slice(0, 100)}".`);
+    }
+    if (event.type === "sighting" && event.corporationID && event.report) {
+      memory.corpLog(event.corporationID, `Intel in chat: "${String(event.report).slice(0, 100)}".`);
+    }
     if (event.type === "corp-voice" && event.corporationID) rememberVoice(event.corporationID, event.voice);
     if (event.type === "corp-guide-forget" && event.corporationID) {
       memory.forgetCorpGuide(event.corporationID);
@@ -525,7 +547,7 @@ async function chooseJobs(snapshot) {
       "You direct EVE Online pilots so they behave like real players. Real players are nearby: " + (players || "none") + ".",
       `For each pilot pick its next job from: ${WORK_KINDS.join(", ")}. Respect each pilot's specialty most of the time, but vary work like a real corporation would.`,
       "Each pilot's corporation has standing orders (goals that last): lean toward work that serves them, without leaving the specialty behind.",
-      "Pilots: " + JSON.stringify(batch.map((b) => ({ id: b.characterID, specialty: b.specialty, system: b.systemID, inSpace: b.inSpace,
+      "Pilots: " + JSON.stringify(batch.map((b) => ({ id: b.characterID, specialty: b.specialty, system: b.systemID, inSpace: b.inSpace, ship: b.ship || undefined, wallet: b.wallet || undefined,
         orders: ((snapshot.orders || {})[b.corporationID] || []).map((order) => order.text) }))),
       'Answer JSON only: {"jobs":[{"id":123,"kind":"mining"}]}',
     ].join("\n"), 400);

@@ -24,10 +24,15 @@ const KIND = {
   reply: "{attacker} said in local: \"{heard}\". Answer them.",
   pm: "{attacker} sent you a private message: \"{heard}\". Answer them privately.",
   mention: "{attacker} mentioned you by name in local: \"{heard}\". Answer them.",
+  "corp-reply": "{attacker}, a member of your corporation, said to you in corp chat: \"{heard}\". Answer them as a corp mate.",
+  "fleet-reply": "{attacker}, your fleet commander, said to you in fleet chat: \"{heard}\". Answer briefly, like a pilot in a gang.",
   gloat: "You just destroyed {attacker}'s ship. Rub it in.",
   salt: "{attacker} just destroyed your ship. React in local like a good sport or a sore loser, briefly; no crying.",
   mourn: "Your ship was just destroyed by {attacker}. Tell your corporation in corp chat in a few words: shrug it off, joke, or plan payback. No whining.",
   warn: "Warn your corporation in corp chat: hostile {attacker} spotted in {system}.",
+  structure: "Your corporation's structure {structure} in {system} is being shot by {attacker}. Raise the alarm in corp chat: tell everyone to undock and form up on it, urgently.",
+  "structure-taunt": "{attacker} is shooting your corporation's structure {structure}. Tell them in local what is coming for them.",
+  "structure-timer": "The reinforcement timer of your corporation's structure {structure} in {system} comes out soon. Tell your corporation in corp chat to form up on it.",
   briefing: "You are an aide of {corpName} writing to its leaders. Give them ONE useful talking point about the corporation's situation, in the corporation's own voice: a plan, a warning or an opportunity. The situation: {events}",
   propaganda: "You are {corpName}'s propagandist at its headquarters. Broadcast one line of rousing pro-corporation propaganda: praise its pilots and its cause. Its standing orders: {orders}. Lately: {events}. Make it sound like a corporation's own announcement, not an advert.",
 };
@@ -99,6 +104,11 @@ function chatPrompt(event, memory) {
     TONE[relationKind] || TONE.neutral,
     c.preferredName ? `${c.attacker} likes to be called ${c.preferredName}; call them that.` : "",
     c.job ? `You were busy with: ${c.job}.` : "",
+    c.ship || c.where ? `You fly a ${c.ship || "ship"}${c.where ? `, ${c.where}` : ""}.` : "",
+    c.wallet ? `Your wallet: ${c.wallet}.` : "",
+    c.orders ? `Your corporation's standing orders: ${c.orders}.` : "",
+    c.enemies ? `Your corporation's enemies: ${c.enemies}.` : "",
+    memory.corpEvents && memory.corpEvents.length ? `Lately in your corporation:\n${memory.corpEvents.map((line) => `- ${line}`).join("\n")}` : "",
     memoryLines(memory.relation, memory.conversation, memory.intel),
     gossipLines(memory.gossip, c.attacker || "them"),
     Array.isArray(c.local) && c.local.length
@@ -163,4 +173,16 @@ function personaPrompt(bot) {
   ].join("\n");
 }
 
-module.exports = { BASE_SYSTEM, KIND, TONE, banterPrompt, chatPrompt, guidePrompt, personaPrompt, systemPrompt, standards, fill };
+// A fleet commander's order in plain words, turned into the actions the
+// game knows. Answered as JSON, never as chat.
+function orderPrompt(heard) {
+  return [
+    "You are a pilot in an EVE Online gang. Your fleet commander just said in fleet chat:",
+    `"${String(heard || "").slice(0, 240)}"`,
+    "Turn it into the actions the gang should take, in order, from: undock, follow (warp to and stay with the commander, dock and undock with them), escort (stay close and guard the commander), attack (target: the ship or pilot named, or empty for the commander's own target), stop (stop attacking or following), dock.",
+    "If it is not an order (chatter, a question), answer with no actions.",
+    'Answer JSON only: {"actions":[{"type":"undock"},{"type":"follow"}]} or {"actions":[{"type":"attack","target":"Bob"}]} or {"actions":[]}',
+  ].join("\n");
+}
+
+module.exports = { orderPrompt, BASE_SYSTEM, KIND, TONE, banterPrompt, chatPrompt, guidePrompt, personaPrompt, systemPrompt, standards, fill };

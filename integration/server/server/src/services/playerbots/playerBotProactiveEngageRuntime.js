@@ -21,7 +21,6 @@
 const PER_BEAT = 40;
 const SIGHT_METERS = 100_000;
 const HOME_JUMPS = 5;
-const RETARGET_MS = 20_000;
 const PLAYER_MODES = new Set(["war", "gate-camp", "nullsec-conflict"]);
 const RAT_MODES = new Set(["security", "piracy"]);
 
@@ -131,14 +130,9 @@ function engagePilot(bot, now) {
   const operation = activeOperation(bot.characterID);
   // Only idle pilots and combat jobs; a combat job already defending keeps at it.
   if (operation && (operation.kind !== "combat" || positive(operation.defensiveTargetID))) return false;
+  // Already fighting (refreshFights keeps it going).
   const last = state.lastTarget.get(positive(bot.characterID));
-  if (last && now - last.at < RETARGET_MS) {
-    const still = attached.scene.getEntityByID(last.targetID);
-    if (alive(still)) {
-      try { deps.fightBack().engage(bot, last.targetID); } catch (_) { /* refreshed next beat */ }
-      return false;
-    }
-  }
+  if (last && alive(attached.scene.getEntityByID(last.targetID))) return false;
   const target = chooseTarget(bot, attached, operation);
   if (!target) return false;
   const targetID = positive(target.entity.itemID);
@@ -156,10 +150,36 @@ function engagePilot(bot, now) {
   return true;
 }
 
+// Pilots already fighting a target this sweep chose: keep them locked and
+// firing (new ammo, a new volley after a reload, drones back on it) every
+// beat while the target lives; forget them when it is gone or they docked.
+const REFRESH_MAX = 300;
+function refreshFights(now) {
+  const bots = deps.bots();
+  let kept = 0;
+  for (const [characterID, last] of [...state.lastTarget]) {
+    if (kept >= REFRESH_MAX) break;
+    const bot = bots.getBotByCharacterID(characterID);
+    let attached = null;
+    try { attached = bot ? deps.space().getActorSpace(bot) : null; } catch (_) { attached = null; }
+    const target = attached && attached.scene ? attached.scene.getEntityByID(last.targetID) : null;
+    if (!bot || !attached || !attached.entity || !alive(target) || distance(attached.entity, target) > SIGHT_METERS * 1.5) {
+      state.lastTarget.delete(characterID);
+      continue;
+    }
+    const operation = activeOperation(characterID);
+    if (operation && operation.kind !== "combat") { state.lastTarget.delete(characterID); continue; }
+    kept += 1;
+    try { deps.fightBack().engage(bot, last.targetID); } catch (_) { /* next beat */ }
+  }
+  return kept;
+}
+
 // One reaction beat. Returns how many pilots opened fire.
 function sweep(now = Date.now()) {
   if (!enabled()) return 0;
   state.lastBeatAt = now;
+  refreshFights(now);
   let engaged = 0;
   for (const bot of candidates()) {
     try { if (engagePilot(bot, now)) engaged += 1; } catch (_) { /* next pilot */ }
@@ -175,5 +195,5 @@ function status() {
 module.exports = {
   status,
   sweep,
-  _testing: { deps, state, chooseTarget, engagePilot, candidates, reset() { state.cursor = 0; state.engaged = 0; state.lastBeatAt = 0; state.lastTarget.clear(); } },
+  _testing: { deps, state, chooseTarget, engagePilot, candidates, refreshFights, reset() { state.cursor = 0; state.engaged = 0; state.lastBeatAt = 0; state.lastTarget.clear(); } },
 };

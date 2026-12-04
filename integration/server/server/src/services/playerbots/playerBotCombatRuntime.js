@@ -1696,7 +1696,8 @@ async function advanceCombatInner(operation, bot, kit) {
     const simulated = startSimulatedPatrol(operation, bot, kit, character);
     if (simulated) return simulated;
     const asteroidBelts = worldData.getAsteroidBeltsForSystem(operation.targetSystemID) || [];
-    const structurePatrolTarget = operation.mode === "nullsec-conflict" && operation.patrolEntityID
+    // Nullsec fights and structure defense hold on the structure's grid.
+    const structurePatrolTarget = operation.mode !== "gate-camp" && operation.patrolEntityID
       ? worldData.getStructureByID(operation.patrolEntityID)
       : null;
     // A gate camp sits on one of the home system's stargates.

@@ -4357,7 +4357,9 @@ function startSavedFitting(botQuery, fittingID, requesterSession, requestedMaxSp
   if (!numericFittingID) return { success: false, message: "Send a saved fitting ID or fitting link." };
 
   const fittingStore = require("../../_secondary/fitting/fittingStore");
-  const saved = fittingStore.findFittingByID(numericFittingID);
+  // options.record: a fitting linked in chat (ship DNA), already checked by
+  // the caller; it has no saved-fitting owner.
+  const saved = options.record || fittingStore.findFittingByID(numericFittingID);
   if (!saved) return { success: false, message: `Saved fitting ${numericFittingID} was not found.` };
   const requesterID = Number(requesterSession && (requesterSession.characterID || requesterSession.charid)) || 0;
   const requesterCorpID = Number(requesterSession && (requesterSession.corporationID || requesterSession.corpid)) || 0;
@@ -4372,7 +4374,7 @@ function startSavedFitting(botQuery, fittingID, requesterSession, requestedMaxSp
     Number(botCorp && botCorp.allianceID) || 0,
     Number(fittingStore.COMMUNITY_FITTING_CORP) || 0,
   ].filter((id) => id > 0));
-  if (!allowedOwnerIDs.has(Number(saved.ownerID))) {
+  if (!options.record && !allowedOwnerIDs.has(Number(saved.ownerID))) {
     return { success: false, message: "That fitting is not public and is not owned by you, your corporation, or your alliance." };
   }
 
@@ -4390,6 +4392,14 @@ function startSavedFitting(botQuery, fittingID, requesterSession, requestedMaxSp
     return { success: false, message: `${bot.characterName} is missing trained skills required by ${saved.name}; no items were bought or moved.` };
   }
 
+  // A fleet commander's fit: the corporation helps pay, as for doctrine ships.
+  if (options.corpHelp === true) {
+    try {
+      const protectedFloor = require("./playerBotProvisioningRuntime").DEFAULT_STARTING_CAPITAL;
+      const cost = Number(require("./playerBotGmOutfitRuntime").costOf({ ...rung, name: saved.name })) || 0;
+      if (cost > 0) issueCorpShipFunds(bot, cost + protectedFloor);
+    } catch (_) { /* the pilot pays what it can */ }
+  }
   const balance = Number(require("../account/walletState").getCharacterWallet(bot.characterID)?.balance) || 0;
   const protectedCapital = require("./playerBotProvisioningRuntime").DEFAULT_STARTING_CAPITAL;
   const spendable = Math.max(0, balance - protectedCapital);
@@ -6905,7 +6915,9 @@ function startCombat(botQuery, mode = "security", options = {}) {
       return { success: false, message: route && route.message || `No route is available to system ${patrolSystemID}.` };
     }
     patrolTarget = { success: true, stationID: normalizePositiveInteger(options.patrolStationID), systemID: patrolSystemID,
-      hops: route.hops, risk: route.risk, mode: "belt" };
+      hops: route.hops, risk: route.risk, mode: "belt",
+      // Defending a structure: the patrol holds on its grid.
+      ...(normalizePositiveInteger(options.patrolStructureID) ? { patrolEntityID: normalizePositiveInteger(options.patrolStructureID) } : {}) };
     if (normalizedMode === "gate-camp") {
       // Camp one of the system's stargates, spread across pilots.
       const gates = (worldData.getStargatesForSystem(patrolSystemID) || [])

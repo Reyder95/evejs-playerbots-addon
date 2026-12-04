@@ -754,7 +754,8 @@ function stop() {
 }
 
 module.exports = {
-  ALLY_AT, answer, brief, cancelOrder, deliver, describe, end, isPartner, open, openFromChat, overview, pass, placeOrder, planDelivery, releaseOrder, setAuto, standingOf, start, stop,
+  ALLY_AT, answer, brief, cancelOrder, deliver, describe, end, isPartner, open,
+  partnersOf: (corporationID) => (enabled() ? dealsOf(corporationID, ["active"]).map((deal) => otherSide(deal, corporationID)) : []), openFromChat, overview, pass, placeOrder, planDelivery, releaseOrder, setAuto, standingOf, start, stop,
   status: () => ({ enabled: enabled(), ...stats, deals: Object.values(load().deals).filter((deal) => deal.status === "active").length }),
   _testing: { deps, stats, addStanding, allianceStep, autoOrders, reset() { state = null; repo = null; }, state: () => load() },
 };

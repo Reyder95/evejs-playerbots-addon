@@ -188,6 +188,11 @@ function onLocalMessage(event) {
   state.lastPlayerChatBySystem.set(systemID, Date.now());
   if (state.lastPlayerChatBySystem.size > 2_000) state.lastPlayerChatBySystem.delete(state.lastPlayerChatBySystem.keys().next().value);
   notePlayerName(authorID, event.message, authorName);
+  // Intel and threats ("reds in X", "coming for your Astrahus").
+  try {
+    require("./playerBotChatIntelRuntime").onPlayerMessage({ authorCharacterID: authorID, message: event.message, channel: "local", systemID,
+      corporationIDs: [...new Set(botsInSystem(systemID).map((bot) => positive(bot.corporationID)))] });
+  } catch (_) { /* chat carries on */ }
   // A call for security ("security", "under attack") brings the player's
   // corporation's security pilots (playerBotSecurityCallRuntime).
   try {
@@ -244,15 +249,40 @@ function botsInSystem(systemID) {
 function onChannelMessage(event) {
   state.stats.rawChannel += 1;
   const roomName = String(event && event.roomName || "");
-  // Corp chat: a player's call for security is answered there too.
+  // Corp chat: a player's call for security is answered there too; intel
+  // and threats are acted on; a bot named there answers in corp chat.
   if (/^corp_\d+$/i.test(roomName)) {
     try {
       const entry = event.entry || event.record || {};
       const authorID = positive(entry.characterID || entry.authorCharacterID || entry.senderID);
       if (authorID && !require("./playerBotRuntime").getBotByCharacterID(authorID)) {
-        require("./playerBotSecurityCallRuntime").onPlayerMessage({ authorCharacterID: authorID, message: entry.message, botsInSystem });
+        state.stats.corpHeard = (state.stats.corpHeard || 0) + 1;
+        const corporationID = positive((/^corp_(\d+)$/i.exec(roomName) || [])[1]);
+        const call = require("./playerBotSecurityCallRuntime").onPlayerMessage({ authorCharacterID: authorID, message: entry.message, botsInSystem });
+        try { require("./playerBotChatIntelRuntime").onPlayerMessage({ authorCharacterID: authorID, message: entry.message, channel: "corp", corporationIDs: [corporationID] }); } catch (_) { /* intel is a bonus */ }
+        if (!(call && call.answered)) answerInRoom(roomName, authorID, entry.message, (bot) => positive(bot.corporationID) === corporationID, "corp-reply");
       }
     } catch (_) { /* corp chat carries on */ }
+    return;
+  }
+  // Fleet chat: the fleet commander's orders; intel; a bot named answers.
+  if (/^fleet_\d+$/i.test(roomName)) {
+    try {
+      const entry = event.entry || event.record || {};
+      const authorID = positive(entry.characterID || entry.authorCharacterID || entry.senderID);
+      if (authorID && !require("./playerBotRuntime").getBotByCharacterID(authorID)) {
+        state.stats.fleetHeard = (state.stats.fleetHeard || 0) + 1;
+        const order = require("./playerBotFleetOrdersRuntime").onFleetMessage({ roomName, authorCharacterID: authorID, message: entry.message });
+        let fleetBots = [];
+        try {
+          const fleet = require("../fleets/fleetRuntime").getFleetByID(positive((/^fleet_(\d+)$/i.exec(roomName) || [])[1]));
+          const bots = require("./playerBotRuntime");
+          fleetBots = fleet && fleet.members ? [...fleet.members.keys()].map((id) => bots.getBotByCharacterID(positive(id))).filter(Boolean) : [];
+        } catch (_) { fleetBots = []; }
+        try { require("./playerBotChatIntelRuntime").onPlayerMessage({ authorCharacterID: authorID, message: entry.message, channel: "fleet", corporationIDs: [...new Set(fleetBots.map((bot) => positive(bot.corporationID)))] }); } catch (_) { /* intel is a bonus */ }
+        if (!order) answerInRoom(roomName, authorID, entry.message, (bot) => fleetBots.includes(bot), "fleet-reply", fleetBots);
+      }
+    } catch (_) { /* fleet chat carries on */ }
     return;
   }
   const match = /^private_(\d+)_(\d+)$/i.exec(roomName);
@@ -269,7 +299,26 @@ function onChannelMessage(event) {
   if (Date.now() - Number(state.lastPmByRoom.get(roomName) || 0) < PM_EVERY_MS) return;
   state.lastPmByRoom.set(roomName, Date.now());
   if (state.lastPmByRoom.size > 5_000) state.lastPmByRoom.delete(state.lastPmByRoom.keys().next().value);
+  try { require("./playerBotChatIntelRuntime").onPlayerMessage({ authorCharacterID: authorID, message: entry.message, channel: "pm", corporationIDs: [positive(bot.corporationID)] }); } catch (_) { /* intel is a bonus */ }
   require("./playerBotChatRuntime").onPrivateMessage(bot, { authorCharacterID: authorID, message: entry.message, roomName }).catch(() => {});
+}
+
+// A player wrote in corp or fleet chat: a bot named there answers in the
+// room (with the brain's tools, like a private chat).
+const ROOM_REPLY_EVERY_MS = 20_000;
+function answerInRoom(roomName, authorID, message, belongs, kind, pool = null) {
+  const fold = (value) => String(value || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/ø/g, "o").replace(/æ/g, "ae");
+  const folded = fold(message);
+  if (folded.length < 3) return false;
+  const bots = require("./playerBotRuntime");
+  const candidates = pool || (typeof bots.getPlanningRoster === "function" ? bots.getPlanningRoster() : bots.listBots()).filter(belongs);
+  const named = candidates.find((bot) => namesBot(bot, folded, fold));
+  if (!named) return false;
+  if (Date.now() - Number(state.lastPmByRoom.get(`${roomName}:${named.characterID}`) || 0) < ROOM_REPLY_EVERY_MS) return false;
+  state.lastPmByRoom.set(`${roomName}:${named.characterID}`, Date.now());
+  notePlayerName(authorID, message);
+  require("./playerBotChatRuntime").onRoomMessage(named, { authorCharacterID: authorID, message, roomName, kind }).catch(() => {});
+  return true;
 }
 
 // New killmails since the last look: bots gloat over kills, salt over losses,
@@ -432,7 +481,7 @@ function enqueue(event) {
 // A player who talks to a bot expects an answer in seconds: replies wait at
 // most REPLY_WAIT_MS for the model, then the bot uses its own line.
 const REPLY_WAIT_MS = () => Math.max(250, Number(process.env.EVEJS_PLAYER_BOTS_BRAIN_REPLY_WAIT_MS) || 10_000);
-const REPLY_KINDS = new Set(["reply", "mention", "pm"]);
+const REPLY_KINDS = new Set(["reply", "mention", "pm", "corp-reply", "fleet-reply", "interpret"]);
 function corpVoice(corporationID) {
   try { return require("./playerBotCorpVoiceRuntime").voiceFor(corporationID); } catch (_) { return ""; }
 }
@@ -463,6 +512,14 @@ function requestLine(bot, kind, values = {}) {
   });
 }
 
+// A fleet order the keyword parser did not know: the brain reads it and
+// answers with actions ({"actions":[{"type":"follow"}]}), or null in time.
+async function interpretOrder(bot, text) {
+  const raw = await requestLine(bot, "interpret", { heard: String(text || "").slice(0, 240), name: bot.characterName });
+  if (!raw) return null;
+  try { return JSON.parse(String(raw).replace(/^[^{]*/, "").replace(/[^}]*$/, "")); } catch (_) { return null; }
+}
+
 // Fire-and-forget game events the brain may react to with commands.
 function noteEvent(type, payload = {}) {
   if (!enabled()) return false;
@@ -486,6 +543,13 @@ function noteEvent(type, payload = {}) {
 }
 
 // Bots near real players: the only ones whose behaviour a player can see.
+function walletBand(bot) {
+  try {
+    const balance = Number(require("../account/walletState").getCharacterWallet(positive(bot.characterID))?.balance) || 0;
+    return balance < 5e6 ? "broke" : balance < 1e8 ? "modest" : balance < 1e9 ? "comfortable" : "rich";
+  } catch (_) { return ""; }
+}
+
 function buildSnapshot() {
   const bots = require("./playerBotRuntime");
   const space = require("./playerBotSpaceRuntime");
@@ -516,6 +580,7 @@ function buildSnapshot() {
       ship: shipOf(bot),
       job: operation ? { kind: operation.kind, stage: operation.stage, status: operation.status } : null,
       idle: !operation || !["active", "holding"].includes(operation.status),
+      wallet: walletBand(bot),
     });
   }
   // A few pilots nobody can hear, in pairs from the same corporation, for
@@ -765,6 +830,7 @@ function start() {
 }
 
 module.exports = {
+  interpretOrder,
   corporationPriorities,
   enabled,
   noteEvent,

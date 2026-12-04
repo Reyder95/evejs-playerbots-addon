@@ -217,6 +217,19 @@ function hasActiveHostiles(corporationID) {
     isHostileCorporation(own, record.aggressorCorporationID, now));
 }
 
+// The corporations this one is hostile to or at war with, most incidents
+// first (for the brain's context).
+function hostilesOf(corporationID, limit = 3) {
+  const own = positive(corporationID);
+  if (!own) return [];
+  const now = Date.now();
+  return Object.values(load().pairs)
+    .filter((record) => record.victimCorporationID === own && (isHostileCorporation(own, record.aggressorCorporationID, now) || record.manual === "war"))
+    .sort((a, b) => (b.total || 0) - (a.total || 0))
+    .slice(0, limit)
+    .map((record) => positive(record.aggressorCorporationID));
+}
+
 function isHostileCharacter(corporationID, characterID) {
   return isHostileCorporation(corporationID, corporationOf(characterID).corporationID);
 }
@@ -483,6 +496,7 @@ function atWar(corporationID, otherCorporationID) {
 }
 
 module.exports = {
+  hostilesOf,
   atWar,
   chooseRivals,
   markRivalWar,

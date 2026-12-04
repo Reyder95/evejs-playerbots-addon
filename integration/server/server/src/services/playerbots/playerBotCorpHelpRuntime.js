@@ -83,13 +83,18 @@ function engageSoon(responder, attackerID) {
 
 // The victim (a bot in space) was shot by `attacker` (a ship or an NPC) in
 // `scene`. Returns the responders sent, by how they come.
-function request(victim, attacker, scene) {
+// options (a structure under attack): corporationIDs (who may answer, the
+// victim's corporation by default), limit, nearbyJumps, patrolStructureID
+// (where the nearby ones go), label (for the log).
+function request(victim, attacker, scene, options = {}) {
   if (!enabled() || !victim || !attacker || !scene) return null;
   const victimID = positive(victim.characterID);
   const attackerID = positive(attacker.itemID);
   const systemID = positive(scene.systemID);
   const corporationID = positive(victim.corporationID);
   if (!victimID || !attackerID || !systemID || !corporationID) return null;
+  const corporations = new Set([corporationID, ...(Array.isArray(options.corporationIDs) ? options.corporationIDs.map(positive).filter(Boolean) : [])]);
+  const nearbyJumps = Math.max(0, Math.min(10, Number(options.nearbyJumps) || NEARBY_JUMPS));
   const key = `${victimID}:${attackerID}`;
   const now = deps.now();
   if (now - Number(lastCall.get(key) || 0) < CALL_COOLDOWN_MS) return null;
@@ -98,7 +103,7 @@ function request(victim, attacker, scene) {
   let settings = {};
   try { settings = deps.config().get() || {}; } catch (_) { settings = {}; }
   if (settings.enabled === false) return null;
-  const limit = Math.max(1, Math.min(10, Number(settings.perIncident) || 4));
+  const limit = Math.max(1, Math.min(30, Number(options.limit) || Number(settings.perIncident) || 4));
   const runtime = deps.bots();
   const roster = typeof runtime.getPlanningRoster === "function" ? runtime.getPlanningRoster() : runtime.listBots();
   const inSpace = [];
@@ -106,7 +111,7 @@ function request(victim, attacker, scene) {
   const nearby = [];
   for (const bot of roster) {
     const id = positive(bot.characterID);
-    if (!id || id === victimID || positive(bot.corporationID) !== corporationID) continue;
+    if (!id || id === victimID || !corporations.has(positive(bot.corporationID))) continue;
     if (!["security", "piracy"].includes(bot.specialty) || bot.status === "paused" || bot.autonomyPaused === true) continue;
     const character = record(id);
     const here = positive(character.solarSystemID);
@@ -120,6 +125,13 @@ function request(victim, attacker, scene) {
   }
   const sent = { inSpace: [], docked: [], nearby: [] };
   let left = limit;
+  // Holding a grid (a structure timer): everyone flies in and patrols it;
+  // nobody is told to shoot the "attacker" (the structure itself).
+  if (options.holdOnly === true) {
+    for (const bot of [...inSpace, ...docked]) nearby.unshift({ bot, here: systemID });
+    inSpace.length = 0;
+    docked.length = 0;
+  }
   for (const bot of inSpace) {
     if (left <= 0) break;
     if (!armed(bot)) continue;
@@ -138,16 +150,21 @@ function request(victim, attacker, scene) {
   }
   if (left > 0 && nearby.length) {
     const station = (deps.worldData().getStationsForSystem(systemID) || [])[0];
-    const ranked = nearby.map((entry) => ({ ...entry, jumps: jumpsBetween(entry.here, systemID) }))
-      .filter((entry) => entry.jumps <= NEARBY_JUMPS)
+    // A system with no NPC station: the attacked structure is the base.
+    const baseID = positive(station && station.stationID) || positive(options.patrolStructureID);
+    // Path-finding is the cost here: only the closest few candidates by a
+    // cheap first cut are routed.
+    const ranked = nearby.slice(0, 200).map((entry) => ({ ...entry, jumps: jumpsBetween(entry.here, systemID) }))
+      .filter((entry) => entry.jumps <= nearbyJumps)
       .sort((a, b) => a.jumps - b.jumps);
     for (const { bot } of ranked) {
-      if (left <= 0 || !station) break;
+      if (left <= 0 || !baseID) break;
       if (activeOperation(bot.characterID) || !armed(bot)) continue;
       let started = null;
       try {
         started = deps.operations().startCombat(bot.characterName, bot.specialty === "piracy" ? "piracy" : "security", {
-          autonomous: true, patrolSystemID: systemID, patrolStationID: positive(station.stationID),
+          autonomous: true, patrolSystemID: systemID, patrolStationID: baseID,
+          ...(positive(options.patrolStructureID) ? { patrolStructureID: positive(options.patrolStructureID) } : {}),
         });
       } catch (_) { started = null; }
       if (started && started.success) { sent.nearby.push(positive(bot.characterID)); left -= 1; }
@@ -156,7 +173,7 @@ function request(victim, attacker, scene) {
   const total = sent.inSpace.length + sent.docked.length + sent.nearby.length;
   if (total) {
     try {
-      deps.logger().info(`[PlayerBots] Corp help for ${victim.characterName || victimID} in ${systemID} against ${attackerID}: ` +
+      deps.logger().info(`[PlayerBots] ${options.label || "Corp help"} for ${victim.characterName || victimID} in ${systemID} against ${attackerID}: ` +
         `${sent.inSpace.length} in space, ${sent.docked.length} undocking, ${sent.nearby.length} coming from nearby.`);
     } catch (_) { /* log only */ }
   }
