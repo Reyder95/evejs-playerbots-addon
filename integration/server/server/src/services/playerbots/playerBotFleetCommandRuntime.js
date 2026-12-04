@@ -1126,7 +1126,7 @@ let reconciling = false;
 
 function ensureTimer() {
   if (timer) return;
-  timer = setInterval(() => { reconcile(); }, RECONCILE_MS);
+  timer = setInterval(() => { if (require("./playerBotOverrideRuntime").isOn()) return; reconcile(); }, RECONCILE_MS);
   if (typeof timer.unref === "function") timer.unref();
   setImmediate(() => reconcile());
 }

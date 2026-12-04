@@ -176,7 +176,7 @@ function pass() {
 let timer = null;
 function start() {
   if (timer || !enabled()) return;
-  timer = setInterval(() => {
+  timer = setInterval(() => { if (require("./playerBotOverrideRuntime").isOn()) return;
     try { pass(); } catch (error) { stats.failed += 1; stats.lastError = String(error.message || error).slice(0, 200); }
   }, PASS_MS);
   if (timer.unref) timer.unref();

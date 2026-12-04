@@ -127,6 +127,32 @@ let summaryRequest = null;
 function showHiringBanner(summary) {
   const banner = $("hiring-banner");
   if (!banner) return;
+  const button = $("override");
+  const overridden = Boolean(summary && summary.playerOverride);
+  if (button) {
+    button.textContent = overridden ? "Override ON: resume bots" : "Override";
+    button.classList.toggle("danger", overridden);
+    button.dataset.on = overridden ? "1" : "";
+    if (!button.dataset.bound) {
+      button.dataset.bound = "1";
+      button.addEventListener("click", async () => {
+        const turnOn = button.dataset.on !== "1";
+        if (turnOn && !window.confirm("Stop ALL bot work now so players can log in? Bots stay where they are until you press Override again.")) return;
+        button.disabled = true;
+        try {
+          const response = await fetch("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ playerOverride: turnOn }) });
+          const result = await response.json().catch(() => ({}));
+          if (store.summary) store.summary.playerOverride = result.playerOverride === true;
+          showHiringBanner(store.summary);
+        } finally { button.disabled = false; }
+      });
+    }
+  }
+  if (overridden) {
+    banner.classList.remove("hidden");
+    banner.textContent = "Player override is ON: all bot work is stopped so players can log in and play. Press Override again to let the bots resume.";
+    return;
+  }
   const hiring = summary && summary.hiring;
   if (!hiring || !hiring.seeding) { banner.classList.add("hidden"); return; }
   const run = hiring.run || {};

@@ -204,7 +204,7 @@ function inviteAll(session, notify, action = "") {
 
 function startAutomaticRecruitment() {
   if (autoTimer || process.env.EVEJS_PLAYER_BOTS_AUTO_RECRUIT_CORPORATION !== "1") return;
-  autoTimer = setInterval(() => {
+  autoTimer = setInterval(() => { try { if (require("./playerBotOverrideRuntime").isOn()) return; } catch (_) { /* no override */ }
     if (activeJob || automaticPaused || getPlayerBotLoadController().shouldPauseLowPriorityWork()) return;
     try {
       const target = resolveTarget(process.env.EVEJS_PLAYER_BOTS_RECRUITMENT_CORPORATION);

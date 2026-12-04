@@ -5,6 +5,12 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: security forces fight again, standing orders, HQ stewards, better chat
 
+- **Override button.** The dashboard's top bar has an **Override** button.
+  Press it and all bot work stops at once, so the game thread is free for
+  players to log in and play: the director hands out nothing, no operation
+  takes a step, and no travel leg or industry step starts. Pilots stay where
+  they are. Press it again and everything resumes where it stopped. A banner
+  shows while it is on, and it is kept across restarts.
 - **Fixed: combat ships that sat in a belt and did not shoot.** A fleet
   guard could pass as a combat fit with empty guns and an empty hold (a
   hull taken from a saved or catalog fit, such as a Kronos). In the belt

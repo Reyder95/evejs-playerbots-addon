@@ -7789,6 +7789,9 @@ function reconcileTransientOperations() {
 
 async function advanceOperation(characterID) {
   const id = normalizePositiveInteger(characterID);
+  // The player override: no operation takes a step while it is on,
+  // and pilots come back a few at a time after it is switched off.
+  try { const held = require("./playerBotOverrideRuntime").holdMs(id); if (held > 0) return { delayMs: held, busy: true }; } catch (_) { /* no override */ }
   if (require("./playerBotLocalDefenseAdapter").hasLease(id)) return { delayMs: 1000, busy: true };
   if (runningBots.has(id) || interruptions.isBusy(id)) return { delayMs: 1000, busy: true };
   if (typeof drainInterruptionsDurable === "function") await drainInterruptionsDurable(id);

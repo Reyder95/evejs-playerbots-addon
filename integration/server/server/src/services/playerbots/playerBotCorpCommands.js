@@ -713,7 +713,7 @@ function tick() {
 
 function ensureTimer() {
   if (state.timer) return;
-  state.timer = setInterval(tick, TICK_MS);
+  state.timer = setInterval(() => { if (!require("./playerBotOverrideRuntime").isOn()) tick(); }, TICK_MS);
   if (typeof state.timer.unref === "function") state.timer.unref();
 }
 

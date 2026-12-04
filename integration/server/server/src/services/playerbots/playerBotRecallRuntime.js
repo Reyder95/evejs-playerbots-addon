@@ -140,7 +140,7 @@ function start() {
   try { deps.fleets().disbandAllBotFleets("recall"); } catch (error) { state.lastError = `fleets: ${error.message}`; }
   try { deps.gangs().disbandAll("recall"); } catch (_) { /* no gangs */ }
   let index = 0;
-  state.timer = setInterval(() => {
+  state.timer = setInterval(() => { if (require("./playerBotOverrideRuntime").isOn()) return;
     const slice = bots.slice(index, index + BATCH);
     index += BATCH;
     for (const bot of slice) {

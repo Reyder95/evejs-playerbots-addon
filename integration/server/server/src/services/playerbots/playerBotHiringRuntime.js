@@ -445,7 +445,7 @@ function status() {
 function start() {
   if (timer || !enabled()) return;
   lagP95();
-  timer = setInterval(() => { try { tick(); } catch (error) { stats.lastNote = String(error && error.message || error).slice(0, 160); } }, TICK_MS);
+  timer = setInterval(() => { if (require("./playerBotOverrideRuntime").isOn()) return; try { tick(); } catch (error) { stats.lastNote = String(error && error.message || error).slice(0, 160); } }, TICK_MS);
   if (timer.unref) timer.unref();
 }
 

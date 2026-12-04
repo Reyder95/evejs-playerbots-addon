@@ -11852,7 +11852,16 @@ function listStoredDungeonInventoryItemIDs(
   );
   // Runs on every persistent site despawn anywhere in the universe, so it must not clone
   // the items table: listItemsMatching copies only the rows accepted here.
-  const matchedItems = listItemsMatching((item) => {
+  // Playerbots: every row this can match sits in space in this system, so read
+  // that system's rows from the location index. Scanning the whole items table
+  // on each site despawn froze the game thread on a large roster.
+  // EVEJS_PLAYER_BOTS_DUNGEON_CLEANUP_FULL_SCAN=1 restores the full scan.
+  const cleanupSystemID = toSafeCleanupNumber(systemID);
+  const scanSystemOnly = cleanupSystemID > 0 && process.env.EVEJS_PLAYER_BOTS_DUNGEON_CLEANUP_FULL_SCAN !== "1";
+  const listCleanupCandidates = scanSystemOnly
+    ? (predicate) => listContainerItems(null, cleanupSystemID, 0).filter(predicate)
+    : listItemsMatching;
+  const matchedItems = listCleanupCandidates((item) => {
     const itemID = toSafeCleanupNumber(item && item.itemID);
     if (itemID <= 0) {
       return false;

@@ -477,9 +477,9 @@ function releaseStalledRoute(task) {
 async function handleNavigationJob(job = {}) {
   const taskID = String(job && job.payload && job.payload.taskID || "").trim().toUpperCase();
   if (!taskID) return { processed: false, reason: "missing-task-id" };
-  // New hires are being created: no new travel leg starts until they are aboard.
+  // New hires are being created, or the player override is on: no new travel leg starts.
   try {
-    if (require("./playerBotHiringRuntime").isSeeding()) {
+    if (require("./playerBotHiringRuntime").isSeeding() || require("./playerBotOverrideRuntime").isOn()) {
       await scheduleNavigationTask(taskID, Date.now() + 20_000);
       return { processed: false, reason: "paused-for-hiring" };
     }
@@ -742,6 +742,13 @@ async function ensureActiveBotStep(characterID, options = {}) {
 async function handleIndustryCycleJob(job = {}) {
   const characterID = Math.trunc(Number(job && job.payload && job.payload.characterID));
   if (!characterID) return { processed: false, reason: "missing-character-id" };
+  // The player override: industry steps wait too.
+  try {
+    if (require("./playerBotOverrideRuntime").isOn()) {
+      await scheduleIndustryCycleStep(characterID, Date.now() + 30_000);
+      return { processed: false, reason: "player-override" };
+    }
+  } catch (_) { /* no override */ }
   const playerBots = getPlayerBotRuntime();
   const roster = typeof playerBots.getPlanningRoster === "function"
     ? playerBots.getPlanningRoster() : playerBots.listBots();
@@ -970,7 +977,7 @@ async function repairNavigation() {
 }
 function startNavigationRepair() {
   if (navigationRepairTimer) return;
-  navigationRepairTimer = setInterval(() => { repairNavigation().catch(() => {}); }, pendingNavigationCheckMs());
+  navigationRepairTimer = setInterval(() => { if (require("./playerBotOverrideRuntime").isOn()) return; repairNavigation().catch(() => {}); }, pendingNavigationCheckMs());
   if (navigationRepairTimer.unref) navigationRepairTimer.unref();
 }
 

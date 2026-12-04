@@ -700,7 +700,7 @@ function status() {
 function start() {
   listen(); // mentions and private messages get canned answers without a brain
   if (!url() || state.heartbeat) return;
-  state.heartbeat = setInterval(() => { if (!state.queue.length) flush().catch(() => {}); }, SNAPSHOT_MS);
+  state.heartbeat = setInterval(() => { if (require("./playerBotOverrideRuntime").isOn()) return; if (!state.queue.length) flush().catch(() => {}); }, SNAPSHOT_MS);
   if (state.heartbeat.unref) state.heartbeat.unref();
   listen();
 }

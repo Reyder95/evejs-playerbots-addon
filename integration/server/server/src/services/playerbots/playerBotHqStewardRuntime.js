@@ -339,7 +339,7 @@ function pass(now = Date.now()) {
 
 function start() {
   if (timer || !enabled()) return;
-  timer = setInterval(() => { try { pass(); } catch (error) { stats.lastError = String(error.message || error).slice(0, 200); } }, PASS_MS);
+  timer = setInterval(() => { if (require("./playerBotOverrideRuntime").isOn()) return; try { pass(); } catch (error) { stats.lastError = String(error.message || error).slice(0, 200); } }, PASS_MS);
   if (timer.unref) timer.unref();
 }
 

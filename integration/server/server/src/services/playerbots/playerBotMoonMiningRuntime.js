@@ -428,7 +428,7 @@ function notePaperTrip(extractionID, m3) {
 
 function start() {
   if (timer || !enabled()) return;
-  timer = setInterval(() => { try { pass(); } catch (error) { stats.lastNote = String(error && error.message || error).slice(0, 160); } }, PASS_MS);
+  timer = setInterval(() => { if (require("./playerBotOverrideRuntime").isOn()) return; try { pass(); } catch (error) { stats.lastNote = String(error && error.message || error).slice(0, 160); } }, PASS_MS);
   if (timer.unref) timer.unref();
 }
 

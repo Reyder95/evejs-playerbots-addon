@@ -507,7 +507,7 @@ function commandBots(corporationIDValue, systemIDValue, actionValue, countValue)
     }
   }
   if (switching && !dispatchTimer) {
-    dispatchTimer = setInterval(retryDispatch, DISPATCH_RETRY_MS);
+    dispatchTimer = setInterval(() => { if (!require("./playerBotOverrideRuntime").isOn()) retryDispatch(); }, DISPATCH_RETRY_MS);
     if (typeof dispatchTimer.unref === "function") dispatchTimer.unref();
   }
   globalCache = null;

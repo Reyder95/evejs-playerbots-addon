@@ -813,6 +813,7 @@ function createPlayerBotDashboardRuntime(options = {}) {
     snapshot = {
       generatedAt: new Date(now).toISOString(),
       process: { pid: process.pid, uptimeSeconds: Math.floor(process.uptime()) },
+      playerOverride: (() => { try { return require("./playerBotOverrideRuntime").isOn(); } catch { return false; } })(),
       hiring: (() => { try { return require("./playerBotHiringRuntime").status(); } catch { return null; } })(),
       roster: {
         total: roster.length,

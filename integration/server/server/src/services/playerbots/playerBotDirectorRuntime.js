@@ -267,6 +267,8 @@ function isEnabled() {
 // set not to assign work meanwhile (the default).
 function isPausedForSeeding() {
   try {
+    // The player override: no work is handed out while it is on.
+    try { if (require("./playerBotOverrideRuntime").isOn()) return true; } catch (_) { /* no override */ }
     // New hires are being created (playerBotHiringRuntime): everyone stands down.
     try { if (require("./playerBotHiringRuntime").isSeeding()) return true; } catch (_) { /* no hiring */ }
     // The world seed moves pilots itself; the director waits until it is done.

@@ -358,7 +358,7 @@ function stopChild() {
 function start() {
   if (state.timer) return;
   if (enabled()) spawn();
-  state.timer = setInterval(tick, TICK_MS);
+  state.timer = setInterval(() => { if (!require("./playerBotOverrideRuntime").isOn()) tick(); }, TICK_MS);
   if (state.timer.unref) state.timer.unref();
 }
 

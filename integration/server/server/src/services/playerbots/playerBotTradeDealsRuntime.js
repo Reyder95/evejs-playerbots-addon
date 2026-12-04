@@ -744,7 +744,7 @@ function overview() {
 
 function start() {
   if (timer || !enabled()) return;
-  timer = setInterval(() => { pass().catch((error) => { stats.lastNote = String(error && error.message || error).slice(0, 160); }); }, PASS_MS);
+  timer = setInterval(() => { if (require("./playerBotOverrideRuntime").isOn()) return; pass().catch((error) => { stats.lastNote = String(error && error.message || error).slice(0, 160); }); }, PASS_MS);
   if (timer.unref) timer.unref();
 }
 
