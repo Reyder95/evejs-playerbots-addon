@@ -489,7 +489,12 @@ and so on; see [Roster and population](GUIDE.md#roster-and-population)).
 | `EVEJS_PLAYER_BOTS_RAID_EVERY_MS` | 10800000 | How often a corporation raids a rival (hourly under a "Raid our rivals" order; low/null or war targets only) |
 | `BRAIN_BANTER_MS` | 360000 | Brain: how often bots banter in a system where a player can read local |
 | `BRAIN_OFFSTAGE_BANTER_MS` | 1200000 | Brain: how often two pilots no player can hear have an exchange that is remembered but not posted (0: never; at least 300000) |
-| `EVEJS_PLAYER_BOTS_LIVE_BUDGET` | 0 | Working pilots kept fully live out of sight, in the busiest systems. 0 (default): out of sight is simulated and only a player's area is live. Grows with headroom up to Most pilots online |
+| `EVEJS_PLAYER_BOTS_LIVE_BUDGET` | 0 | Working pilots kept fully live out of sight, in the busiest systems; also set on the dashboard (Settings → Live budget). 0 (default): out of sight is simulated and only a player's area is live. Grows with headroom up to Most pilots online |
+| `EVEJS_PLAYER_BOTS_COLONY_SEARCH_HOPS` | 5 | How many jumps a pilot looks for a quiet high-sec system to set up a planetary colony (0–10) |
+| `EVEJS_PLAYER_BOTS_DIRECTOR_MAX_OLD_SPACE_MB` | 128 | Memory cap for the director's helper process |
+| `EVEJS_GAMESTORE_DIGEST_BASELINES` | 1 | Keep a short fingerprint of each saved table instead of a full copy (0: full copies) |
+| `EVEJS_GAMESTORE_PRELOAD_STATIC` | 0 | 1 loads static reference tables at boot instead of on first use |
+| `EVEJS_SQLITE_STMT_CACHE` | 1 | Reuse prepared database statements (0: off) |
 | `EVEJS_PLAYER_BOTS_FLEET_NAP` | 1 | `0` keeps docked fleet pilots out of sight connected between steps |
 | `EVEJS_PLAYER_BOTS_LIVE_MAX_P95_MS` / `_MAX_HEAP_PERCENT` | 600 / 78 | Game-loop delay and heap share above which the live budget shrinks |
 | `EVEJS_PLAYER_BOTS_MINER_DEFENSE` | 1 | Miners fight back with combat drones and call for help (0: retreat at once) |

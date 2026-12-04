@@ -3,6 +3,32 @@
 Newest first. The Docker add-on keeps the upstream version number (0.2.152);
 the Windows launcher package adds a fourth number for its own releases.
 
+## Unreleased: community fixes merged (kroryan PRs #20, #41, #42, #43, #44)
+
+- **Lighter saves and memory.** The world store caches its database
+  statements, saves only the rows that changed, keeps a short fingerprint of
+  each table instead of a full copy, and loads static reference tables only
+  when something asks for them. Finished customs cases and old grudges are
+  cleared out on their own. (#41, #43, @bigbang20061)
+- **The scheduler wakes up on time.** A freed slot now wakes the next due
+  step at once, shutdown stops the bot loops cleanly, and the space tick does
+  less work per scene. The queue default stays at 256: refused steps are
+  retried, and a longer queue only made them wait longer. (#42, @bigbang20061)
+- **Corporation buy orders get real deliveries**, and a batch of gameplay
+  fixes for weapons, wallets, high-sec and the brain sidecar. (#44,
+  @bigbang20061)
+- **Live budget on the dashboard.** Settings has a "Live budget (out of
+  sight)" field. It stays **0 by default**: out of sight, bots are simulated
+  and only a player's area is live. (#44)
+- **Planetary colonies spread out.** A pilot setting up a colony looks for a
+  quiet high-sec system within a few jumps and plans where to buy its kit
+  before it leaves, instead of everyone crowding the same planets via Jita.
+  `EVEJS_PLAYER_BOTS_COLONY_SEARCH_HOPS` (default 5) sets how far it looks.
+  (#20, @git-greatguy)
+
+For the love of the Emperor, please open an issue on the linked GitHub if
+something is not working as intended, rather than reporting it in Discord.
+
 ## Unreleased: security forces fight again, standing orders, HQ stewards, better chat
 
 - **Override button.** The dashboard's top bar has an **Override** button.
