@@ -52,6 +52,8 @@ const deps = {
   characters: lazy("../character/characterState"),
   corporations: lazy("../corporation/corporationState"),
   worldData: lazy("../../space/worldData"),
+  xmpp: lazy("../chat/xmppStubServer"),
+  channelRules: lazy("../chat/channelRules"),
 };
 
 function positive(value) {
@@ -99,19 +101,46 @@ function remember(entry) {
   if (recent.length > 40) recent.shift();
 }
 
+// Players read chat over the XMPP chat server. A player's own message is
+// recorded by the chat runtime and then pushed to everyone in the room by the
+// XMPP server; a bot has no XMPP connection, so after recording its line we
+// push it to the room's players the same way. The message comes from the
+// bot's own character (room/<characterID>, as a player's does), recorded on
+// the bot's own session: never a system message (the admin "speak" with
+// charid 1). Without this push a bot's line was only recorded, and no player
+// ever saw it. Returns how many players got it.
+function deliverToRoom(roomName, characterID, message) {
+  if (!roomName || !positive(characterID) || !message) return 0;
+  try {
+    const xmpp = deps.xmpp();
+    return typeof xmpp.broadcastPlayerBotLocalMessage === "function"
+      ? Number(xmpp.broadcastPlayerBotLocalMessage(String(roomName), positive(characterID), message)) || 0
+      : 0;
+  } catch (_) { return 0; }
+}
+
+function localRoomName(session) {
+  if (session && session._playerBotLocalRoom) return session._playerBotLocalRoom;
+  try { return deps.channelRules().getLocalChatRoomNameForSession(session); } catch (_) { return ""; }
+}
+
 function speak(bot, text, options = {}) {
-  const message = String(text || "").replace(/\s+/g, " ").trim().slice(0, 240);
+  const message = String(text || "").replace(/\s+/g, " ").trim().slice(0, 200);
   if (!message) return false;
   const session = deps.space().getActorSession(bot);
+  const characterID = positive(bot.characterID || (session && (session.characterID || session.charid)));
   const chat = () => require("../../_secondary/chat/chatRuntime");
+  let heardBy = 0;
   if (options.room) {
     try { chat().joinChannel(session, options.room); } catch (_) { /* already in it */ }
     chat().sendChannelMessage(session, options.room, message);
-    return true;
+    heardBy += deliverToRoom(options.room, characterID, message);
+    return { heardBy };
   }
   if (!options.corpOnly) {
     try { deps.chatHub().joinLocalChannel(session); } catch (_) { /* already a member */ }
     deps.chatHub().broadcastLocalMessage(session, message);
+    heardBy += deliverToRoom(localRoomName(session), characterID, message);
   }
   if (options.corp || options.corpOnly) {
     try {
@@ -120,10 +149,11 @@ function speak(bot, text, options = {}) {
         chat().ensureCorpChannel(corporationID);
         try { chat().joinChannel(session, `corp_${corporationID}`); } catch (_) { /* already joined */ }
         chat().sendChannelMessage(session, `corp_${corporationID}`, message);
+        heardBy += deliverToRoom(`corp_${corporationID}`, characterID, message);
       }
     } catch (_) { /* corp chat is a bonus */ }
   }
-  return true;
+  return { heardBy };
 }
 
 // Ask the brain for the line; fall back to the canned one in an emergency.
@@ -139,8 +169,8 @@ async function say(bot, kind, values, options = {}) {
   }
   if (!text) text = canned(kind, values, id + Date.now() / 60_000);
   try {
-    speak(bot, text, { corp: kind === "aid" || options.corp === true, corpOnly: options.corpOnly === true, room: options.room });
-    remember({ ok: true, kind, name: bot.characterName, text });
+    const spoken = speak(bot, text, { corp: kind === "aid" || options.corp === true, corpOnly: options.corpOnly === true, room: options.room });
+    remember({ ok: true, kind, name: bot.characterName, text, heardBy: spoken && spoken.heardBy || 0 });
   } catch (error) {
     remember({ ok: false, kind, name: bot.characterName, error: String(error && error.message || error).slice(0, 120) });
     return null;
@@ -228,5 +258,6 @@ module.exports = {
   onPrivateMessage,
   onSighting,
   say,
-  _testing: { canned, fill, said, deps, recent, sayNow },
+  deliverToRoom,
+  _testing: { canned, fill, said, deps, recent, sayNow, speak },
 };

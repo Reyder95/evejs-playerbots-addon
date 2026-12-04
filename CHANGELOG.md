@@ -3,6 +3,28 @@
 Newest first. The Docker add-on keeps the upstream version number (0.2.152);
 the Windows launcher package adds a fourth number for its own releases.
 
+## Unreleased: bots are heard in local
+
+- **Bot lines now show up in game.** Players read chat over the XMPP chat
+  server. A player's message is recorded and then pushed to everyone in the
+  room; a bot's line was only recorded, so nobody in game ever saw what bots
+  said in local, corp chat or a private conversation, even when the brain
+  wrote the line. Every bot line is now pushed to the room's players as well,
+  exactly the way a player's own message is: it comes from the bot's own
+  character, on its own session, never as a system message
+  (`playerBotChatRuntime.js`, and gang calls in `playerBotGangRuntime.js`).
+  `/playerbots test diag` shows how many players saw each of the last lines.
+
+## Unreleased: corporation buy orders deliver to Corporation Deliveries
+
+- **Corporation buy orders deliver to the corporation.** When a bot (or
+  anyone) sells into a buy order paid from a corporation wallet, the goods now
+  go to Corporation Deliveries at the order's station, as in EVE. Before, they
+  went to the personal hangar of the member who placed the order. Personal buy
+  orders are unchanged, and a sale already in progress during the upgrade
+  finishes where it started. (`marketProxyService.js`; first written on
+  24 Nov 2026 on `fix/corp-deliveries`, ported to EveJS 261130.2.)
+
 ## Unreleased: EveJS 261130.2
 
 Release by @ubermidas, written with Claude (Anthropic's AI; commits authored

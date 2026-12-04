@@ -335,7 +335,10 @@ function say(gang, botID, text, room) {
     const session = deps.space().getActorSession(bot);
     const target = room || (gang.fleetID ? `fleet_${gang.fleetID}` : `corp_${gang.corporationID}`);
     try { chatRuntime.joinChannel(session, target); } catch (_) { /* already in */ }
-    chatRuntime.sendChannelMessage(session, target, String(text).slice(0, 200));
+    const line = String(text).slice(0, 200);
+    chatRuntime.sendChannelMessage(session, target, line);
+    // Pushed to the players in the room, as a player's own line is.
+    require("./playerBotChatRuntime").deliverToRoom(target, botID, line);
   } catch (_) { /* chat is a bonus */ }
 }
 

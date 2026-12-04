@@ -99,7 +99,7 @@ function diag(session) {
   } catch (_) { /* optional */ }
   try {
     const recent = deps.chat()._testing.recent.slice(-4);
-    lines.push(`- last bot lines: ${recent.length ? recent.map((entry) => `${entry.ok ? "ok" : "FAILED"} ${entry.kind} ${entry.name}${entry.error ? ` (${entry.error})` : ""}`).join("; ") : "none yet"}`);
+    lines.push(`- last bot lines: ${recent.length ? recent.map((entry) => `${entry.ok ? "ok" : "FAILED"} ${entry.kind} ${entry.name}${entry.ok ? ` (seen by ${Number(entry.heardBy) || 0})` : ""}${entry.error ? ` (${entry.error})` : ""}`).join("; ") : "none yet"}`);
   } catch (_) { /* older chat runtime */ }
   return lines.join("\n");
 }
