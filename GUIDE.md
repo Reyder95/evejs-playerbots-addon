@@ -34,6 +34,7 @@ never starts or stops Market.
 | Restart the server cleanly, then the bots | `python3 addons/playerbots/playerbots.py restart` |
 | Recreate only the bots, for example after editing `.env` | `python3 addons/playerbots/playerbots.py restart --bots-only` |
 | Apply an update or a code change (rebuild, then restart) | `python3 addons/playerbots/playerbots.py rebuild` |
+| Apply a brain or dashboard change without restarting the server (about a minute) | `python3 addons/playerbots/playerbots.py rebuild --bots-only` |
 | See Market, server and bot state | `python3 addons/playerbots/playerbots.py status` |
 | Read the bots' log (`-f` to follow, `--server` for EveJS) | `python3 addons/playerbots/playerbots.py logs` |
 
@@ -335,6 +336,17 @@ Bots in a player-led corporation pay it 75% of their cumulative net profit
 (wallet earnings minus business costs, with the 1 billion ISK starting grant
 counted as capital, not loss). Bots in a bot-led corporation pay it 35% of
 each profitable job.
+
+Corporations no longer stay with their founding specialty. Every bot
+corporation keeps at least one pilot in every job (trade, industry,
+planetary, security or piracy, sovereignty) and shares the rest by its
+**standing orders** (up to three: set on the Corporations page, or by the
+brain's hourly review, which keeps the ones you set) and priorities. The
+founding specialty seeds the first order. Pilots move a few at a time when
+docked and between jobs; a big roster takes a day or two to settle. One
+industry or trade pilot per bot corporation is its **HQ steward**: it takes
+control of a structure HQ's guns against hostiles, tidies the hangars there
+and broadcasts the corporation's propaganda.
 
 ### Work limits and director timing
 
@@ -677,6 +689,8 @@ command; trade hauler upgrades and gate camps use `upgrade ... trade` and
 | `/bots corp status [corpID]` | Who is home, held, travelling or working |
 | `/bots corp hq [corpID] [list \| set <id> \| clear]` | Show or change headquarters (CEO/staff) |
 | `/bots corp deposit [corpID] [status\|on\|off\|auto\|deliveries\|hangar <1-7>]` | Where mined and PI goods go (CEO/staff) (e.g. `/bots corp deposit hangar 2`) |
+| `/bots corp ships [corpID] [status \| set <job> <styles> \| clear [job]]` | What kind of ships the corporation flies (CEO/staff) (e.g. `/bots corp ships set security concord`) |
+| `/bots corp voice [corpID] [show \| set <text> \| clear \| forget]` | The corporation's brain guide (CEO/staff) (e.g. `/bots corp voice set Call for help at the first shot.`) |
 | `/bots corp inviteall [status\|cancel]` | Recruit eligible bots into the target corporation, or your own corporation when no target is set (e.g. `/bots corp inviteall`) |
 | `/bots corp help` | Corporation help in game |
 
@@ -897,7 +911,31 @@ staff can change the saved HQ.
 /bots corp status [corporationID]
 /bots corp hq     [corporationID] [list | set <structureOrStationID> | clear]
 /bots corp deposit [corporationID] [status | on | off | auto | deliveries | hangar <1-7>]
+/bots corp ships  [corporationID] [status | set <job> <styles...> | clear [job]]
+/bots corp voice  [corporationID] [show | set <guide text> | clear | forget]
 ```
+
+`ships` (CEO or staff to change) sets what kind of ships the corporation
+flies. Jobs: `all`, `combat` (security, piracy and sovereignty), `security`,
+`piracy`, `mining`, `hauling`; a job without its own setting uses `combat`
+and then `all`. Styles: ship makers (`amarr`, `caldari`, `gallente`,
+`minmatar`, `concord`, `navy`, `guristas`, `serpentis`, `angel`,
+`blood-raider`, `sansha`, `mordus`, `soe`, `triglavian`, `edencom`, `ore`)
+and weapons (`drones`, `missiles`, `projectiles`, `hybrids`, `lasers`, or one
+turret type such as `blasters`). Combine them: `set combat gallente drones`.
+Pilots get real community fits on those hulls, with their charges, and train
+the skills those fits need; they switch at their next refit when they can fly
+and afford it. Where no fit of the style exists for a job, the usual doctrine
+keeps everyone flying. CONCORD hulls are rare on markets, so near players
+(where pilots buy for real) some keep their old ship until one is for sale.
+
+`voice` (CEO or staff to change) is the corporation's brain guide, its
+"system prompt": how its pilots talk to each other and to strangers, who
+they trust, and how they handle danger, in your own words (up to 1,200
+characters; the slur filter checks it). The brain also learns lessons for
+the corporation on its own from its losses, kills, fights and sightings;
+`show` lists both and `forget` makes it start over. Chat lines, banter and
+fleet calls in a fight follow the guide.
 
 `recall` stops each pilot's work, sends it to the corporation HQ and pauses it
 once docked. Recall to an NPC station uses the durable relocation operation;

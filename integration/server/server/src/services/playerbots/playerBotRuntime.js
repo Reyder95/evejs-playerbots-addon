@@ -267,6 +267,25 @@ function removeBotRecord(characterID) {
   return result && result.success === false ? result : { success: true };
 }
 
+// A pilot taking up another job inside its corporation (playerBotCorpMixRuntime).
+function setBotSpecialty(characterID, specialty) {
+  const id = Number(characterID) || 0;
+  if (!SPECIALTIES.some((entry) => entry.id === specialty)) return { success: false, message: "PLAYERBOT_SPECIALTY_UNKNOWN" };
+  repo.ensureTable(TABLE);
+  const row = repo.read(TABLE, `/${id}`);
+  const current = row.success ? row.data : null;
+  if (!current) return { success: false, message: "PLAYERBOT_NOT_FOUND" };
+  if (current.specialty === specialty) return { success: true, unchanged: true, bot: current };
+  const next = {
+    ...current,
+    originalSpecialty: current.originalSpecialty || current.specialty,
+    specialty,
+    specialtyChangedAt: new Date().toISOString(),
+  };
+  saveBot(next, { rosterMembershipChanged: true });
+  return { success: true, bot: next };
+}
+
 function setBotAutonomyState(characterID, state = {}, options = {}) {
   const normalizedCharacterID = Number(characterID) || 0;
   if (!Number.isSafeInteger(normalizedCharacterID) || normalizedCharacterID <= 0) {
@@ -1266,6 +1285,7 @@ module.exports = {
   MAX_FUNDING_TRANSFER_ISK,
   MIN_BOTS_PER_CORPORATION,
   SPECIALTIES,
+  createBotInTeam,
   createBotSession,
   getBotByCharacterID,
   getMarketBotOwnerIDs,
@@ -1286,6 +1306,7 @@ module.exports = {
   listBots,
   resolveBot,
   setBotAutonomyState,
+  setBotSpecialty,
   seedRoster,
   seedRosterBatch,
   DEFAULT_ROSTER_SEED_BATCH_SIZE,

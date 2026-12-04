@@ -34,7 +34,10 @@ function selectObjectives(objectives = [], allianceID, activeNodeIDs = []) {
       Number(left.hops) - Number(right.hops) || Number(left.nodeID) - Number(right.nodeID));
 }
 
-function selectNeutralHubObjectives(objectives = [], activeTargetIDs = [], preferredSystemIDs = new Set()) {
+function selectNeutralHubObjectives(objectives = [], activeTargetIDs = [], preferredSystemIDs = new Set(), options = {}) {
+  // Systems claimed on the Territory Map take more pilots at once (twice as
+  // many under an "Expand our borders" standing order).
+  const claimedLimit = Math.max(MAX_NEUTRAL_HUB_SUPPORT_BOTS, Math.trunc(Number(options.claimedLimit) || 0));
   const activeCounts = new Map();
   for (const targetID of Array.isArray(activeTargetIDs) ? activeTargetIDs : []) {
     const numericID = Number(targetID) || 0;
@@ -42,7 +45,9 @@ function selectNeutralHubObjectives(objectives = [], activeTargetIDs = [], prefe
   }
   return (Array.isArray(objectives) ? objectives : [])
     .filter((objective) => objective && Number(objective.targetID) > 0 &&
-      (activeCounts.get(Number(objective.targetID)) || 0) < MAX_NEUTRAL_HUB_SUPPORT_BOTS)
+      (activeCounts.get(Number(objective.targetID)) || 0) <
+        (preferredSystemIDs.has(Number(objective.systemID)) ? claimedLimit : MAX_NEUTRAL_HUB_SUPPORT_BOTS))
+    .filter((objective) => options.claimedOnly !== true || preferredSystemIDs.has(Number(objective.systemID)))
     .filter((objective) => Number.isFinite(Number(objective.hops)) && Number(objective.hops) < 64)
     .sort((left, right) => {
       const isContested = (objective) => {
@@ -214,10 +219,32 @@ function getNeutralHubObjectives(bot, options = {}) {
   } catch (_) { claimed = new Set(); }
   // Without territory to measure from, measure from the bot itself.
   const inRange = nearTerritory ? reachable : reachable.filter((objective) => objective.hops <= hopLimit);
-  return selectNeutralHubObjectives(inRange, activeTargets, claimed);
+  // Claimed systems are always in range: a claim is an order to take it.
+  const wantedSet = new Set(inRange.map((objective) => Number(objective.targetID)));
+  for (const objective of reachable) {
+    if (claimed.has(Number(objective.systemID)) && !wantedSet.has(Number(objective.targetID))) inRange.push(objective);
+  }
+  let expanding = false;
+  try { expanding = require("./playerBotCorpOrdersRuntime").hasOrder(corporationID, "expand"); } catch (_) { expanding = false; }
+  return selectNeutralHubObjectives(inRange, activeTargets, claimed,
+    { claimedLimit: expanding ? MAX_NEUTRAL_HUB_SUPPORT_BOTS * 2 : MAX_NEUTRAL_HUB_SUPPORT_BOTS, claimedOnly: options.claimedOnly === true });
 }
 
+// A claimed system's hub this pilot could help take (for pilots of other
+// jobs flying a sovereignty fit), or null.
+function findClaimedObjective(bot) {
+  try { return getNeutralHubObjectives(bot, { claimedOnly: true })[0] || null; } catch (_) { return null; }
+}
+
+// Under an "Expand our borders" order, a claimed system's hub comes before
+// campaigns elsewhere; otherwise campaigns first.
 function findSovereigntyObjective(bot) {
+  let expanding = false;
+  try { expanding = require("./playerBotCorpOrdersRuntime").hasOrder(normalizeID(bot && bot.corporationID), "expand"); } catch (_) { expanding = false; }
+  if (expanding) {
+    const claimedFirst = findClaimedObjective(bot);
+    if (claimedFirst) return claimedFirst;
+  }
   return findCampaignObjective(bot) || getNeutralHubObjectives(bot)[0] || null;
 }
 
@@ -519,6 +546,7 @@ function startOperation(botQuery, suppliedObjective = null, options = {}) {
 }
 
 module.exports = {
+  findClaimedObjective,
   advanceSovereignty,
   findCampaignObjective,
   findSovereigntyObjective,

@@ -396,7 +396,7 @@ function unloadCargo(bot, typeID = null) {
 // structure access, core type, fitting-slot, fuel compatibility, capacity,
 // module auto-online, and service-fuel checks; this wrapper only reconciles the
 // move against inventory records after the authority call.
-function moveCargoToStructure(bot, itemID, structureID, destinationFlagID, quantity = null) {
+function moveCargoToStructure(bot, itemID, structureID, destinationFlagID, quantity = null, options = {}) {
   const session = getActorSession(bot);
   const numericStructureID = Number(structureID) || 0;
   const numericItemID = Number(itemID) || 0;
@@ -406,6 +406,9 @@ function moveCargoToStructure(bot, itemID, structureID, destinationFlagID, quant
     Number(itemStore.ITEM_FLAGS.STRUCTURE_DEED),
     Number(fuelBayFlag),
     ...STRUCTURE_SERVICE_SLOT_FLAGS,
+    // The structure's own fitting racks (low 11-18, medium 19-26, high
+    // 27-34), for the HQ steward's structure fit only.
+    ...(options.fittingSlots === true ? Array.from({ length: 24 }, (_, index) => 11 + index) : []),
   ].filter((value) => value > 0));
   if (!numericStructureID || !numericItemID || !allowedFlags.has(numericFlagID)) {
     return { success: false, moved: 0, message: "A valid structure, cargo item, and structure bay are required." };

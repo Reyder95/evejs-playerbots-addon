@@ -145,3 +145,40 @@ test("the installed folder carries playerbots.py but not the package-only tools 
     assert.ok(!fs.existsSync(path.join(installed, name)), name);
   }
 });
+
+test("the fast rebuild rebuilds the image and restarts only the brain and the dashboard; the server keeps running", () => {
+  const t = setup();
+  firstInstall(t);
+  // The Claude API alone (no Ollama address) still turns the brain on.
+  fs.writeFileSync(path.join(t.evejs, ".env"), "BRAIN_PROVIDER=anthropic\n# BRAIN_OLLAMA_URL=\n");
+  fs.writeFileSync(t.log, "");
+  const result = t.python(path.join(t.evejs, "addons/playerbots/playerbots.py"), ["rebuild", t.evejs, "--bots-only"]);
+  assert.equal(result.status, 0, result.stderr);
+  const calls = t.calls();
+  const index = (pattern) => calls.findIndex((line) => pattern.test(line));
+  const build = index(/ build init$/);
+  const brain = index(/ up -d --no-deps --force-recreate playerbots-brain$/);
+  const bots = index(/ up -d --no-deps --force-recreate playerbots-addon$/);
+  assert.ok(build >= 0 && build < brain && brain < bots, calls.join("\n"));
+  assert.equal(index(/ up .* server$/), -1, "the server is not recreated");
+  assert.equal(index(/ stop /), -1, "nothing is stopped");
+  assert.ok(index(/ exec -T server sh -c /) > bots, "the running server's files are compared afterwards");
+  assert.match(result.stdout, /restarted the brain and the dashboard/);
+});
+
+test("the brain starts for any brain setting in .env, and not without one", () => {
+  const t = setup();
+  firstInstall(t);
+  const restart = () => {
+    fs.writeFileSync(t.log, "");
+    const result = t.python(path.join(t.evejs, "addons/playerbots/playerbots.py"), ["restart", t.evejs, "--bots-only"]);
+    assert.equal(result.status, 0, result.stderr);
+    return t.calls().some((line) => / playerbots-brain$/.test(line));
+  };
+  fs.writeFileSync(path.join(t.evejs, ".env"), "EVEJS_PLAYER_BOTS_DASHBOARD_TOKEN=x\n");
+  assert.equal(restart(), false);
+  for (const line of ["EVEJS_PLAYER_BOTS_BRAIN_URL=http://playerbots-brain:26010", "BRAIN_OLLAMA_URL=http://10.0.0.5:11434", "BRAIN_PROVIDER=openai"]) {
+    fs.writeFileSync(path.join(t.evejs, ".env"), `${line}\n`);
+    assert.equal(restart(), true, line);
+  }
+});

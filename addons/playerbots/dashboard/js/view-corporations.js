@@ -13,6 +13,9 @@ let roster = null;
 let priorityDraft = null;
 let priorityDirty = false;
 let hqDraft = "";
+let shipsJob = "security";
+let shipsDraft = "";
+let voiceDraft = null;
 let workMode = "auto";
 let workTrips = 1;
 let listFilter = "";
@@ -132,6 +135,115 @@ function hqHtml() {
       <p class="mb-8"><strong>${detail.deposit.enabled ? `Deposited to ${esc(detail.deposit.label)}` : "Sold on the market"}</strong> <span class="muted">${detail.deposit.explicit ? "(set by hand)" : "(automatic)"}</span></p>
       <div class="subform"><select class="field" data-deposit="mode" aria-label="Change where output goes"><option value="">Change where it goes…</option><option value="on">Deposit at HQ</option><option value="off">Sell</option><option value="auto">Automatic</option><option value="hangar">Deposit to one hangar division…</option><option value="deliveries">Deposit to Corporation Deliveries (not visible in EveJS)</option></select>
       <label class="muted">division <input class="field" type="number" min="1" max="7" value="${detail.deposit.division || 1}" data-deposit="division" class="w-60"></label></div>` : ""}
+  </div>`;
+}
+
+// What kind of ships the corporation flies, per job (real community fits).
+function shipsHtml() {
+  const info = detail.shipStyles;
+  if (!info) return `<div class="panel-head"><div><h2>${icon("ship")}Ship style</h2></div></div><div class="panel-body"><p class="muted">Not available on this server.</p></div>`;
+  const jobLabel = { all: "Every job", combat: "Combat (security, piracy, sovereignty)", security: "Security", piracy: "Piracy", mining: "Mining", hauling: "Hauling" };
+  const choices = [...info.makers.map((m) => [m.id, `${m.label} ships`]), ...info.weapons.map((w) => [w.id, `with ${w.label}`])];
+  return `<div class="panel-head"><div><h2>${icon("ship")}Ship style</h2><p>What kind of ships its pilots fly. They get real community fits on those hulls and train the skills those fits need.</p></div></div>
+  <div class="panel-body">
+    ${info.current.length ? info.current.map((row) => `<div class="strip order-row"><strong>${esc(row.text)}</strong><button class="btn small ghost" type="button" data-ships="clear" data-job="${esc(row.job)}" aria-label="Clear ${esc(row.job)}" title="Back to the usual doctrine">${icon("close", { size: 16 })}</button></div>`).join("")
+      : `<p class="muted mb-8">The usual doctrine: pilots fly what their race, skills and wallet suggest.</p>`}
+    <div class="subform">
+      <select class="field" data-ships="job" aria-label="Job">${info.jobs.map((job) => `<option value="${esc(job)}"${job === shipsJob ? " selected" : ""}>${esc(jobLabel[job] || job)}</option>`).join("")}</select>
+      <input class="field minw-280" type="text" list="ship-style-choices" data-ships="styles" placeholder="e.g. concord, or caldari missiles" value="${esc(shipsDraft)}" aria-label="Ship styles">
+      <datalist id="ship-style-choices">${choices.map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join("")}</datalist>
+      <button class="btn primary" type="button" data-ships="set">${icon("check")}<span>Set</span></button>
+    </div>
+    <p class="muted small mt-4">Makers: ${esc(info.makers.map((m) => m.id).join(", "))}. Weapons: ${esc(info.weapons.map((w) => w.id).join(", "))}. Combine a maker and a weapon, e.g. <code>gallente drones</code>. Pilots switch at their next refit.</p>
+  </div>`;
+}
+
+// The corporation's brain guide: what its leadership wrote, and what the brain learned.
+function voiceHtml() {
+  const info = detail.voice;
+  if (!info) return `<div class="panel-head"><div><h2>${icon("brain")}Brain guide</h2></div></div><div class="panel-body"><p class="muted">Not available on this server.</p></div>`;
+  const text = voiceDraft === null ? info.voice || "" : voiceDraft;
+  return `<div class="panel-head"><div><h2>${icon("brain")}Brain guide</h2><p>How this corporation's pilots talk to each other and to strangers, and how they handle danger.</p></div></div>
+  <div class="panel-body">
+    <textarea class="field" rows="5" maxlength="1200" data-voice="text" placeholder="e.g. We are polite to strangers and call each other by first names. Call for help at the first shot; leave when outnumbered three to one.">${esc(text)}</textarea>
+    <div class="subform">
+      <button class="btn primary" type="button" data-voice="set">${icon("check")}<span>Save guide</span></button>
+      ${detail.standing ? `<button class="btn ghost" type="button" data-voice="roll">${icon("refresh")}<span>Roll from name</span></button>` : ""}
+      ${detail.standing ? `<button class="btn ghost" type="button" data-voice="fill">Fill empty guides</button>` : ""}
+      ${detail.standing ? `<button class="btn ghost" type="button" data-voice="reroll-all">Clear and re-roll all</button>` : ""}
+      ${info.voice ? `<button class="btn ghost" type="button" data-voice="clear">Clear guide</button>` : ""}
+      ${info.lessons.length ? `<button class="btn ghost" type="button" data-voice="forget">Forget what it learned</button>` : ""}
+    </div>
+    <h3 class="section-label">What the brain learned</h3>
+    ${info.lessons.length ? `<ul class="mt-4">${info.lessons.map((lesson) => `<li>${esc(lesson)}</li>`).join("")}</ul>${info.revisedAt ? `<p class="muted small">Revised ${when(new Date(info.revisedAt).toISOString())}.</p>` : ""}`
+      : `<p class="muted">Nothing yet. The brain writes lessons after the corporation has been through a few fights, losses or sightings.</p>`}
+  </div>`;
+}
+
+// Standing orders: up to three lasting goals that shape the job mix, the
+// work order and the brain (bot corporations only).
+// Ship SKINs: one row per hull the corporation's pilots fly, with the SKINs
+// that hull can wear.
+function skinsHtml() {
+  const info = detail.skins;
+  if (!info) return "";
+  const rows = info.hulls.map((hull) => {
+    const options = [`<option value="0">Plain hull</option>`].concat(hull.skins.map((skin) =>
+      `<option value="${skin.skinID}"${skin.skinID === hull.selected ? " selected" : ""}>${esc(skin.name)}</option>`)).join("");
+    return `<tr><td>${esc(hull.name)}</td><td class="muted">${num(hull.pilots)} flying</td><td>${hull.skins.length
+      ? `<select class="field" data-skin="${hull.typeID}" aria-label="SKIN for ${esc(hull.name)}">${options}</select>`
+      : `<span class="muted">No SKINs for this hull</span>`}</td></tr>`;
+  }).join("");
+  return `<h3>Ship SKINs</h3>
+    <p class="muted">Pick a SKIN for a hull and every bot of this corporation flying it wears it, within a few minutes.</p>
+    ${info.enabled ? "" : `<p class="muted">Corporation SKINs are switched off on this server.</p>`}
+    <label><input type="checkbox" data-skin-emblems${info.emblems ? " checked" : ""}> <span>Show corporation and alliance emblems on SKINned ships</span></label>
+    ${rows ? `<div class="table-wrap mt-4"><table><thead><tr><th>Ship</th><th>Pilots</th><th>SKIN</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : `<p class="muted mt-4">No ships to list yet. Hulls appear here once this corporation's pilots are flying them.</p>`}`;
+}
+
+// Hiring: buy new pilots for the corporation; they join in the nightly seeding.
+let hireDraft = "";
+function hiringHtml() {
+  const info = detail.hiring;
+  if (!info) return "";
+  const wanted = Math.max(0, Math.trunc(Number(hireDraft) || 0));
+  const isk = (value) => `${num(Math.round(Number(value) || 0))} ISK`;
+  const history = (info.history || []).map((row) => `<li>${esc(when(new Date(row.at).toISOString()))}: ${num(row.joined)} joined, ${isk(row.paid)} charged${row.note ? ` <span class="muted">(${esc(row.note)})</span>` : ""}</li>`).join("");
+  return `<h3>Hiring</h3>
+    <p class="muted">Order new pilots for this corporation. They are created together with every other order in one nightly seeding, from ${String(info.windowHour).padStart(2, "0")}:00 server time once no player is online; every bot pauses while it runs. Each pilot is paid for from the corporation wallet as it joins.</p>
+    ${info.enabled ? "" : `<p class="muted">Hiring is switched off on this server.</p>`}
+    <div class="corp-metrics"><div><b>${isk(info.each)}</b><span>per pilot at ${num(info.members)} members</span></div><div><b>${isk(info.balance)}</b><span>corporation wallet</span></div><div><b>${num(info.queued)}</b><span>pilots queued</span></div></div>
+    <div class="subform mt-4">
+      <label>New pilots <input class="field" type="number" min="1" max="${info.maxOrder}" step="1" data-hire="quantity" value="${esc(hireDraft)}" placeholder="e.g. 25"></label>
+      <button class="btn primary" type="button" data-hire="place">${icon("users")}<span>Place hire order</span></button>
+      ${info.queued ? `<button class="btn ghost" type="button" data-hire="cancel">Cancel queued order</button>` : ""}
+    </div>
+    <p class="muted small" data-hire-total>${wanted ? `${num(wanted)} pilots would cost ${isk(wanted * info.each)}.` : ""} Room under the member limit: ${num(info.room)}. At most ${num(info.perNight)} join a night; the rest carry over.</p>
+    ${info.note ? `<p class="muted small">Last night: ${esc(info.note)}.</p>` : ""}
+    ${history ? `<h3 class="section-label">Recent hires</h3><ul class="plain-list">${history}</ul>` : ""}`;
+}
+
+let standingDraft = null;
+function standingHtml() {
+  const info = detail.standing;
+  if (!info) return `<div class="panel-head"><div><h2>${icon("flag")}Standing orders</h2></div></div><div class="panel-body"><p class="muted">Standing orders are for bot corporations; a player corporation runs itself.</p></div>`;
+  const current = standingDraft || info.orders.map((order) => order.id || order.text);
+  const options = (value) => `<option value="">None</option>${info.catalog.map((entry) => `<option value="${esc(entry.id)}"${entry.id === value ? " selected" : ""}>${esc(entry.label)}</option>`).join("")}` +
+    (value && !info.catalog.some((entry) => entry.id === value) ? `<option value="${esc(value)}" selected>${esc(value)}</option>` : "");
+  const rows = [0, 1, 2].map((index) => `<label>Order ${index + 1}<select class="field" data-standing="${index}">${options(current[index] || "")}</select></label>`).join("");
+  const who = info.orders.map((order) => `${esc(order.text)} <span class="muted small">(${order.locked ? "set here, the brain keeps it" : order.setBy === "brain" ? "set by the brain" : order.setBy === "founding" ? "from its founding" : esc(order.setBy)})</span>`);
+  const targets = info.targets ? Object.entries(info.targets).filter(([, count]) => count > 0).map(([job, count]) => `${esc(job)} ${num(count)}`).join(" · ") : "";
+  return `<div class="panel-head"><div><h2>${icon("flag")}Standing orders</h2><p>Up to ${num(info.max)} lasting goals. They weigh the job mix (every job keeps at least one pilot), lead the work order and steer the brain, which reviews bot corporations hourly and leaves orders set here alone.</p></div></div>
+  <div class="panel-body">
+    ${who.length ? `<ul class="mt-4">${who.map((line) => `<li>${line}</li>`).join("")}</ul>` : `<p class="muted">No standing orders.</p>`}
+    <div class="form-grid mt-14">${rows}</div>
+    <div class="subform">
+      <button class="btn primary" type="button" data-standing="save">${icon("check")}<span>Save orders</span></button>
+      ${info.orders.length ? `<button class="btn ghost" type="button" data-standing="clear">Clear orders</button>` : ""}
+    </div>
+    ${targets ? `<p class="muted small mt-4">Job mix it is working toward: ${targets}.</p>` : ""}
+    ${info.brainAt ? `<p class="muted small">Brain review ${when(info.brainAt)}.</p>` : ""}
   </div>`;
 }
 
@@ -297,7 +409,7 @@ function logHtml() {
 function drawTabs() {
   if (!$("corp-tabs") || !detail) return;
   const c = detail.corporation;
-  const tabs = [["overview", "Overview", "corporations", ""], ["pilots", "Pilots", "users", num(c.botCount)], ["logo", "Logo", "image", ""], ["log", "Command log", "list", num((detail.log || []).length)]];
+  const tabs = [["overview", "Overview", "corporations", ""], ["pilots", "Pilots", "users", num(c.botCount)], ["skins", "Ship SKINs", "ship", detail.skins ? num(detail.skins.hulls.filter((hull) => hull.selected).length) : ""], ["logo", "Logo", "image", ""], ["log", "Command log", "list", num((detail.log || []).length)]];
   $("corp-tabs").innerHTML = tabs.map(([id, label, iconName, count]) => `<button type="button" data-tab="${id}" class="${id === detailTab ? "active" : ""}" aria-pressed="${id === detailTab}">${icon(iconName, { size: 18 })}${label}${count ? `<span class="tab-count">${count}</span>` : ""}</button>`).join("");
 }
 
@@ -329,6 +441,11 @@ const drawDetail = coalesce(async (reloadRoster) => {
   if (!$("corp-logo").contains(document.activeElement)) $("corp-logo").innerHTML = logoHtml(c);
   replaceKeepingFocus($("corp-hq"), hqHtml());
   $("corp-prio").innerHTML = prioritiesHtml(summary.corporationPriorityOptions || []);
+  replaceKeepingFocus($("corp-ships"), shipsHtml());
+  replaceKeepingFocus($("corp-voice"), voiceHtml());
+  if ($("corp-standing")) replaceKeepingFocus($("corp-standing"), standingHtml());
+  if ($("corp-skins") && !$("corp-skins").contains(document.activeElement)) $("corp-skins").innerHTML = skinsHtml();
+  if ($("corp-hiring") && !$("corp-hiring").contains(document.activeElement)) $("corp-hiring").innerHTML = hiringHtml();
   replaceKeepingFocus($("corp-roster"), rosterHtml(roster, { specialties: c.specialties || [], selectionActions: selectionActions() }));
   $("corp-log").innerHTML = logHtml();
 });
@@ -337,7 +454,7 @@ async function runCorp(action, args, confirmText) {
   if (confirmText && !(await confirmDialog("Confirm order", confirmText, "Send order"))) return;
   try {
     const result = await corpCommand(detail.corporation.corporationID, action, args);
-    toast(result.message, "good");
+    toast(result.message, result.success === false ? "bad" : "good");
   } catch (error) {
     toast(error.message, "bad");
   }
@@ -385,7 +502,10 @@ async function renderDetail(fresh) {
       <div class="corp-tabs" id="corp-sections" data-active="${esc(detailTab)}">
         <div class="tab-overview"><div id="corp-status" class="panel"></div>
           <div class="grid-2 top"><div id="corp-orders" class="panel"></div><div id="corp-hq" class="panel"></div></div>
-          <div id="corp-prio" class="panel"></div></div>
+          <div class="grid-2 top"><div id="corp-standing" class="panel"></div><div id="corp-prio" class="panel"></div></div>
+          <div class="grid-2 top"><div id="corp-ships" class="panel"></div><div id="corp-voice" class="panel"></div></div>
+          <div id="corp-hiring" class="panel"></div></div>
+        <div class="tab-skins"><div id="corp-skins" class="panel"></div></div>
         <div class="tab-pilots"><div id="corp-roster" class="panel"></div></div>
         <div class="tab-logo"><div id="corp-logo" class="panel"></div></div>
         <div class="tab-log"><div id="corp-log" class="panel"></div></div>
@@ -443,6 +563,80 @@ async function renderDetail(fresh) {
     $("corp-orders").addEventListener("change", (event) => {
       if (event.target.dataset.corpArg === "mode") workMode = event.target.value;
       if (event.target.dataset.corpArg === "trips") workTrips = Math.max(1, Math.min(20, Number(event.target.value) || 1));
+    });
+    $("corp-ships").addEventListener("click", (event) => {
+      const button = event.target.closest("[data-ships]");
+      if (!button || button.tagName !== "BUTTON") return;
+      if (button.dataset.ships === "clear") return void runCorp("ships-clear", { job: button.dataset.job }, null);
+      const styles = shipsDraft.split(/[\s,]+/).filter(Boolean);
+      if (!styles.length) return toast("Name at least one ship style, e.g. concord.", "bad");
+      shipsDraft = "";
+      void runCorp("ships-set", { job: shipsJob, styles }, null);
+    });
+    $("corp-ships").addEventListener("input", (event) => {
+      if (event.target.dataset.ships === "styles") shipsDraft = event.target.value;
+    });
+    $("corp-ships").addEventListener("change", (event) => {
+      if (event.target.dataset.ships === "job") shipsJob = event.target.value;
+    });
+    $("corp-voice").addEventListener("input", (event) => {
+      if (event.target.dataset.voice === "text") voiceDraft = event.target.value;
+    });
+    $("corp-voice").addEventListener("click", (event) => {
+      const button = event.target.closest("[data-voice]");
+      if (!button || button.tagName !== "BUTTON") return;
+      const kind = button.dataset.voice;
+      if (kind === "set") {
+        const text = String(voiceDraft === null ? (detail.voice && detail.voice.voice) || "" : voiceDraft).trim();
+        if (!text) return toast("Write the guide first.", "bad");
+        voiceDraft = null;
+        return void runCorp("voice-set", { text }, null);
+      }
+      if (kind === "roll") { voiceDraft = null; return void runCorp("voice-roll", { roll: Date.now() }, detail.voice && detail.voice.voice ? "Replace this corporation's guide with a new one rolled from its name?" : null); }
+      if (kind === "reroll-all") { voiceDraft = null; return void runCorp("voices-reroll", { roll: Date.now() }, "Clear the guide of EVERY bot corporation and roll each a new one from its name? Guides you wrote by hand for bot corporations are replaced. Player corporations are left alone."); }
+      if (kind === "fill") return void runCorp("voices-fill", {}, "Roll a guide from the name for every bot corporation that has none? Player corporations are left alone.");
+      if (kind === "clear") { voiceDraft = null; return void runCorp("voice-clear", {}, "Clear this corporation's brain guide? Its pilots go back to the brain's own judgement."); }
+      if (kind === "forget") return void runCorp("voice-forget", {}, "Forget everything the brain learned for this corporation? It starts learning again from new fights and sightings.");
+    });
+    $("corp-standing").addEventListener("change", (event) => {
+      const index = event.target.dataset.standing;
+      if (!/^[0-2]$/.test(String(index || ""))) return;
+      const current = standingDraft || (detail.standing ? detail.standing.orders.map((order) => order.id || order.text) : []);
+      standingDraft = [0, 1, 2].map((i) => (String(i) === index ? event.target.value : current[i] || ""));
+    });
+    $("corp-standing").addEventListener("click", (event) => {
+      const button = event.target.closest("[data-standing]");
+      if (!button || button.tagName !== "BUTTON") return;
+      if (button.dataset.standing === "save") {
+        const orders = (standingDraft || (detail.standing ? detail.standing.orders.map((order) => order.id || order.text) : [])).filter(Boolean);
+        standingDraft = null;
+        return void runCorp("orders-set", { orders: [...new Set(orders)] }, null);
+      }
+      if (button.dataset.standing === "clear") { standingDraft = null; return void runCorp("orders-clear", {}, "Clear this corporation's standing orders? The brain may set new ones at its next review."); }
+    });
+    $("corp-hiring").addEventListener("input", (event) => {
+      if (event.target.dataset.hire !== "quantity") return;
+      hireDraft = event.target.value;
+      const info = detail.hiring || {};
+      const wanted = Math.max(0, Math.trunc(Number(hireDraft) || 0));
+      const total = $("corp-hiring").querySelector("[data-hire-total]");
+      if (total) total.textContent = `${wanted ? `${num(wanted)} pilots would cost ${num(wanted * Number(info.each || 0))} ISK. ` : ""}Room under the member limit: ${num(info.room)}. At most ${num(info.perNight)} join a night; the rest carry over.`;
+    });
+    $("corp-hiring").addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-hire]");
+      if (!button) return;
+      if (button.dataset.hire === "cancel") return void runCorp("hire-cancel", {}, "Cancel this corporation's queued hire order?");
+      const quantity = Math.trunc(Number(hireDraft) || 0);
+      if (quantity < 1) return toast("Enter how many pilots to hire.", "bad");
+      const each = Number((detail.hiring || {}).each) || 0;
+      hireDraft = "";
+      document.activeElement && document.activeElement.blur();
+      return void runCorp("hire", { quantity }, `Order ${num(quantity)} new pilots for about ${num(quantity * each)} ISK from the corporation wallet? They join in the next nightly seeding.`);
+    });
+    $("corp-skins").addEventListener("change", (event) => {
+      const target = event.target;
+      if (target.dataset.skin) { target.blur(); return void runCorp("skins-set", { typeID: Number(target.dataset.skin), skinID: Number(target.value) || 0 }, null); }
+      if ("skinEmblems" in target.dataset) { target.blur(); return void runCorp("skins-emblems", { on: target.checked }, null); }
     });
     $("corp-hq").addEventListener("input", (event) => {
       if (event.target.dataset.hq === "id") hqDraft = event.target.value;

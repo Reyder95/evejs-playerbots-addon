@@ -2,8 +2,9 @@
 
 // Playerbots brain: a small service that thinks for the bots so the EveJS
 // server does not have to. It sits between the server's bridge
-// (playerBotBrainBridge.js) and an Ollama: the local playerbots-ollama
-// container, or a remote Ollama / Open WebUI, chosen on the dashboard.
+// (playerBotBrainBridge.js) and a language model chosen on the dashboard:
+// the local playerbots-ollama container, a remote Ollama / Open WebUI, any
+// OpenAI-compatible API, or the Claude API (providers.js).
 //
 //   POST /v1/events   { events: [...], snapshot? } ->
 //                     { lines: [{ eventID, text }], commands: [...] }
@@ -23,8 +24,10 @@
 // part rules are worst at, which keeps it fast on a CPU.
 //
 // Environment (the starting values; the dashboard's saved settings win):
-//   BRAIN_PORT (26010)  BRAIN_OLLAMA_URL (empty: the local container)
-//   BRAIN_OLLAMA_API_KEY  BRAIN_MODEL (qwen2.5:14b)  BRAIN_CHAT_MODEL
+//   BRAIN_PORT (26010)  BRAIN_PROVIDER (ollama | openai | anthropic)
+//   BRAIN_OLLAMA_URL (empty: the local container)  BRAIN_API_URL (openai or
+//   anthropic; empty: the provider's own address)
+//   BRAIN_OLLAMA_API_KEY / BRAIN_API_KEY  BRAIN_MODEL (qwen2.5:14b)  BRAIN_CHAT_MODEL
 //   BRAIN_LINE_TIMEOUT_MS (8000)  BRAIN_CONCURRENCY (2)
 //   BRAIN_PULL_MODEL (1: pull missing models on a local Ollama)
 //   BRAIN_SETTINGS_FILE (/data/brain-settings.json)
@@ -33,6 +36,8 @@ const http = require("node:http");
 const memory = require("./memory");
 const prompts = require("./prompts");
 const filter = require("./filter");
+const banterRules = require("./banter");
+const providers = require("./providers");
 
 const PORT = Number(process.env.BRAIN_PORT) || 26010;
 // Settings: from the environment, overridden by the dashboard's saved
@@ -47,12 +52,17 @@ const ENV_URL = String(process.env.BRAIN_OLLAMA_URL || process.env.OLLAMA_URL ||
 const cfg = {};
 function defaults() {
   const remote = Boolean(ENV_URL) && ENV_URL !== LOCAL_OLLAMA_URL;
+  const provider = providers.PROVIDERS.includes(String(process.env.BRAIN_PROVIDER || "").toLowerCase())
+    ? String(process.env.BRAIN_PROVIDER).toLowerCase() : "ollama";
   return {
+    provider,
     mode: remote ? "remote" : "local",
     remoteUrl: remote ? ENV_URL : "",
+    // OpenAI-compatible or Claude API address; empty uses the provider's own.
+    apiUrl: String(process.env.BRAIN_API_URL || "").trim().replace(/\/+$/, ""),
     // Open WebUI's built-in Ollama proxy (http://host:3000/ollama) needs an
-    // Open WebUI API key; a bare Ollama needs none.
-    apiKey: String(process.env.BRAIN_OLLAMA_API_KEY || "").trim(),
+    // Open WebUI API key; a bare Ollama needs none. OpenAI and Claude need theirs.
+    apiKey: String(process.env.BRAIN_API_KEY || process.env.BRAIN_OLLAMA_API_KEY || "").trim(),
     // Decisions (jobs, corp strategy, personas) and chat can use different models.
     model: process.env.BRAIN_MODEL || "qwen2.5:14b",
     chatModel: process.env.BRAIN_CHAT_MODEL || "",
@@ -75,18 +85,28 @@ const SETTING_LIMITS = {
   lineTimeoutMs: [1_000, 120_000], decisionTimeoutMs: [5_000, 600_000], jobDecisionMs: [30_000, 3_600_000], concurrency: [1, 16],
 };
 const KEY_MASK = "********";
+const ANTHROPIC_DEFAULT_MODEL = "claude-haiku-5-5";
 function normalizeSettings(input, base) {
   const out = { ...base };
-  if (!input || typeof input !== "object") return out;
+  if (!input || typeof input !== "object") return finishSettings(out, base);
   if (["local", "remote"].includes(input.mode)) out.mode = input.mode;
+  if (providers.PROVIDERS.includes(input.provider)) out.provider = input.provider;
   if (typeof input.remoteUrl === "string") out.remoteUrl = input.remoteUrl.trim().replace(/\/+$/, "").slice(0, 300);
+  if (typeof input.apiUrl === "string") out.apiUrl = input.apiUrl.trim().replace(/\/+$/, "").slice(0, 300);
   if (typeof input.apiKey === "string" && input.apiKey !== KEY_MASK) out.apiKey = input.apiKey.trim().slice(0, 500);
-  for (const key of ["model", "chatModel", "keepAlive", "pauseWhenLoaded"]) if (typeof input[key] === "string") out[key] = input[key].trim().slice(0, 200);
+  for (const key of ["model", "chatModel", "keepAlive", "pauseWhenLoaded", "pinnedModel"]) if (typeof input[key] === "string") out[key] = input[key].trim().slice(0, 200);
   for (const [key, [min, max]] of Object.entries(SETTING_LIMITS)) {
     if (input[key] !== undefined && input[key] !== "" && Number.isFinite(Number(input[key]))) out[key] = Math.max(min, Math.min(max, Math.trunc(Number(input[key]))));
   }
   if (typeof input.pullModel === "boolean") out.pullModel = input.pullModel;
+  return finishSettings(out, base);
+}
+function finishSettings(out, base) {
   if (!out.model) out.model = base.model || "qwen2.5:14b";
+  out.provider = providers.PROVIDERS.includes(out.provider) ? out.provider : "ollama";
+  // An Ollama tag means nothing to the Claude API: its fastest model instead.
+  if (out.provider === "anthropic" && /:/.test(out.model)) out.model = ANTHROPIC_DEFAULT_MODEL;
+  if (out.provider === "anthropic" && /:/.test(out.chatModel || "")) out.chatModel = "";
   return out;
 }
 function loadSettings() {
@@ -96,7 +116,8 @@ function loadSettings() {
 }
 function saveSettings(input) {
   const next = normalizeSettings(input, cfg);
-  if (next.mode === "remote" && !/^https?:\/\/.+/i.test(next.remoteUrl)) throw new Error("A remote Ollama needs an http(s) address.");
+  if (next.provider === "ollama" && next.mode === "remote" && !/^https?:\/\/.+/i.test(next.remoteUrl)) throw new Error("A remote Ollama needs an http(s) address.");
+  if (next.provider !== "ollama" && next.apiUrl && !/^https?:\/\/.+/i.test(next.apiUrl)) throw new Error("The API address must start with http:// or https://.");
   fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
   const tmp = `${SETTINGS_FILE}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
@@ -106,6 +127,17 @@ function saveSettings(input) {
 }
 loadSettings();
 const ollamaUrl = () => (cfg.mode === "remote" ? cfg.remoteUrl : LOCAL_OLLAMA_URL);
+const isOllama = () => (cfg.provider || "ollama") === "ollama";
+// Where requests go and with which key (providers.js).
+function target() {
+  if (isOllama()) return { provider: "ollama", url: ollamaUrl(), apiKey: cfg.mode === "remote" ? cfg.apiKey : "" };
+  return { provider: cfg.provider, url: providers.baseUrl({ provider: cfg.provider, url: cfg.apiUrl }), apiKey: cfg.apiKey };
+}
+const serverUrl = () => target().url;
+// One completion from the chosen provider.
+function complete(options) {
+  return providers.generate(target(), { keepAlive: isOllama() ? cfg.keepAlive : undefined, model: activeModel(), ...options });
+}
 // One model does everything (chat and decisions), so the GPU never swaps
 // between two. With a separate chat model configured, the brain picks the
 // faster of the two once: the smaller on disk when it starts (no model is
@@ -117,9 +149,12 @@ function noteSpeed(model, ms) {
   speed.set(model, { ms: Math.round(ms), at: Date.now() });
 }
 function modelCandidates() { return [...new Set([cfg.model, cfg.chatModel].filter(Boolean))]; }
-function activeModel() { return state.activeModel || cfg.model; }
+// A model picked by hand on the dashboard (pinnedModel) overrides "fastest
+// first" until it is cleared; it is still the one model for everything.
+function activeModel() { return cfg.pinnedModel || state.activeModel || cfg.model; }
 const chatModel = activeModel;
 function pickActive(reason, choice) {
+  if (cfg.pinnedModel) { state.activeReason = "picked on the dashboard"; return; }
   if (!choice || choice === state.activeModel) return;
   state.activeModel = choice;
   state.activeReason = reason;
@@ -127,7 +162,7 @@ function pickActive(reason, choice) {
 }
 async function timeModel(model, timeoutMs = 60_000) {
   const t0 = Date.now();
-  await ollama("/api/generate", { model, prompt: "o7", stream: false, options: { num_predict: 4 }, keep_alive: cfg.keepAlive }, timeoutMs);
+  await complete({ model, prompt: "o7", maxTokens: 4, timeoutMs });
   noteSpeed(model, Date.now() - t0);
   return Date.now() - t0;
 }
@@ -137,7 +172,7 @@ function failureKind(error) {
   const name = String(error && error.name || "");
   const message = String(error && error.message || error || "");
   if (name === "TimeoutError" || name === "AbortError" || /aborted|timeout/i.test(message)) return "tooSlow";
-  if (/^ollama \d+/.test(message)) return "refused";
+  if (/^(ollama|openai|anthropic) \d+/.test(message)) return "refused";
   if (/fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ECONNRESET/i.test(message)) return "unreachable";
   return "other";
 }
@@ -156,10 +191,21 @@ const headers = () => ({ "content-type": "application/json", ...(cfg.mode === "r
 const pauseWords = () => String(cfg.pauseWhenLoaded || "").split(",").map((v) => v.trim().toLowerCase()).filter(Boolean);
 // Settings as the dashboard sees them: the key itself is never sent back.
 function publicSettings() {
-  return { ...cfg, apiKey: cfg.apiKey ? KEY_MASK : "", localUrl: LOCAL_OLLAMA_URL, url: ollamaUrl() };
+  return { ...cfg, apiKey: cfg.apiKey ? KEY_MASK : "", localUrl: LOCAL_OLLAMA_URL, url: serverUrl(), providers: providers.PROVIDERS,
+    defaultUrls: providers.DEFAULT_URLS };
 }
 const CORP_STRATEGY_MS = 15 * 60_000;
-const BANTER_MS = 20 * 60_000;
+// Bots chat among themselves often where a player can read local.
+const BANTER_MS = Number(process.env.BRAIN_BANTER_MS) || 6 * 60_000;
+// Bots do not banter over a player who is talking: they wait this long after
+// the last thing a player said in that system.
+const BANTER_QUIET_MS = 3 * 60_000;
+// Pilots out of earshot talk once in a while too (BRAIN_OFFSTAGE_BANTER_MS=0: never).
+const OFFSTAGE_MS = process.env.BRAIN_OFFSTAGE_BANTER_MS === "0" ? 0 : Math.max(5 * 60_000, Number(process.env.BRAIN_OFFSTAGE_BANTER_MS) || 20 * 60_000);
+// Corporation guides grow at most this often, a couple of corporations at a time.
+const GUIDE_MS = Number(process.env.BRAIN_GUIDE_MS) || 30 * 60_000;
+const GUIDE_BATCH = 2;
+const GUIDE_MIN_EVENTS = 4;
 const GANG_CALL_MS = 30_000;
 const DECISION_BATCH = 20;
 const PRIORITY_IDS = ["economy", "logistics", "planetary", "security", "patrols", "wars", "sovereignty", "stations", "ships"];
@@ -170,8 +216,19 @@ const state = {
   failures: { tooSlow: 0, refused: 0, unreachable: 0, other: 0 }, lastFailure: null, lastFailureLogAt: 0, activeModel: null, activeReason: "",
   paused: false, pausedBy: null, pending: [], thinking: false,
   lastCorpStrategyAt: 0, lastJobsAt: 0, lastBanterBySystem: new Map(), lastGangCall: new Map(), decided: 0,
+  lastOffstageAt: 0, offstageBanter: 0, banterRejected: 0,
   manualPause: false, recentLines: [], recentDecisions: [], filtered: 0, personasPending: new Set(),
+  voices: new Map(), lastGuideAt: 0, guidesVersion: 0, guidesSent: -1, guidesGrown: 0,
 };
+
+// A corporation's own guide text, as the server last sent it.
+function rememberVoice(corporationID, text) {
+  const id = Number(corporationID) || 0;
+  if (!id) return;
+  const value = String(text || "").trim().slice(0, 1500);
+  if (value) state.voices.set(id, value); else state.voices.delete(id);
+  if (state.voices.size > 5_000) state.voices.delete(state.voices.keys().next().value);
+}
 
 function remember(list, entry, limit = 40) {
   list.push({ at: new Date().toISOString(), ...entry });
@@ -201,6 +258,7 @@ function prompt(event) {
   ].filter(Boolean).join("\n");
 }
 
+// Ollama-only calls (pull, loaded models); words go through complete().
 async function ollama(path, body, timeoutMs) {
   const response = await fetch(`${ollamaUrl()}${path}`, {
     method: "POST",
@@ -225,27 +283,107 @@ function memoryFor(event) {
     persona: memory.persona(event.characterID),
     relation: playerID ? memory.relation(event.characterID, playerID, c.allied === true) : (c.allied ? { kind: "ally" } : null),
     conversation: playerID ? memory.conversation(event.characterID, playerID) : [],
+    gossip: playerID ? memory.gossipAbout(playerID, 4) : [],
     intel: event.persona && event.persona.corporationID ? memory.corpIntel(event.persona.corporationID, 3) : [],
   };
+}
+
+// The system prompt for a corporation: its leadership's guide (sent by the
+// server with each event and snapshot) and the lessons learned here.
+function guideFor(corporationID) {
+  const id = Number(corporationID) || 0;
+  return { voice: id ? state.voices.get(id) || "" : "", lessons: id ? memory.corpGuide(id).lessons : [] };
+}
+
+// What a bot can do when a player talks to it: the model calls these as
+// tools, and the game carries them out (playerBotBrainBridge applyCommands).
+const GAME_TOOLS = Object.freeze([
+  { name: "fleet_up", description: "Join or form a fleet with the player you are talking to, when they ask you to fleet up, join them, or fly with them.",
+    parameters: { type: "object", properties: {}, required: [] } },
+  { name: "share_location", description: "Post a link to where you are right now in chat, when someone asks where you are or you want help to find you.",
+    parameters: { type: "object", properties: {}, required: [] } },
+  { name: "change_fit", description: "Go and refit your ship, when the player asks you to change your fit or your ship. style: what they asked for (for example armor, shield, missiles, drones, lasers), or empty.",
+    parameters: { type: "object", properties: { style: { type: "string" } }, required: [] } },
+  { name: "trade_deal", description: "Open a trade deal between your corporation and the player's corporation, when the player asks to trade with your corporation, open a trade deal or set up a trade route.",
+    parameters: { type: "object", properties: {}, required: [] } },
+  { name: "go_home", description: "Stop what you are doing and dock at home, when the player tells you to go home or dock up.",
+    parameters: { type: "object", properties: {}, required: [] } },
+]);
+const TOOL_KINDS = new Set(["reply", "mention", "pm"]);
+const ASKS_FOR_ACTION = /\b(fleet|join|follow|with me|on me|x up|where|location|position|link|fit|refit|fitting|swap|ship|dock|go home|head home|return|come|trade deal|trade route|trade with|deal)\b/i;
+
+// Chat comes first: decisions (job picks, corporation reviews, banter) wait
+// while a chat line is being written, so a player's answer never queues
+// behind a long review on a model that answers one request at a time.
+async function chatIdle(maxMs = 20_000) {
+  const until = Date.now() + maxMs;
+  while (lineJobs.size > 0 && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 150));
+}
+const noTools = new Set(); // models that refused a tool list
+
+function toolCommands(event, calls) {
+  const commands = [];
+  const c = event.context || {};
+  const characterID = Number(event.characterID) || 0;
+  const playerCharacterID = Number(c.playerID) || 0;
+  for (const call of (calls || []).slice(0, 3)) {
+    if (call.name === "fleet_up" && playerCharacterID) commands.push({ type: "fleet-up", characterID, playerCharacterID });
+    else if (call.name === "trade_deal" && playerCharacterID) commands.push({ type: "trade-deal", characterID, playerCharacterID, room: c.room || "" });
+    else if (call.name === "share_location") commands.push({ type: "share-location", characterID, room: c.room || "" });
+    else if (call.name === "change_fit") commands.push({ type: "change-fit", characterID, style: String((call.arguments || {}).style || "").slice(0, 40) });
+    else if (call.name === "go_home") commands.push({ type: "go-home", characterID });
+  }
+  return commands;
 }
 
 async function writeLine(event) {
   ensurePersona(event);
   const model = chatModel();
-  let result;
-  try {
-    result = await ollama("/api/generate", {
-      model,
-      prompt: prompts.chatPrompt(event, memoryFor(event)),
-      stream: false,
-      options: { num_predict: 64, temperature: 0.95, top_p: 0.9 },
-      keep_alive: cfg.keepAlive,
-    }, cfg.lineTimeoutMs);
-  } catch (error) {
-    noteFailure("chat line", model, error);
-    return "";
+  const corporationID = Number(event.persona && event.persona.corporationID) || 0;
+  if (corporationID && typeof event.voice === "string") rememberVoice(corporationID, event.voice);
+  let response;
+  const system = prompts.systemPrompt(guideFor(corporationID));
+  const promptText = prompts.chatPrompt(event, memoryFor(event));
+  // A player talking to a bot may ask it to do something: offer the tools.
+  // Only when what they said reads like a request: a tool call costs a second
+  // round trip to the model, and most chat is just chat.
+  const heard = String((event.context || {}).heard || "");
+  if (TOOL_KINDS.has(String(event.kind)) && !noTools.has(model) && ASKS_FOR_ACTION.test(heard)) {
+    try {
+      const answer = await providers.chatWithTools(target(), {
+        model, system, tools: GAME_TOOLS, maxTokens: 96, temperature: 0.9, timeoutMs: cfg.lineTimeoutMs,
+        keepAlive: isOllama() ? cfg.keepAlive : undefined,
+        prompt: `${promptText}\nIf they ask you to do something you have a tool for, call the tool and also answer them in one line.`,
+      });
+      const commands = toolCommands(event, answer.toolCalls);
+      for (const command of commands) {
+        state.pending.push(command);
+        remember(state.recentDecisions, { type: command.type, corporationID, priorityIDs: [String(command.style || command.playerCharacterID || "")] });
+      }
+      state.toolCalls = (state.toolCalls || 0) + commands.length;
+      response = answer.text || (commands.length ? "On it." : "");
+    } catch (error) {
+      // A model without tools answers 400: remember it and write plain lines.
+      if (Number(error && error.status) === 400) noTools.add(model);
+      else { noteFailure("chat line", model, error); return ""; }
+    }
   }
-  const text = clean(result && result.response);
+  if (response === undefined || response === "") {
+    try {
+      response = await complete({
+        model,
+        system,
+        prompt: promptText,
+        maxTokens: 64,
+        temperature: 0.95,
+        timeoutMs: cfg.lineTimeoutMs,
+      });
+    } catch (error) {
+      noteFailure("chat line", model, error);
+      return "";
+    }
+  }
+  const text = clean(response);
   if (!text) return "";
   if (!filter.allowed(text)) {
     state.filtered += 1;
@@ -273,12 +411,42 @@ function ensurePersona(event) {
 }
 
 // Game events the server reports: they feed memory and the threat rules.
+function corporationOf(event) {
+  const direct = Number(event.corporationID) || 0;
+  if (direct) return direct;
+  const bot = ((state.lastSnapshot && state.lastSnapshot.bots) || []).find((entry) => entry.characterID === Number(event.characterID));
+  return bot ? Number(bot.corporationID) || 0 : 0;
+}
+
 function learn(events) {
   for (const event of events) {
-    if (event.type === "attacked" && event.attackerCharacterID) memory.attacked(event.characterID, event.attackerCharacterID, event.attackerName);
-    if (event.type === "loss" && event.killerCharacterID) memory.killedBy(event.characterID, event.killerCharacterID, event.killerName);
-    if (event.type === "kill" && event.victimCharacterID) memory.killed(event.characterID, event.victimCharacterID, event.victimName);
-    if (event.type === "sighting" && event.corporationID) memory.sighting(event.corporationID, event.playerCharacterID, event.playerName, event.systemID);
+    const corporationID = corporationOf(event);
+    const who = (event.persona && event.persona.name) || event.botName || "a pilot";
+    if (event.type === "attacked" && event.attackerCharacterID) {
+      memory.attacked(event.characterID, event.attackerCharacterID, event.attackerName);
+      memory.corpLog(corporationID, `${who} was attacked by ${event.attackerName || "a pilot"}${event.systemName ? ` in ${event.systemName}` : ""}.`);
+    }
+    if (event.type === "loss" && event.killerCharacterID) {
+      memory.killedBy(event.characterID, event.killerCharacterID, event.killerName);
+      memory.corpLog(corporationID, `${who} lost a ship to ${event.killerName || "a pilot"}.`);
+    }
+    if (event.type === "kill" && event.victimCharacterID) {
+      memory.killed(event.characterID, event.victimCharacterID, event.victimName);
+      memory.corpLog(corporationID, `${who} killed ${event.victimName || "a pilot"}.`);
+    }
+    if (event.type === "sighting" && event.corporationID) {
+      memory.sighting(event.corporationID, event.playerCharacterID, event.playerName, event.systemID);
+      memory.corpLog(event.corporationID, `Hostile ${event.playerName || "pilot"} was seen near home.`);
+    }
+    if (event.type === "player-name" && event.playerCharacterID) {
+      memory.notePlayer(event.playerCharacterID, event.characterName);
+      memory.callMe(event.playerCharacterID, event.name || "");
+    }
+    if (event.type === "corp-voice" && event.corporationID) rememberVoice(event.corporationID, event.voice);
+    if (event.type === "corp-guide-forget" && event.corporationID) {
+      memory.forgetCorpGuide(event.corporationID);
+      state.guidesVersion += 1;
+    }
   }
 }
 
@@ -341,13 +509,10 @@ function decide(events, snapshot) {
 // ---------------------------------------------------------------- thinking
 
 // Ask the model for JSON; null when it cannot answer in time or well.
-async function askJSON(promptText, maxTokens) {
+async function askJSON(promptText, maxTokens, system = prompts.BASE_SYSTEM) {
   if (isPaused()) return null;
-  const result = await ollama("/api/generate", {
-    model: activeModel(), prompt: promptText, stream: false, format: "json",
-    options: { num_predict: maxTokens, temperature: 0.4 }, keep_alive: cfg.keepAlive,
-  }, cfg.decisionTimeoutMs);
-  try { return JSON.parse(String(result && result.response || "")); } catch (_) { return null; }
+  const text = await complete({ system, prompt: promptText, maxTokens, temperature: 0.4, json: true, timeoutMs: cfg.decisionTimeoutMs });
+  return providers.parseJSON(text);
 }
 
 // The next job for idle bots near players.
@@ -359,7 +524,9 @@ async function chooseJobs(snapshot) {
     const answer = await askJSON([
       "You direct EVE Online pilots so they behave like real players. Real players are nearby: " + (players || "none") + ".",
       `For each pilot pick its next job from: ${WORK_KINDS.join(", ")}. Respect each pilot's specialty most of the time, but vary work like a real corporation would.`,
-      "Pilots: " + JSON.stringify(batch.map((b) => ({ id: b.characterID, specialty: b.specialty, system: b.systemID, inSpace: b.inSpace }))),
+      "Each pilot's corporation has standing orders (goals that last): lean toward work that serves them, without leaving the specialty behind.",
+      "Pilots: " + JSON.stringify(batch.map((b) => ({ id: b.characterID, specialty: b.specialty, system: b.systemID, inSpace: b.inSpace,
+        orders: ((snapshot.orders || {})[b.corporationID] || []).map((order) => order.text) }))),
       'Answer JSON only: {"jobs":[{"id":123,"kind":"mining"}]}',
     ].join("\n"), 400);
     for (const job of (answer && answer.jobs) || []) {
@@ -372,19 +539,36 @@ async function chooseJobs(snapshot) {
   }
 }
 
-// Each bot corporation's priorities, every 15 minutes.
+// Each bot corporation is reviewed about once an hour: its priorities, up to
+// three standing orders (orders set on the dashboard are locked and kept),
+// a war and whether its capitals join fights. Balance over focus: every
+// corporation keeps every job staffed; orders only weigh the mix.
+const ORDER_IDS = ["expand", "industry", "economy", "trade", "planetary", "defend", "raid", "fleet", "stations"];
+const CORP_REVIEW_MS = 60 * 60_000;
 async function corpStrategy(snapshot) {
-  const corporations = (snapshot.corporations || []).slice(0, 200);
-  for (let index = 0; index < corporations.length; index += 25) {
-    const batch = corporations.slice(index, index + 25);
+  state.corpReviewedAt = state.corpReviewedAt || new Map();
+  const now = Date.now();
+  const corporations = (snapshot.corporations || [])
+    .filter((corp) => now - Number(state.corpReviewedAt.get(Number(corp.corporationID)) || 0) >= CORP_REVIEW_MS)
+    // A few corporations a pass (a pass comes with every snapshot, about
+    // twice a minute), so the hourly review never holds the model for long.
+    .slice(0, 10)
+    .map((corp) => ({ ...corp, orders: (snapshot.orders || {})[corp.corporationID] || [],
+      industry: (snapshot.industry || {})[corp.corporationID] || null }));
+  for (const corp of corporations) state.corpReviewedAt.set(Number(corp.corporationID), now);
+  for (let index = 0; index < corporations.length; index += 5) {
+    const batch = corporations.slice(index, index + 5);
+    await chatIdle();
     const answer = await askJSON([
-      "You run EVE Online corporations like player CEOs. For each corporation choose 2 to 4 priorities, most important first.",
+      "You run EVE Online corporations like player CEOs. For each corporation choose 2 to 4 priorities, most important first, and up to 3 standing orders.",
       `Priorities: ${PRIORITY_IDS.join(", ")}. A corporation under attack (hostile: true) should weigh security and patrols.`,
+      `Standing orders: ${ORDER_IDS.join(", ")}. Keep the orders marked locked; choose the rest for what the corporation is doing and needs (its members by job, whether it is under attack). Prefer balance: at most one combat order (defend or raid) unless it is at war. Change an order only for a reason.`,
       "You may also declare war on a rival corporation (warOn: its id, from this list or the players' corporations) when it competes for space or trade or keeps killing your pilots, and say whether your capital ships should join fights near players (capitals: true or false). Leave them out when unsure.",
       "Corporations: " + JSON.stringify(batch),
       "Player corporations nearby: " + JSON.stringify([...new Set((snapshot.players || []).map((p) => p.corporationID))].slice(0, 30)),
-      'Answer JSON only: {"corporations":[{"id":123,"priorities":["economy","security"],"warOn":456,"capitals":false}]}',
-    ].join("\n"), 700);
+      "Industry pass: each corporation's industry shows what it has queued, what it still needs (needs: ships and modules its own pilots fly) and a priced shortlist of products. Queue up to 2 items to build (build: typeID and quantity, with a short why): what it needs first; when it needs nothing, the best products from its shortlist. Only typeIDs from its needs or products. Leave build empty when its queue already covers it.",
+      'Answer JSON only: {"corporations":[{"id":123,"priorities":["economy","security"],"orders":["industry","defend"],"build":[{"typeID":587,"quantity":5,"why":"replacement frigates"}],"warOn":456,"capitals":false}]}',
+    ].join("\n"), 800);
     for (const corp of (answer && answer.corporations) || []) {
       if (Number(corp.warOn) > 0) {
         state.pending.push({ type: "declare-war", corporationID: Number(corp.id), targetCorporationID: Number(corp.warOn) });
@@ -392,6 +576,22 @@ async function corpStrategy(snapshot) {
       }
       if (typeof corp.capitals === "boolean") {
         state.pending.push({ type: "capital-commit", corporationID: Number(corp.id), commit: corp.capitals });
+      }
+      // Builds only from the corporation's own needs and shortlist.
+      const known = batch.find((row) => Number(row.corporationID) === Number(corp.id));
+      const allowed = new Set([...((known && known.industry && known.industry.needs) || []), ...((known && known.industry && known.industry.products) || [])].map((row) => Number(row.typeID)));
+      const build = (Array.isArray(corp.build) ? corp.build : [])
+        .filter((row) => row && allowed.has(Number(row.typeID)))
+        .slice(0, 2)
+        .map((row) => ({ typeID: Number(row.typeID), quantity: Math.max(1, Math.min(100, Math.trunc(Number(row.quantity) || 1))), why: String(row.why || "").slice(0, 120) }));
+      if (build.length) {
+        state.pending.push({ type: "corp-industry", corporationID: Number(corp.id), build });
+        remember(state.recentDecisions, { type: "corp-industry", corporationID: Number(corp.id), priorityIDs: build.map((row) => `${row.quantity}x${row.typeID}`) });
+      }
+      const orders = (Array.isArray(corp.orders) ? corp.orders : []).map(String).filter((id) => ORDER_IDS.includes(id)).slice(0, 3);
+      if (orders.length) {
+        state.pending.push({ type: "corp-orders", corporationID: Number(corp.id), orders });
+        remember(state.recentDecisions, { type: "corp-orders", corporationID: Number(corp.id), priorityIDs: orders });
       }
       const ids = (corp.priorities || []).map(String).filter((id) => PRIORITY_IDS.includes(id)).slice(0, 4);
       if (ids.length) {
@@ -412,9 +612,9 @@ async function gangCalls(snapshot) {
       "You are the fleet commander of a small EVE Online gang fighting players.",
       `Gang: ${JSON.stringify({ purpose: gang.purpose, members: gang.members, tank: gang.tank, losses: gang.losses, primary: gang.primary })}.`,
       `Enemies on grid: ${JSON.stringify(gang.enemies)}.`,
-      "Pick the primary (an enemy entityID) and say whether to retreat (true only when losing badly).",
+      "Pick the primary (an enemy entityID) and say whether to retreat (true only when losing badly, or when your corporation's rules say to leave).",
       'Answer JSON only: {"primary":123,"retreat":false}',
-    ].join("\n"), 120);
+    ].join("\n"), 120, prompts.systemPrompt(guideFor(gang.corporationID)));
     if (!answer) continue;
     if (Number(answer.primary) > 0 && gang.enemies.some((enemy) => enemy.entityID === Number(answer.primary))) {
       state.pending.push({ type: "gang-primary", gangID: gang.id, targetEntityID: Number(answer.primary) });
@@ -425,6 +625,40 @@ async function gangCalls(snapshot) {
       remember(state.recentDecisions, { type: "gang-retreat", corporationID: gang.corporationID, priorityIDs: [`gang ${gang.id} retreat`] });
     }
   }
+}
+
+// Banter holds up: game facts in the prompt, a check for impossible claims,
+// and a strict memory of what was already said (banter.js).
+let banterGuardCache = null;
+function banterGuard() {
+  if (!banterGuardCache || banterGuardCache.store !== memory.banterStore()) banterGuardCache = banterRules.createGuard(memory.banterStore());
+  return banterGuardCache;
+}
+
+// One exchange between a and b. Returns the lines kept: [[who, line], ...],
+// both or none.
+async function exchange(a, b, options = {}) {
+  const guard = banterGuard();
+  const player = options.player || null;
+  const topic = player ? "" : guard.topic({ ship: a.ship, job: a.job ? a.job.kind : "" });
+  const answer = await askJSON(prompts.banterPrompt(a, b, {
+    past: memory.conversation(a.characterID, b.characterID), player, voice: guideFor(a.corporationID).voice,
+    topic, facts: banterRules.FACTS, said: guard.recent(8), offstage: options.offstage === true,
+  }), 120, prompts.systemPrompt(guideFor(a.corporationID)));
+  const first = clean(answer && answer.first);
+  const second = clean(answer && answer.second);
+  if (!first || !second || !filter.allowed(first) || !filter.allowed(second)) return [];
+  const kept = guard.accept([first, second], [a.name, b.name, player ? player.name : ""]);
+  memory.touch();
+  if (kept.length !== 2) { state.banterRejected += 1; return []; }
+  const spoken = [[a, first], [b, second]];
+  // Both remember the exchange; talk about a player is kept as gossip.
+  for (const [who, line] of spoken) {
+    memory.said(a.characterID, b.characterID, who.name, line);
+    memory.said(b.characterID, a.characterID, who.name, line);
+    if (player) memory.gossip(player.characterID, who.characterID, who.name, line);
+  }
+  return spoken;
 }
 
 // A short exchange between two bots where players can hear it.
@@ -438,19 +672,90 @@ async function banter(snapshot) {
   }
   for (const [systemID, bots] of bySystem) {
     if (bots.length < 2 || Date.now() - Number(state.lastBanterBySystem.get(systemID) || 0) < BANTER_MS) continue;
+    const here = (snapshot.players || []).filter((p) => p.systemID === systemID);
+    // A player who is talking gets answered, not talked over.
+    // (null: that player has not spoken here at all.)
+    if (here.some((p) => p.lastSpokeAgoMs != null && Number.isFinite(Number(p.lastSpokeAgoMs)) && Number(p.lastSpokeAgoMs) < BANTER_QUIET_MS)) continue;
     state.lastBanterBySystem.set(systemID, Date.now());
     const [a, b] = bots.sort(() => Math.random() - 0.5);
-    const answer = await askJSON([
-      `Two EVE Online pilots chat in local. ${a.name} (${a.specialty}, doing ${a.job ? a.job.kind : "nothing"}) and ${b.name} (${b.specialty}, doing ${b.job ? b.job.kind : "nothing"}).`,
-      "Write a two-line exchange, casual player banter, under 100 characters each, no slurs.",
-      'Answer JSON only: {"first":"...","second":"..."}',
-    ].join("\n"), 120);
-    for (const [who, text] of [[a, answer && answer.first], [b, answer && answer.second]]) {
-      const line = clean(text);
-      if (!line || !filter.allowed(line)) continue;
+    // Half the time, with a player in local, they talk about that player.
+    const subject = here.length && Math.random() < 0.5 ? here[Math.floor(Math.random() * here.length)] : null;
+    const player = subject ? {
+      characterID: subject.characterID,
+      name: memory.preferred(subject.characterID) || subject.name || memory.playerName(subject.characterID) || "that pilot",
+      facts: playerFacts(subject.characterID, [a, b]),
+    } : null;
+    for (const [who, line] of await exchange(a, b, { player })) {
       state.pending.push({ type: "say", characterID: who.characterID, text: line });
-      remember(state.recentLines, { characterID: who.characterID, name: who.name, kind: "banter", text: line });
+      remember(state.recentLines, { characterID: who.characterID, name: who.name, kind: player ? "gossip" : "banter", text: line });
     }
+  }
+}
+
+// Pilots nobody can hear still talk now and then: one exchange between two
+// of them (same corporation when the sample has a pair) every OFFSTAGE_MS.
+// Nothing is posted in game. Both remember it, so the next time they talk
+// where a player can hear they pick up from it; it counts toward the repeat
+// memory; and it is logged for their corporation, whose guide the brain
+// grows from what its pilots went through.
+async function offstageBanter(snapshot) {
+  const pool = (snapshot.offstage || []).filter((bot) => bot && bot.characterID && bot.name);
+  if (!OFFSTAGE_MS || pool.length < 2 || Date.now() - state.lastOffstageAt < OFFSTAGE_MS) return;
+  state.lastOffstageAt = Date.now();
+  const shuffled = pool.sort(() => Math.random() - 0.5);
+  let pair = null;
+  for (const a of shuffled) {
+    const b = shuffled.find((other) => other !== a && other.corporationID && other.corporationID === a.corporationID);
+    if (b) { pair = [a, b]; break; }
+  }
+  if (!pair) return;
+  const [a, b] = pair;
+  const spoken = await exchange(a, b, { offstage: true });
+  if (!spoken.length) return;
+  state.offstageBanter += 1;
+  for (const [who, line] of spoken) remember(state.recentLines, { characterID: who.characterID, name: who.name, kind: "off-duty", text: line });
+  memory.corpLog(a.corporationID, `Off duty, ${spoken.map(([who, line]) => `${who.name}: ${line}`).join(" / ")}`);
+}
+
+// What two bots know about a player, in plain words.
+function playerFacts(playerID, bots) {
+  const facts = [];
+  const preferredName = memory.preferred(playerID);
+  if (preferredName) facts.push(`They asked to be called ${preferredName}.`);
+  for (const bot of bots) {
+    const relation = memory.relation(bot.characterID, playerID);
+    if (relation.kind === "attacked") facts.push(`They attacked ${bot.name} ${relation.attacks} time(s).`);
+    if (relation.kind === "defeated") facts.push(`They killed ${bot.name} ${relation.killedBy} time(s).`);
+    if (relation.kind === "victor") facts.push(`${bot.name} killed them ${relation.kills} time(s).`);
+    const talk = memory.conversation(bot.characterID, playerID).slice(-2);
+    for (const line of talk) facts.push(`${line.from === "you" ? bot.name : line.from} said to ${line.from === "you" ? "them" : bot.name}: "${line.text}"`);
+  }
+  for (const line of memory.gossipAbout(playerID, 2)) facts.push(`${line.from} said: "${line.text}"`);
+  return facts.slice(0, 8);
+}
+
+// Each corporation's guide grows from what it went through: a couple of
+// corporations every half hour, the ones with the most new to learn from.
+async function growGuides(snapshot) {
+  if (Date.now() - state.lastGuideAt < GUIDE_MS) return;
+  state.lastGuideAt = Date.now();
+  const rows = new Map((snapshot.corporations || []).map((row) => [Number(row.corporationID), row]));
+  for (const id of state.voices.keys()) if (!rows.has(id)) rows.set(id, { corporationID: id });
+  const due = [...rows.values()]
+    .map((row) => ({ row, guide: memory.corpGuide(row.corporationID) }))
+    .filter(({ guide }) => guide.newSince >= GUIDE_MIN_EVENTS)
+    .sort((a, b) => b.guide.newSince - a.guide.newSince)
+    .slice(0, GUIDE_BATCH);
+  for (const { row, guide } of due) {
+    const specialties = Object.entries(row.specialties || {}).sort((a, b) => b[1] - a[1]);
+    const answer = await askJSON(prompts.guidePrompt({ ...row, name: row.name, specialty: specialties[0] && specialties[0][0], voice: state.voices.get(Number(row.corporationID)) }, guide), 500);
+    const lessons = (answer && Array.isArray(answer.lessons) ? answer.lessons : [])
+      .map((lesson) => clean(lesson)).filter((lesson) => lesson && filter.allowed(lesson)).slice(0, 8);
+    if (!lessons.length) continue;
+    memory.setCorpLessons(row.corporationID, lessons);
+    state.guidesVersion += 1;
+    state.guidesGrown += 1;
+    remember(state.recentDecisions, { type: "corp-guide", corporationID: Number(row.corporationID), priorityIDs: lessons.slice(0, 2) });
   }
 }
 
@@ -460,14 +765,23 @@ async function think(snapshot) {
   try {
     if (Date.now() - state.lastJobsAt >= cfg.jobDecisionMs) {
       state.lastJobsAt = Date.now();
+      await chatIdle();
       await chooseJobs(snapshot);
     }
-    if (Date.now() - state.lastCorpStrategyAt >= CORP_STRATEGY_MS) {
+    // Each corporation is reviewed hourly, a few a pass.
+    if (Date.now() - state.lastCorpStrategyAt >= 60_000) {
       state.lastCorpStrategyAt = Date.now();
+      await chatIdle();
       await corpStrategy(snapshot);
     }
+    await chatIdle();
     await gangCalls(snapshot);
+    await chatIdle();
     await banter(snapshot);
+    await chatIdle();
+    await offstageBanter(snapshot);
+    await chatIdle();
+    await growGuides(snapshot);
   } catch (error) {
     noteFailure("decision", activeModel(), error);
   } finally {
@@ -478,6 +792,8 @@ async function think(snapshot) {
 
 // Go quiet while another model (gemma4 by default) is loaded on the GPU.
 async function checkPause() {
+  // Only a shared Ollama GPU can be taken by another model.
+  if (!isOllama()) { state.paused = false; state.pausedBy = null; return; }
   try {
     const loaded = await fetch(`${ollamaUrl()}/api/ps`, { headers: headers(), signal: AbortSignal.timeout(5_000) }).then((r) => r.json());
     const names = (loaded.models || []).map((m) => String(m.name || m.model || "").toLowerCase());
@@ -493,6 +809,7 @@ async function handleEvents(body) {
   const events = Array.isArray(body && body.events) ? body.events.slice(0, 64) : [];
   learn(events);
   if (body && body.snapshot) {
+    for (const [id, voice] of Object.entries(body.snapshot.voices || {})) rememberVoice(id, voice);
     state.lastSnapshot = body.snapshot;
     think(body.snapshot).catch(() => {});
   }
@@ -507,93 +824,116 @@ async function handleEvents(body) {
   const lines = finishedLines.splice(0).filter((line) => Date.now() - line.at < 60_000).map(({ eventID, text }) => ({ eventID, text }));
   state.served += lines.length;
   const commands = [...decide(events, state.lastSnapshot), ...state.pending.splice(0, 400)];
-  return { lines, commands, brain: { online: state.modelReady && !isPaused(), pausedBy: state.manualPause ? "dashboard" : state.pausedBy } };
+  // The learned guides go back to the server when they change (for the
+  // corporation's chat command and the dashboard).
+  const guides = state.guidesSent !== state.guidesVersion ? memory.guides() : undefined;
+  state.guidesSent = state.guidesVersion;
+  return { lines, commands, ...(guides ? { guides } : {}), brain: { online: state.modelReady && !isPaused(), pausedBy: state.manualPause ? "dashboard" : state.pausedBy, provider: cfg.provider || "ollama" } };
 }
 
 // The dashboard's view of the brain.
 function overview() {
   return {
-    model: activeModel(), chatModel: activeModel(), activeReason: state.activeReason || "", decisionModel: cfg.model, ollama: ollamaUrl(), mode: cfg.mode, modelReady: state.modelReady, lastError: state.lastError || null,
+    model: activeModel(), chatModel: activeModel(), activeReason: state.activeReason || "", decisionModel: cfg.model, ollama: serverUrl(), provider: cfg.provider || "ollama", mode: cfg.mode, modelReady: state.modelReady, lastError: state.lastError || null,
     online: state.modelReady && !isPaused(), paused: isPaused(), pausedBy: state.manualPause ? "dashboard" : state.pausedBy,
     served: state.served, decided: state.decided, filtered: state.filtered, failed: state.failed, pending: state.pending.length,
     failures: state.failures, lastFailure: state.lastFailure, configuredChatModel: cfg.chatModel || cfg.model,
     speeds: Object.fromEntries(modelCandidates().map((model) => [model, speed.has(model) ? speed.get(model).ms : null])), lineTimeoutMs: cfg.lineTimeoutMs,
     memory: memory.stats(), memoryFile: memory.FILE,
     recentLines: state.recentLines.slice(-25).reverse(),
+    banter: { offDuty: state.offstageBanter, rejected: state.banterRejected, ...banterGuard().stats, remembered: (memory.banterStore().lines || []).length },
     recentDecisions: state.recentDecisions.slice(-25).reverse(),
     grudges: memory.topGrudges(20),
+    guides: memory.guides().slice(0, 50), guidesGrown: state.guidesGrown, voices: state.voices.size,
   };
 }
 
 
 async function testServer(body = {}) {
+  const provider = providers.PROVIDERS.includes(body.provider) ? body.provider : (cfg.provider || "ollama");
   const mode = body.mode === "remote" ? "remote" : body.mode === "local" ? "local" : cfg.mode;
-  const url = mode === "remote" ? String(body.remoteUrl || cfg.remoteUrl || "").trim().replace(/\/+$/, "") : LOCAL_OLLAMA_URL;
   const key = typeof body.apiKey === "string" && body.apiKey !== KEY_MASK ? body.apiKey.trim() : cfg.apiKey;
-  if (!/^https?:\/\/.+/i.test(url)) return { ok: false, mode, url, error: "Enter an http(s) address." };
+  const url = provider === "ollama"
+    ? (mode === "remote" ? String(body.remoteUrl || cfg.remoteUrl || "").trim().replace(/\/+$/, "") : LOCAL_OLLAMA_URL)
+    : providers.baseUrl({ provider, url: typeof body.apiUrl === "string" ? body.apiUrl : cfg.apiUrl });
+  const where = { provider, url, apiKey: provider === "ollama" && mode !== "remote" ? "" : key };
+  if (!/^https?:\/\/.+/i.test(url)) return { ok: false, provider, mode, url, error: "Enter an http(s) address." };
+  // The Claude API and OpenAI's own need a key; a local OpenAI-compatible
+  // server (vLLM, LM Studio, llama.cpp) often does not.
+  if (!key && (provider === "anthropic" || url === providers.DEFAULT_URLS.openai)) return { ok: false, provider, mode, url, error: "This provider needs an API key." };
   const started = Date.now();
+  let models = [];
+  let listed = [];
+  let listError = "";
   try {
-    const response = await fetch(`${url}/api/tags`, {
-      headers: { "content-type": "application/json", ...(mode === "remote" && key ? { authorization: `Bearer ${key}` } : {}) },
-      signal: AbortSignal.timeout(8_000),
-    });
-    if (!response.ok) return { ok: false, mode, url, ms: Date.now() - started, error: `answered ${response.status}${response.status === 401 || response.status === 403 ? " (check the API key)" : ""}` };
-    const tags = await response.json();
-    const models = (tags.models || []).map((m) => String(m.name || m.model || "")).filter(Boolean).sort();
-    // How long each chosen model takes to say one word, cold or warm: a chat
-    // model slower than the line timeout means bots fall back to built-in lines.
-    const timings = [];
-    const wanted = [...new Set([body.model || cfg.model, body.chatModel || cfg.chatModel || body.model || cfg.model].filter(Boolean))];
-    for (const name of wanted) {
-      if (!models.some((m) => m.startsWith(name))) { timings.push({ model: name, ok: false, error: "not on this server" }); continue; }
-      const t0 = Date.now();
-      try {
-        const answer = await fetch(`${url}/api/generate`, {
-          method: "POST",
-          headers: { "content-type": "application/json", ...(mode === "remote" && key ? { authorization: `Bearer ${key}` } : {}) },
-          body: JSON.stringify({ model: name, prompt: "o7", stream: false, options: { num_predict: 4 }, keep_alive: cfg.keepAlive }),
-          signal: AbortSignal.timeout(60_000),
-        });
-        timings.push({ model: name, ok: answer.ok, ms: Date.now() - t0, ...(answer.ok ? {} : { error: `answered ${answer.status}` }) });
-        if (answer.ok && url === ollamaUrl()) noteSpeed(name, Date.now() - t0);
-      } catch (error) {
-        timings.push({ model: name, ok: false, ms: Date.now() - t0, error: error.message });
-      }
-    }
-    const fastest = timings.filter((row) => row.ok).sort((a, b) => a.ms - b.ms)[0];
-    if (fastest && url === ollamaUrl() && modelCandidates().includes(fastest.model)) pickActive("the fastest on Test connection", fastest.model);
-    return { ok: true, mode, url, ms: Date.now() - started, models, timings, lineTimeoutMs: cfg.lineTimeoutMs, using: activeModel() };
+    listed = await providers.listModels(where, 8_000, { capabilities: true });
+    models = listed.map((m) => m.name).sort();
   } catch (error) {
-    return { ok: false, mode, url, ms: Date.now() - started,
-      error: mode === "local" ? `${error.message}. Is the local Ollama container running? (COMPOSE_PROFILES=local-brain or local-brain-gpu in .env, then rebuild)` : error.message };
+    // An OpenAI-compatible server without a model list can still answer.
+    if (provider === "ollama" || /401|403/.test(String(error.message))) {
+      return { ok: false, provider, mode, url, ms: Date.now() - started,
+        error: provider === "ollama" && mode === "local" ? `${error.message}. Is the local Ollama container running? (COMPOSE_PROFILES=local-brain or local-brain-gpu in .env, then rebuild)` : error.message };
+    }
+    listError = error.message;
   }
+  // How long each chosen model takes to say one word: a model slower than the
+  // line timeout means bots fall back to built-in lines.
+  const timings = [];
+  const fallbackModel = provider === "anthropic" ? ANTHROPIC_DEFAULT_MODEL : cfg.model;
+  const wanted = [...new Set([body.model || fallbackModel, body.chatModel || cfg.chatModel || body.model || fallbackModel].filter(Boolean))];
+  for (const name of wanted) {
+    if (models.length && !models.some((m) => m.startsWith(name))) { timings.push({ model: name, ok: false, error: "not on this server" }); continue; }
+    const t0 = Date.now();
+    try {
+      await providers.generate(where, { model: name, prompt: "o7", maxTokens: 4, timeoutMs: 60_000, keepAlive: provider === "ollama" ? cfg.keepAlive : undefined });
+      timings.push({ model: name, ok: true, ms: Date.now() - t0 });
+      if (url === serverUrl()) noteSpeed(name, Date.now() - t0);
+    } catch (error) {
+      timings.push({ model: name, ok: false, ms: Date.now() - t0, error: error.message });
+    }
+  }
+  const fastest = timings.filter((row) => row.ok).sort((a, b) => a.ms - b.ms)[0];
+  if (fastest && url === serverUrl() && modelCandidates().includes(fastest.model)) pickActive("the fastest on Test connection", fastest.model);
+  const ok = timings.some((row) => row.ok) || (models.length > 0 && !timings.length);
+  // Models that can call the bots' game tools; a server that does not say
+  // what its models can do lists them all.
+  const knows = listed.some((m) => m.tools !== null && m.tools !== undefined);
+  const toolModels = knows ? listed.filter((m) => m.tools === true).map((m) => m.name).sort() : models;
+  return { ok, provider, mode, url, ms: Date.now() - started, models: toolModels, allModels: models, toolsKnown: knows, timings, lineTimeoutMs: cfg.lineTimeoutMs, using: activeModel(), pinnedModel: cfg.pinnedModel || "",
+    ...(listError ? { note: `No model list (${listError}).` } : {}), ...(ok ? {} : { error: (timings[0] && timings[0].error) || listError || "no answer" }) };
 }
 
 async function ensureModel() {
   if (state.pulling) return;
   state.pulling = true;
   try {
-    const tags = await fetch(`${ollamaUrl()}/api/tags`, { headers: headers(), signal: AbortSignal.timeout(5_000) }).then((r) => r.json());
-    for (const name of modelCandidates()) {
-      const have = (tags.models || []).some((m) => String(m.name || "").startsWith(name));
-      if (!have && cfg.pullModel && cfg.mode === "local") {
-        console.log(`[brain] pulling ${name} ...`);
-        await ollama("/api/pull", { name, stream: false }, 60 * 60_000);
+    let listed = [];
+    try { listed = await providers.listModels(target(), 8_000); } catch (error) {
+      // Ollama must answer; an API without a model list is tried directly.
+      if (isOllama()) throw error;
+      listed = [];
+    }
+    if (isOllama()) {
+      for (const name of modelCandidates()) {
+        const have = listed.some((m) => m.name.startsWith(name));
+        if (!have && cfg.pullModel && cfg.mode === "local") {
+          console.log(`[brain] pulling ${name} ...`);
+          await ollama("/api/pull", { name, stream: false }, 60 * 60_000);
+        }
       }
     }
     // One model for everything: the smaller of the two on disk, unless Test
-    // connection already timed them.
+    // connection already timed them (APIs give no sizes: the first is used).
     if (!state.activeModel) {
-      const sizes = new Map((tags.models || []).map((m) => [String(m.name || m.model || ""), Number(m.size) || 0]));
-      const sizeOf = (name) => { for (const [key, size] of sizes) if (key.startsWith(name)) return size; return 0; };
-      const present = modelCandidates().filter((name) => sizeOf(name) > 0);
+      const sizeOf = (name) => { for (const m of listed) if (m.name.startsWith(name)) return m.size || 1; return 0; };
+      const present = isOllama() ? modelCandidates().filter((name) => sizeOf(name) > 0) : modelCandidates();
       const smallest = present.sort((a, b) => sizeOf(a) - sizeOf(b))[0] || cfg.model;
       pickActive(present.length > 1 ? "the smaller model" : "the only model", smallest);
     }
     // Warm it so the first line is fast.
     await timeModel(activeModel(), 300_000);
     state.modelReady = true;
-    console.log(`[brain] model ${activeModel()} ready on ${cfg.mode} Ollama (${speed.get(activeModel()).ms} ms)`);
+    console.log(`[brain] model ${activeModel()} ready on ${isOllama() ? `${cfg.mode} Ollama` : cfg.provider} (${speed.get(activeModel()).ms} ms)`);
   } catch (error) {
     state.lastError = String(error.message || error).slice(0, 200);
     console.log(`[brain] model not ready yet: ${error.message}; retrying in 30 s`);
@@ -609,7 +949,7 @@ const server = http.createServer((request, response) => {
     response.end(JSON.stringify(payload));
   };
   if (request.method === "GET" && request.url === "/health") {
-    return send(200, { ok: true, model: cfg.model, mode: cfg.mode, ollama: ollamaUrl(), modelReady: state.modelReady, paused: state.paused, pausedBy: state.pausedBy,
+    return send(200, { ok: true, model: cfg.model, provider: cfg.provider || "ollama", mode: cfg.mode, ollama: serverUrl(), modelReady: state.modelReady, paused: state.paused, pausedBy: state.pausedBy,
       served: state.served, decided: state.decided, pending: state.pending.length, failed: state.failed });
   }
   if (request.method === "GET" && request.url === "/v1/overview") return send(200, overview());
@@ -670,7 +1010,7 @@ const server = http.createServer((request, response) => {
 });
 
 if (require.main === module) {
-  server.listen(PORT, "0.0.0.0", () => console.log(`[brain] listening on ${PORT}, model ${cfg.model} on ${cfg.mode} Ollama`));
+  server.listen(PORT, "0.0.0.0", () => console.log(`[brain] listening on ${PORT}, model ${cfg.model} on ${isOllama() ? `${cfg.mode} Ollama` : cfg.provider}`));
   memory.load();
   setInterval(() => memory.save(), 30_000).unref();
   for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => { memory.save(true); process.exit(0); });
@@ -679,5 +1019,5 @@ if (require.main === module) {
   setInterval(checkPause, 30_000).unref();
 }
 
-module.exports = { prompt, clean, decide, handleEvents, checkPause, chooseJobs, corpStrategy, banter, overview, learn, memoryFor, state,
+module.exports = { prompt, clean, decide, handleEvents, checkPause, chooseJobs, corpStrategy, banter, offstageBanter, exchange, growGuides, playerFacts, overview, learn, memoryFor, state, target, complete,
   settings: { cfg, normalizeSettings, defaults, publicSettings, saveSettings, loadSettings, testServer, LOCAL_OLLAMA_URL } };

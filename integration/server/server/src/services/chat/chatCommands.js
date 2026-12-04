@@ -1795,7 +1795,7 @@ function executeChatCommand(session, rawMessage, chatHub, options = {}) {
         : "";
       return handledResult(chatHub, session, options, `${result.affected} playerbot(s) in your corporation ${verb}${detail}.`);
     }
-    const corporationOrderMatch = argumentText.match(/^corp\s+(recall|work|status|hq|deposit|help)(?:\s+([\s\S]*))?$/i);
+    const corporationOrderMatch = argumentText.match(/^corp\s+(recall|work|status|hq|deposit|ships|voice|help)(?:\s+([\s\S]*))?$/i);
     if (corporationOrderMatch) {
       return require("../playerbots/playerBotCorpCommands").handle(
         session,

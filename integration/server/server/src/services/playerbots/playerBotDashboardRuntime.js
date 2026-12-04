@@ -813,6 +813,7 @@ function createPlayerBotDashboardRuntime(options = {}) {
     snapshot = {
       generatedAt: new Date(now).toISOString(),
       process: { pid: process.pid, uptimeSeconds: Math.floor(process.uptime()) },
+      hiring: (() => { try { return require("./playerBotHiringRuntime").status(); } catch { return null; } })(),
       roster: {
         total: roster.length,
         target: playerBots.getConfiguredTarget(),
@@ -1232,6 +1233,31 @@ function createPlayerBotDashboardRuntime(options = {}) {
       const info = depositRuntime.describeSettings(id);
       deposit = { enabled: Boolean(info.enabled), explicit: Boolean(info.explicit), label: String(info.label || ""), target: String(info.target || ""), division: Number(info.division) || 0 };
     } catch { deposit = null; }
+    // What kind of ships the corporation flies, and its brain guide.
+    let shipStyles = null;
+    try {
+      const styles = require("./playerBotCorpShipStylesRuntime");
+      shipStyles = { current: styles.describe(id), jobs: styles.JOBS.slice(),
+        makers: Object.entries(styles.MAKERS).map(([key, value]) => ({ id: key, label: value.label })),
+        weapons: Object.entries(styles.WEAPONS).map(([key, value]) => ({ id: key, label: value.label })) };
+    } catch { shipStyles = null; }
+    let voice = null;
+    try { voice = require("./playerBotCorpVoiceRuntime").describe(id); } catch { voice = null; }
+    let industry = null;
+    try { industry = require("./playerBotIndustryChainRuntime").overview(id); } catch { industry = null; }
+    let skins = null;
+    try { skins = require("./playerBotCorpSkinsRuntime").describe(id); } catch { skins = null; }
+    let hiring = null;
+    try { hiring = require("./playerBotHiringRuntime").describe(id); } catch { hiring = null; }
+    let deals = null;
+    try { deals = require("./playerBotTradeDealsRuntime").describe(id); } catch { deals = null; }
+    let standing = null;
+    try {
+      const corpOrders = require("./playerBotCorpOrdersRuntime");
+      standing = corpOrders.managedSpecialty(id)
+        ? { ...corpOrders.describe(id), targets: corpOrders.jobTargets(id, Number(listed && listed.botCount) || 0) }
+        : null;
+    } catch { standing = null; }
     const ownStationID = positiveInteger(record.stationID);
     return {
       generatedAt: current.generatedAt,
@@ -1249,6 +1275,13 @@ function createPlayerBotDashboardRuntime(options = {}) {
         systemName: systemInfo(structure.solarSystemID).name,
       })),
       deposit,
+      shipStyles,
+      voice,
+      standing,
+      skins,
+      hiring,
+      deals,
+      industry,
       orders,
       log,
       autowork: autoworkCache,

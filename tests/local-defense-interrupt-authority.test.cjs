@@ -394,6 +394,7 @@ async function main() {
             distance: (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z),
           },
           "./playerBotCombatPolicy": {},
+          "./playerBotModuleOnlineRuntime": { ensureOnline: (bot, session, shipID, modules) => ({ online: modules, offline: [] }) },
           "../mining/miningNpcOperations": {
             resolveAvailableMineableTargetEntries: () => candidates,
           },

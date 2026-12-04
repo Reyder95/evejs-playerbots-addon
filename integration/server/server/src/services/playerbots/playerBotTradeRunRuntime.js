@@ -346,6 +346,7 @@ async function advance(operation, bot, kit) {
     kit.save(operation);
     if (nextItem(operation)) return { delayMs: STEP_DELAY_MS };
     if (!(operation.items || []).some((item) => Number(item.bought) > 0)) {
+      if (operation.deal) { try { require("./playerBotTradeDealsRuntime").releaseOrder(operation.deal); } catch (_) { /* stays assigned until it goes stale */ } }
       return kit.finish(operation, "Trade run: nothing worth hauling could be bought; the run is called off.");
     }
     operation.stage = "load";
@@ -370,6 +371,10 @@ async function advance(operation, bot, kit) {
     inventory.unloadCargo(bot);
     operation.stage = "list";
     kit.save(operation);
+  }
+  if (operation.stage === "list" && operation.deal) {
+    // A trade partner's order: handed to the buyer corporation, not listed.
+    return require("./playerBotTradeDealsRuntime").deliver(operation, bot, kit);
   }
   if (operation.stage === "list") {
     const trade = deps.trade();

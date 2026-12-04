@@ -267,6 +267,8 @@ function isEnabled() {
 // set not to assign work meanwhile (the default).
 function isPausedForSeeding() {
   try {
+    // New hires are being created (playerBotHiringRuntime): everyone stands down.
+    try { if (require("./playerBotHiringRuntime").isSeeding()) return true; } catch (_) { /* no hiring */ }
     // The world seed moves pilots itself; the director waits until it is done.
     try { if (require("./playerBotWorldSeedRuntime").isRunning()) return true; } catch (_) { /* no world seed */ }
     const settings = require("./playerBotConfigurationRuntime").getSettings();
@@ -1398,6 +1400,13 @@ function gateCampWanted(bot, operations) {
 // swaps to a mining ship); undefined means it has no hauler yet.
 const TRADE_RUN_COOLDOWN_MS = 30 * 60 * 1000;
 function chooseTradeAssignment(bot, options, balance, operations) {
+  // A trade partner's order comes before stocking the hub (playerBotTradeDealsRuntime).
+  try {
+    if (operations.hasRoleShipFit(bot, "trade")) {
+      const delivery = require("./playerBotTradeDealsRuntime").planDelivery(bot, { balance });
+      if (delivery) return { kind: "trade-run", plan: delivery };
+    }
+  } catch (_) { /* no deals */ }
   const upgrade = typeof operations.nextShipUpgrade === "function" ? operations.nextShipUpgrade(bot, "trade") : null;
   const lastOperation = typeof operations.peekOperation === "function"
     ? operations.peekOperation(bot.characterID)
@@ -1500,6 +1509,8 @@ function chooseStructureMaintenanceAssignment(bot, plan, operations, options = {
 }
 
 function chooseAssignment(bot, options = {}) {
+  // The HQ steward stays at its headquarters (playerBotHqStewardRuntime).
+  try { if (require("./playerBotHqStewardRuntime").isSteward(bot && bot.characterID)) return null; } catch (_) { /* no steward */ }
   try { fitDoctrines()?.tickDirectorPilot(bot); } catch (_) {}
   const balance = Number(getCharacterWallet(bot.characterID)?.balance) || 0;
   const operations = require("./playerBotOperationRuntime");
@@ -1803,6 +1814,42 @@ function chooseFallbackAssignment(bot, operations) {
   return null;
 }
 
+// The job of last resort: an online pilot with nothing in its corporation's
+// priorities still gets work, so none sits idle. In order: whatever its
+// current ship is fitted for, an agent mission when those are switched on
+// (see below), then, with GM assistance on, the ship its own job needs (playerBotGmOutfitRuntime).
+// EVEJS_PLAYER_BOTS_LAST_RESORT_JOBS=0 turns it off.
+function lastResortEnabled() {
+  return String(process.env.EVEJS_PLAYER_BOTS_LAST_RESORT_JOBS || "1").trim() !== "0";
+}
+
+function chooseLastResortAssignment(bot, operations, context = {}) {
+  if (!lastResortEnabled()) return null;
+  const fits = (role) => { try { return operations.hasRoleShipFit(bot, role) === true; } catch (_) { return false; } };
+  try {
+    if (fits("mining")) return { kind: "mine", lastResort: true };
+    const last = peekDirectorOperation(operations, bot.characterID);
+    if (!combatCoolingDown(last)) {
+      if (fits("piracy") && bot.specialty === "piracy") return { kind: "combat", mode: "piracy", lastResort: true };
+      if (fits("security")) return { kind: "combat", mode: "security", lastResort: true };
+    }
+  } catch (_) { /* next option */ }
+  // Missions for every idle pilot cost the game thread dearly (each one runs
+  // a dungeon site and inventory scans), so they are opt-in:
+  // EVEJS_PLAYER_BOTS_LAST_RESORT_MISSIONS=1.
+  if (context.missionAllowed === true && String(process.env.EVEJS_PLAYER_BOTS_LAST_RESORT_MISSIONS || "0").trim() === "1") {
+    try {
+      const plan = require("./playerBotAgentMissionRuntime").getPlan(bot, readSharedCharacterRecord(bot.characterID), operations, null, { anyJob: true });
+      if (plan) return { kind: "agent-mission", plan, lastResort: true };
+    } catch (_) { /* next option */ }
+  }
+  try {
+    const plan = require("./playerBotGmOutfitRuntime").plan(bot, { lastResort: true });
+    if (plan) return { kind: "gm-outfit", plan, lastResort: true };
+  } catch (_) { /* nothing fits */ }
+  return null;
+}
+
 // The first kind of work in the pilot's order that has a job for it.
 function chooseByWorkOrder(workOrder, tried, bot, options, context) {
   for (const kind of workOrder) {
@@ -1858,6 +1905,13 @@ function tryWorkKind(kind, bot, options, context) {
         if (["security", "piracy"].includes(bot.specialty)) return null;
         if (!operations.hasRoleShipFit(bot, "security") || combatCoolingDown(operations.getOperation(bot.characterID))) return null;
         return { kind: "combat", mode: "security" };
+      }
+      case "sovereignty": {
+        // Pilots of other jobs who fly a sovereignty fit help take the
+        // systems their corporation claimed on the Territory Map.
+        if (bot.specialty === "sovereignty" || !operations.hasRoleShipFit(bot, "sovereignty")) return null;
+        const objective = require("./playerBotSovereigntyRuntime").findClaimedObjective(bot);
+        return objective ? { kind: "sovereignty", objective } : null;
       }
       default:
         return null;
@@ -2270,7 +2324,14 @@ async function runDirectorInternal(bots = [], options = {}) {
   const capsuleRecoveryBatch = processCapsuleRecoveryCandidates(capsuleCandidates, {
     maximumStarts: MAX_CAPSULE_RECOVERIES_PER_PASS,
     canStart: (candidate) => candidate.hasActiveSlot || summary.active < capacityState.assignmentLimit,
-    startRecovery: (candidate) => operationRuntime.startCapsuleRecovery(candidate.bot.characterName, { autonomous: true }),
+    startRecovery: (candidate) => {
+      const recovery = operationRuntime.startCapsuleRecovery(candidate.bot.characterName, { autonomous: true });
+      // Recovery has to wait: the capsule still leaves space.
+      if ((!recovery || recovery.success !== true) && typeof operationRuntime.shelterCapsule === "function") {
+        try { if (operationRuntime.shelterCapsule(candidate.bot).success) summary.capsulesSheltered = (summary.capsulesSheltered || 0) + 1; } catch (_) { /* next pass */ }
+      }
+      return recovery;
+    },
     onStarted: (candidate, recovery) => {
       const { bot, hasActiveSlot } = candidate;
       const entry = { ...getBotDirectorAssignment(bot.characterID) };
@@ -2296,7 +2357,10 @@ async function runDirectorInternal(bots = [], options = {}) {
     if (humanControlledBotIDs.has(Number(bot.characterID))) continue;
     if (operationRuntime.hasActiveOperation(bot.characterID)) continue;
     const character = readSharedCharacterRecord(bot.characterID) || {};
-    if (Number(character.stationID || character.structureID) > 0 || Number(character.shipTypeID) === 670) continue;
+    // Capsules too: a pilot whose ship recovery is waiting (funds, skills, a
+    // market) must not float in space. It docks at the nearest station; a
+    // capsule with no station in its system flies home.
+    if (Number(character.stationID || character.structureID) > 0) continue;
     const systemID = Number(character.solarSystemID) || 0;
     if (!systemID) continue;
     const local = (require("../../space/worldData").getStationsForSystem(systemID) || [])[0];
@@ -2309,7 +2373,9 @@ async function runDirectorInternal(bots = [], options = {}) {
         const entry = { ...getBotDirectorAssignment(bot.characterID) };
         entry.cooldownUntil = 0;
         entry.lastAssignment = "relocate";
-        entry.lastMessage = `Was idle in space; docking at ${stationID} to take new work.`;
+        entry.lastMessage = Number(character.shipTypeID) === 670
+          ? `In a capsule in space; docking at ${stationID} to get a ship.`
+          : `Was idle in space; docking at ${stationID} to take new work.`;
         saveBotDirectorAssignment(bot.characterID, entry);
       }
     } catch (_) { /* next pass */ }
@@ -2640,6 +2706,11 @@ async function runDirectorInternal(bots = [], options = {}) {
       allowTerritorialMining: true,
     });
     if (!assignment && options.fallback === true && !humanControlled) assignment = chooseFallbackAssignment(bot, operationRuntime);
+    if (!assignment && options.fallback === true && !humanControlled && !hasReviewCycleLock) {
+      assignment = chooseLastResortAssignment(bot, operationRuntime, {
+        missionAllowed: !overSystemLimit && (!liveMission || (activeAgentMissions < maxAgentMissions && summary["agent-mission"] < 4)),
+      });
+    }
     const colonySetupLimit = getMaxConcurrentColonySetups();
     let colonyMarketCapacityBlocked = null;
     let upgradeMarketCapacityBlocked = null;
@@ -3247,6 +3318,7 @@ module.exports = {
   getBotDirectorAssignment,
   listActiveWorkEntries,
   chooseFallbackAssignment,
+  chooseLastResortAssignment,
   createDashboardAssignmentReader,
   getQueuedColonySetupCount,
   listQueuedColonySetupAssignments,

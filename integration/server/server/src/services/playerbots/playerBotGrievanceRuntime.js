@@ -309,7 +309,22 @@ function getOverview() {
       });
     }
   } catch { /* wars unavailable */ }
+  let trade = null;
+  try { trade = require("./playerBotTradeDealsRuntime").overview(); } catch { trade = null; }
+  let playerCorporations = [];
+  try {
+    const seen = new Map();
+    for (const session of require("../chat/sessionRegistry").getSessions()) {
+      if (!session || session._playerBotActor === true) continue;
+      const id = positive(session.corporationID || session.corpid);
+      if (id >= PLAYER_CORPORATION_MIN_ID && !botCorporations.has(id) && !seen.has(id)) seen.set(id, { corporationID: id, ...corporationName(id) });
+    }
+    for (const deal of (trade && trade.deals) || []) for (const side of [deal.a, deal.b]) if (!side.bot && !seen.has(side.corporationID)) seen.set(side.corporationID, { corporationID: side.corporationID, ...corporationName(side.corporationID) });
+    playerCorporations = [...seen.values()];
+  } catch { playerCorporations = []; }
   return {
+    trade,
+    playerCorporations,
     rules: { hostileAfter: HOSTILE_AFTER, warAfter: WAR_AFTER, windowHours: WINDOW_MS / 3_600_000, hostileDays: HOSTILE_FOR_MS / 86_400_000 },
     grievances: rows,
     wars,
@@ -379,6 +394,7 @@ function markRivalWar(corporationID, targetCorporationID, reason = "rival") {
   record.rivalReason = String(reason).slice(0, 40);
   data.pairs[key] = record;
   save();
+  try { require("./playerBotHqStewardRuntime").onCorpEvent(corporationID, `we are going to war with corporation ${targetCorporationID}`); } catch (_) { /* no steward */ }
   return true;
 }
 
@@ -404,6 +420,8 @@ function chooseRivals(bots = [], now = Date.now()) {
         target = positive(rival);
       } catch { target = 0; }
     }
+    // No rival war on a trade partner.
+    try { if (target && require("./playerBotTradeDealsRuntime").isPartner(corporationID, target)) target = 0; } catch { /* no deals */ }
     if (target && Math.random() < 0.5 && markRivalWar(corporationID, target, grudges[0] ? "losses" : "territory")) marked += 1;
   }
   return marked;

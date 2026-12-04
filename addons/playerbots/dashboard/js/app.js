@@ -18,6 +18,7 @@ import * as world from "./view-world.js";
 import * as killmails from "./view-killmails.js";
 import * as brain from "./view-brain.js";
 import * as economy from "./view-economy.js";
+import * as industry from "./view-industry.js";
 import * as director from "./view-director.js";
 import * as performance from "./view-performance.js";
 import * as processes from "./view-processes.js";
@@ -25,7 +26,7 @@ import * as settings from "./view-settings.js";
 import * as guide from "./view-guide.js";
 import { PAGE_TOPICS } from "./guide-content.js";
 
-const VIEWS = { activity, corporations, alliances, fleets, reputation, history, world, killmails, brain, economy, director, performance, processes, settings, guide };
+const VIEWS = { activity, corporations, industry, alliances, fleets, reputation, history, world, killmails, brain, economy, director, performance, processes, settings, guide };
 export const NAV = [
   { view: "activity", label: "Activity", icon: "activity", key: "a", group: "Monitor" },
   { view: "world", label: "World", icon: "world", key: "w", group: "Monitor" },
@@ -37,6 +38,7 @@ export const NAV = [
   { view: "performance", label: "Performance", icon: "performance", key: "p", group: "Monitor" },
   { view: "processes", label: "Processes", icon: "cpu", key: "o", group: "Monitor" },
   { view: "corporations", label: "Corporations", icon: "corporations", key: "c", group: "Manage" },
+  { view: "industry", label: "Industry", icon: "briefcase", key: "i", group: "Manage" },
   { view: "alliances", label: "Alliances", icon: "flag", key: "n", group: "Manage" },
   { view: "fleets", label: "Fleets", icon: "fleet", key: "f", group: "Manage" },
   { view: "reputation", label: "Reputation", icon: "shield", key: "r", group: "Manage" },
@@ -121,6 +123,17 @@ let summaryRequest = null;
 
 // The page, its view and the watch panel all ask for the summary; callers in
 // the same moment share one request.
+// While new hires are being seeded every bot is paused: say so on every page.
+function showHiringBanner(summary) {
+  const banner = $("hiring-banner");
+  if (!banner) return;
+  const hiring = summary && summary.hiring;
+  if (!hiring || !hiring.seeding) { banner.classList.add("hidden"); return; }
+  const run = hiring.run || {};
+  banner.classList.remove("hidden");
+  banner.textContent = `Recruitment is under way: ${Number(run.hired || 0).toLocaleString("en-US")} of ${Number(run.ordered || 0).toLocaleString("en-US")} new pilots have joined ${Number(run.corporations || 0).toLocaleString("en-US")} corporation(s). All bots are paused until it is done: no new jobs or trips start.`;
+}
+
 export function loadSummary(force = false) {
   if (!force && store.summary && Date.now() - store.summaryAt < refreshMs() - 500) return Promise.resolve(store.summary);
   if (summaryRequest) return summaryRequest;
@@ -138,6 +151,7 @@ export function loadSummary(force = false) {
       store.summary = summary;
       if (logos) { setCorporationLogos(logos); logosAt = Date.now(); }
       store.summaryAt = startedAt;
+      showHiringBanner(store.summary);
       recordTrend(summary);
       setConnection(true, "Connected to EveJS", `Server up ${uptimeText(summary.process?.uptimeSeconds)}`);
       $("updated-at").textContent = `Updated ${new Date(summary.generatedAt).toLocaleTimeString()}`;

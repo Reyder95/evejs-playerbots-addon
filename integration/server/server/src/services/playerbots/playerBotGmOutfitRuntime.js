@@ -132,7 +132,9 @@ function costOf(rung) {
 }
 
 // Should this pilot be outfitted now? Returns { role, rung } or null.
-function plan(bot) {
+// options.lastResort: the director found no other job for this pilot, so it
+// is outfitted for its own job even where a player can see it.
+function plan(bot, options = {}) {
   if (!enabled() || !bot) return null;
   const id = positive(bot.characterID);
   if (Date.now() - Number(tried.get(id) || 0) < RETRY_MS) return null;
@@ -140,7 +142,7 @@ function plan(bot) {
   const stationID = positive(character.stationID || character.structureID);
   if (!stationID) return null;
   // Near players pilots are "real": no GM help.
-  if (!deps.fidelity().shouldSimulate(positive(character.solarSystemID), { characterID: id })) return null;
+  if (options.lastResort !== true && !deps.fidelity().shouldSimulate(positive(character.solarSystemID), { characterID: id })) return null;
   const role = roleFor(bot);
   // Fighters fly real fits from the community catalog (guns, missiles or
   // drones, with their charges); the ladder is the fallback.
@@ -148,7 +150,13 @@ function plan(bot) {
     let fit = null;
     try {
       const current = deps.catalog().ladderRungFor(bot, role, character.shipTypeID);
-      if (current) {
+      // Killmail fits can carry faction and officer modules: keep the bill sane.
+      const accept = (rung) => Boolean(rung) && costOf(rung) <= CATALOG_CAPS[role];
+      // A fit that breaks the corporation's ship style is replaced by a styled
+      // one; with none to hand, the pilot keeps (and restocks) what it flies.
+      const offStyle = Boolean(current && typeof deps.catalog().offStyle === "function" && deps.catalog().offStyle(bot, role, current));
+      const styled = typeof deps.catalog().styledPick === "function" ? deps.catalog().styledPick(bot, role, { accept }) : null;
+      if (current && (!offStyle || !styled)) {
         // Already in one: restock what is missing straight into the hangar
         // (faction and officer parts are often not on the market).
         if (deps.operations().hasRoleShipFit(bot, role, { allowPartialDrones: true })) return null;
@@ -156,9 +164,9 @@ function plan(bot) {
         if (!missingParts(bot, current, stationID).size) return null;
         return { role, rung: current, stationID, catalog: true, restock: true };
       }
-      // Killmail fits can carry faction and officer modules: keep the bill sane.
-      const accept = (rung) => Boolean(rung) && costOf(rung) <= CATALOG_CAPS[role];
-      if (role === "security" || role === "piracy") {
+      // The corporation's ship style, at whatever tier its hulls are.
+      fit = styled;
+      if (!fit && (role === "security" || role === "piracy")) {
         // The doctrine: tier 5 for half, 4 for a third, 3 for the rest.
         const roll = hash(`${bot.characterID}:rung`) % 100;
         for (const tier of roll < 50 ? [5, 4, 3] : roll < 85 ? [4, 3] : [3, 2]) {

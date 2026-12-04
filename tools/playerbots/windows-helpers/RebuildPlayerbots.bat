@@ -21,9 +21,19 @@ type "%EVEJS%\config\version.json" >> "%LOG%" 2>&1
 
 echo. >> "%LOG%"
 echo == rebuild >> "%LOG%"
-echo Rebuilding; this takes 10-20 minutes. Progress goes to %LOG%
-%PY% addons\playerbots\playerbots.py rebuild . --wait-timeout 1800 >> "%LOG%" 2>&1
+echo Rebuilding; this takes 20-30 minutes (FastRebuild.bat is about a minute for brain or dashboard changes). Progress goes to %LOG%
+rem A loading bar while it runs (progress.ps1); the output still goes to the log.
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0progress.ps1" -Log "%LOG%" -Mode full -Command "%PY% addons\playerbots\playerbots.py rebuild . --wait-timeout 1800"
+if errorlevel 9009 %PY% addons\playerbots\playerbots.py rebuild . --wait-timeout 1800 >> "%LOG%" 2>&1
 echo rebuild exit code %errorlevel% >> "%LOG%"
+
+echo. >> "%LOG%"
+echo == server boot >> "%LOG%"
+rem The server's whole startup, with timestamps, to find what makes it slow:
+rem <newest EveJS>\_local\playerbots-boot.log. The milestones go here too.
+%COMPOSE% logs --no-color --timestamps --tail 60000 server > "%EVEJS%\_local\playerbots-boot.log" 2>&1
+echo full startup log: %EVEJS%\_local\playerbots-boot.log >> "%LOG%"
+findstr /C:"[Startup]" /C:" DB " /C:"acquired persistence owner" /C:"ready" /C:"listening" "%EVEJS%\_local\playerbots-boot.log" >> "%LOG%" 2>nul
 
 echo. >> "%LOG%"
 echo == image >> "%LOG%"

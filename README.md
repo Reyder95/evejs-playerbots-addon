@@ -1,5 +1,59 @@
 # EveJS Playerbots
 
+> **What this repository is, for now.** `eveC-playerbots-addon` currently holds
+> the **live, working version** of the Playerbots add-on: the JavaScript code
+> running on Luna's (@ubermidas) EveJS 261130.2 server today, published as it
+> is. It stays that way **until the conversion to C starts**; from then on this
+> repository becomes the home of the C version. Until that happens, treat
+> everything here as the current EveJS add-on, not as a C port.
+>
+> Much of the newest work (hiring, trade deals, moon mining, ship SKINs, the
+> memory relief) is fresh from the live server and still being proven in play.
+> For the love of the Emperor, please open an issue on GitHub if something is
+> not working as intended, rather than reporting it in Discord.
+>
+> **Install with Docker.** Docker Compose is the only suggested way to install
+> this version. The EVEJS Launcher / native Windows route is still in the
+> repository but is **not really supported** here: it is not what the live
+> server runs and it is not tested with each change.
+
+## Install or update in three commands (Docker)
+
+You need EveJS **261130.2** set up with Docker, Docker with the Compose v2
+plugin, Python 3.10+ and Git.
+
+**Fresh install**
+
+```sh
+git clone https://github.com/kroryan/eveC-playerbots-addon
+cd eveC-playerbots-addon
+python3 install.py /path/to/evejs --start
+```
+
+**Update** (same folder, any time this repository changes)
+
+```sh
+cd eveC-playerbots-addon
+git pull
+python3 install.py /path/to/evejs --start
+```
+
+On Windows use `python` in place of `python3`, and your EveJS folder (for
+example `C:\EVE\evejs-261130.2`) in place of `/path/to/evejs`.
+
+The installer checks your EveJS version and every file it will replace before
+it writes anything, backs up what it replaces, never touches the game
+database, rebuilds the EveJS image, starts the server, waits until it is
+healthy and starts the bots. An update is the same command: it recognises what
+the last install wrote and only stops to ask about server files someone
+changed by hand (rerun with `--replace-conflicts` to take the new ones). Add
+`--dry-run` to see what it would do without changing anything. Expect 20 to
+30 minutes for the rebuild, then open the dashboard at
+`http://127.0.0.1:8080`.
+
+**Give it time after every install or update:** bots take about an hour to
+look busy and up to a day to settle, and each restart starts that over.
+
 **A living population for your EveJS server.** Playerbots are real EveJS
 characters, in real corporations, who play the game on their own. They mine,
 build, trade, run planetary colonies, patrol, fight wars and claim space, and
@@ -39,8 +93,9 @@ On Windows, double-click `install.cmd`, or run `python install.py`.
 
 It asks for your EveJS folder and how you run EveJS:
 
-1. **Docker Compose**
+1. **Docker Compose** (the suggested route)
 2. **Native**: Node.js on this PC, through EVEJS Launcher or `StartServer.bat`
+   (not really supported in this repository; see the note at the top)
 
 Every route checks your EveJS version and every file it will replace before
 writing anything, backs up what it replaces, and never touches the game
@@ -67,6 +122,10 @@ mode or Server Panel? Give the installer your extra Compose files once; see
 [Other Compose setups](GUIDE.md#other-compose-setups).
 
 ### Native: EVEJS Launcher or StartServer.bat (no Docker)
+
+> **Not really supported here.** Docker is the only suggested way to install
+> this version. The native route below is kept for reference and may lag
+> behind the Docker add-on.
 
 You need EveJS **261130.2** run natively with **Node.js 26.13+** (what EveJS 261130.2 requires), and Python
 3.10+ for the installer. The native package is
@@ -193,7 +252,8 @@ Market.
 | Start everything | `python3 addons/playerbots/playerbots.py start` |
 | Stop the bots, keep the server up for players | `python3 addons/playerbots/playerbots.py stop` |
 | Restart cleanly | `python3 addons/playerbots/playerbots.py restart` |
-| Apply an update or code change | `python3 addons/playerbots/playerbots.py rebuild` |
+| Apply an update or code change | `python3 addons/playerbots/playerbots.py rebuild` (20-30 minutes: the server restarts) |
+| Apply a brain or dashboard change in about a minute | `python3 addons/playerbots/playerbots.py rebuild --bots-only` (or `FastRebuild.bat`); the server keeps running, and it tells you when server files changed too |
 | Check state / read the log | `python3 addons/playerbots/playerbots.py status` / `logs -f` |
 | Check the install matches the release | `python3 verify.py /path/to/evejs` (from the release folder, read-only) |
 | Undo the latest install | `python3 rollback.py /path/to/evejs`, then rebuild ([Rolling back](GUIDE.md#rolling-back)) |
@@ -282,6 +342,9 @@ fleet; staff can command any bot. Every command, with examples:
 | `/playerbots mine <bot>` | Send a bot mining |
 | `/playerbots pause <bot>` / `resume <bot>` | Stop or restart one bot's own decisions |
 | `/bots corp recall` / `corp work` | Recall your corporation home / send it back to work |
+| `/bots corp ships set <job> <styles>` | What kind of ships the corporation flies, e.g. `set security concord` (CEO/staff) |
+| `/bots corp voice set <text>` | The corporation's brain guide: how its pilots talk and handle danger (CEO/staff) |
+| `call me <name>` | Said in local or to a bot: every bot calls you that from then on |
 | `/bots corp inviteall` | Invite every eligible bot into the recruitment corporation (your own corporation when none is set) |
 
 ---
@@ -407,7 +470,27 @@ and so on; see [Roster and population](GUIDE.md#roster-and-population)).
 | `EVEJS_SCHEDULER_URGENT_EXTRA_SLOTS` | 8 | Extra slots for steps of bots near players |
 | `EVEJS_SCHEDULER_HANDLER_ENTRY_BUDGET_MS` | 25 | Time per game-loop turn for starting bot steps (5-200; more = more steps, a little more lag) |
 | `EVEJS_SCHEDULER_IDLE_ENTRY_BUDGET_MS` | 100 | The same while no player is online (0 keeps the normal budget) |
-| `EVEJS_PLAYER_BOTS_LIVE_BUDGET` | 1500 | Working pilots kept fully live out of sight, in the busiest systems (0 = only a player's area is live). Grows with headroom up to Most pilots online |
+| `EVEJS_SCHEDULER_MAX_PENDING` | 256 | Requests the scheduler may queue before refusing new ones; refused ones are retried |
+| `EVEJS_PLAYER_BOTS_ROUTE_REPAIR_MS` | 180000 | How often routes left without a next step are re-queued |
+| `EVEJS_PLAYER_BOTS_CORP_MIX` | 1 | `0` turns off the job mix (every job staffed, the rest by standing orders and priorities) |
+| `EVEJS_PLAYER_BOTS_ACHIEVEMENTS` | 0 | `1` keeps EVE achievements on (off by default: they cost the game loop time) |
+| `EVEJS_PLAYER_BOTS_CORP_SKINS` | 1 | Bots wear the ship SKINs their corporation chose on the Corporations page (0: off) |
+| `EVEJS_PLAYER_BOTS_EMBLEM_SLOTS` | 0,1 | Emblem positions used for bots' ships, as "alliance,corporation" |
+| `EVEJS_PLAYER_BOTS_LAST_RESORT_JOBS` | 1 | A pilot with no work in its corporation's priorities takes a job of last resort: what its ship is fitted for, an agent mission, or (GM assistance on) the ship its job needs (0: it waits) |
+| `EVEJS_PLAYER_BOTS_MOON_MINING` | 1 | Bots anchor refineries at free moons, run moon pulls for bot corporations and mine their ore fields before belts (0: off) |
+| `EVEJS_PLAYER_BOTS_MOON_PULL_HOURS` | 6 | With GM assistance on, hours after which a bot corporation's moon pull is brought forward to fracture (the game's shortest pull is 6 days) |
+| `EVEJS_PLAYER_BOTS_HIRING` | 1 | Corporations hire new pilots: orders from the Corporations page and from bot corporations nightly, seeded in one window from 04:00 while every bot stands down (0: off) |
+| `EVEJS_PLAYER_BOTS_TRADE_DEALS` | 1 | Trade deals between corporations, deliveries by escorted haulers, standing, alliance offers and the daily report by mail (0: off) |
+| `EVEJS_PLAYER_BOTS_MEMORY_TRIM_AT` | 70 | Heap use (percent of its limit) above which cached skill maps and docked bots' fitting snapshots are dropped; `EVEJS_PLAYER_BOTS_MEMORY_KEEPER=0` turns the relief off |
+| `EVEJS_PLAYER_BOTS_REARM` | 1 | A docked combat pilot with empty guns and no ammunition aboard takes on standard charges, paid from its wallet (0: off) |
+| `EVEJS_PLAYER_BOTS_SECURITY_CALL` | 1 | Security pilots answer a player's "security" or "under attack" in local or corp chat (0: off) |
+| `EVEJS_PLAYER_BOTS_STRUCTURE_FIT` | 1 | The HQ steward fits its headquarters structure with weapons, defences, ammunition and services (0: off) |
+| `EVEJS_PLAYER_BOTS_HQ_STEWARD` | 1 | One pilot per bot corporation holds its HQ: takes control of its guns, tidies its hangars, broadcasts propaganda (0: off) |
+| `EVEJS_PLAYER_BOTS_RAID_EVERY_MS` | 10800000 | How often a corporation raids a rival (hourly under a "Raid our rivals" order; low/null or war targets only) |
+| `BRAIN_BANTER_MS` | 360000 | Brain: how often bots banter in a system where a player can read local |
+| `BRAIN_OFFSTAGE_BANTER_MS` | 1200000 | Brain: how often two pilots no player can hear have an exchange that is remembered but not posted (0: never; at least 300000) |
+| `EVEJS_PLAYER_BOTS_LIVE_BUDGET` | 0 | Working pilots kept fully live out of sight, in the busiest systems. 0 (default): out of sight is simulated and only a player's area is live. Grows with headroom up to Most pilots online |
+| `EVEJS_PLAYER_BOTS_FLEET_NAP` | 1 | `0` keeps docked fleet pilots out of sight connected between steps |
 | `EVEJS_PLAYER_BOTS_LIVE_MAX_P95_MS` / `_MAX_HEAP_PERCENT` | 600 / 78 | Game-loop delay and heap share above which the live budget shrinks |
 | `EVEJS_PLAYER_BOTS_MINER_DEFENSE` | 1 | Miners fight back with combat drones and call for help (0: retreat at once) |
 | `EVEJS_PLAYER_BOTS_THREAT_SIGHTING` | 1 | Bots judge bigger hostile ships within 100 km: warp off or engage |
@@ -416,6 +499,9 @@ and so on; see [Roster and population](GUIDE.md#roster-and-population)).
 | `EVEJS_PLAYER_BOTS_SEED_HEAP_PERCENT` | 75 | Roster growth pauses above this share of the heap |
 | `EVEJS_PLAYERBOTS_COMPUTE_THREADS` | 0 (auto) | Compute threads for industry/trade maths (auto: cores - 2, max 6) |
 | `EVEJS_PLAYER_BOTS_BRAIN_REPLY_WAIT_MS` | 10000 | How long a bot named in local waits for the brain's answer |
+| `BRAIN_PROVIDER` | `ollama` | The brain's model server: `ollama`, `openai` (any OpenAI-compatible API) or `anthropic` (the Claude API); the Brain page's choice wins |
+| `BRAIN_API_URL` / `BRAIN_API_KEY` | empty | Address (empty: the provider's own) and API key for `openai` or `anthropic` |
+| `BRAIN_GUIDE_MS` | 1800000 | How often the brain grows corporation guides |
 | `EVEJS_SCHEDULER_DEAD_LETTER_ATTEMPTS` | 25 | Retries before a scheduled job is set aside |
 
 </details>
@@ -450,6 +536,20 @@ corporation blueprints and the Industry hangar (division 3); miners, PI
 pilots, patrols (salvage) and gatherers (gas, moon materials, relics,
 datacores) feed it, and anything short is bought. Output is sold at
 headquarters. `/bots` corp deposit settings still apply.
+
+**The Industry tab** (dashboard, Manage) shows one corporation's production:
+targets and why, jobs by state, raw materials still owed, purchases, its plan
+log and sales. Its **build queue** comes before everything else: pick items
+from the dropdowns (category, group, item: anything with a blueprint or
+reaction), or queue a whole corporation fit (hull, modules, drones). Queued
+items are built from the whole tree, raw materials are delivered or bought with
+corp funds, and the finished items stay in the Industry hangar, never sold.
+What the hangar already held when you queued an item is not counted. **Player
+corporations** can queue too: their bot members build it with the
+corporation's wallet and hangars (they get factory and wallet roles for
+that). The brain's hourly review queues what a bot corporation needs, or
+profitable products when it needs nothing (two items a pass, five of its own
+open at most; it never touches what you queued).
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -488,6 +588,7 @@ guide).
 | `EVEJS_PLAYER_BOTS_JOB_HULLS` | `1` | `0` lets combat pilots climb tiers regardless of their job |
 | `EVEJS_PLAYER_BOTS_IDLE_DOCK` | `1` | `0` leaves idle pilots in space to the director's stranded-pilot pass |
 | `EVEJS_PLAYER_BOTS_NAP` | `1` | `0` keeps docked pilots online between steps unless the job itself sleeps |
+| `EVEJS_PLAYER_BOTS_BOOT_NAP_HOURS` | `6` | After a restart, how long a docked pilot may wait offline for its first step before it is logged in anyway (0.5 to 24 hours) |
 | `EVEJS_PLAYER_BOTS_HEAP_SAMPLING` | `1` | `0` turns off the sampling heap profile behind the hourly "Heap" log lines and `heap-*.json` files |
 
 ## Your data and safety

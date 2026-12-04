@@ -11,7 +11,12 @@
 // the step runs, whatever the work (EVEJS_PLAYER_BOTS_NAP=0 turns naps off).
 // A nap lasts until the step runs, however late the scheduler is (up to
 // NAP_GRACE_MS past its expected time). After a restart, a docked pilot
-// whose work has not stepped yet naps the same way until its first step.
+// whose work has not stepped yet naps the same way until its first step,
+// however long the scheduler takes to reach it (up to
+// EVEJS_PLAYER_BOTS_BOOT_NAP_HOURS, 6 by default): the start-up backlog
+// takes hours, and waking it early would only log pilots in to sit docked.
+// The step logs its pilot in when it runs, and a lost step is queued again
+// by the half-hourly check for running work with no step job.
 //
 // Such a pilot holds no registered session (it costs the server nothing
 // between steps), its step job is scheduled for when the work wakes, and it
@@ -28,6 +33,14 @@ const naps = new Map(); // characterID -> wake time (ms)
 // pilot with work naps until its first step (its step job is already queued).
 const stepped = new Set();
 const bootedAtMs = Date.now();
+// How long after a restart a pilot may wait for its first step asleep.
+// Read when used: some tests run this file without `process`.
+function bootNapMs() {
+  const env = typeof process === "object" && process && process.env ? process.env : {};
+  const hours = Number(env.EVEJS_PLAYER_BOTS_BOOT_NAP_HOURS);
+  const value = Number.isFinite(hours) && hours > 0 ? hours : 6;
+  return Math.max(NAP_GRACE_MS, Math.min(24, value) * 3_600_000);
+}
 const NO_NAP_KINDS = new Set(["fleet-duty", "fleet-follow", "fleet-attack"]);
 const FILETIME_EPOCH_MS = 11_644_473_600_000n;
 
@@ -109,13 +122,15 @@ function clearNap(characterID) {
 
 function napOf(id, work, systemID, now = Date.now()) {
   if (!napsEnabled() || !work || work.pending) return null;
-  // Fleet pilots answer to their FC at once, not after a nap.
-  if (NO_NAP_KINDS.has(String(work.kind || ""))) return null;
+  // Out of sight a fleet pilot naps between steps like anyone else (check()
+  // never lets a pilot in a watched system sleep); in sight it answers its
+  // FC at once. EVEJS_PLAYER_BOTS_FLEET_NAP=0 keeps fleet pilots awake.
+  if (NO_NAP_KINDS.has(String(work.kind || "")) && String(process.env.EVEJS_PLAYER_BOTS_FLEET_NAP || "1").trim() === "0") return null;
   const wakeAtMs = Number(naps.get(id)) || 0;
   if (!wakeAtMs) {
     // Since a restart: asleep until the first step, which the step job's
     // own time decides (wake 0).
-    if (!stepped.has(id) && now - bootedAtMs < NAP_GRACE_MS) return { wakeAtMs: 0, systemIDs: [systemID], nap: true };
+    if (!stepped.has(id) && now - bootedAtMs < bootNapMs()) return { wakeAtMs: 0, systemIDs: [systemID], nap: true };
     return null;
   }
   // The step clears the nap when it runs; until then the pilot stays asleep,
@@ -151,4 +166,4 @@ function nextStepAtMs(sleep, now = Date.now(), delayMs = 0) {
   return now + Math.max(HOLD_WAKE_MS, delayMs);
 }
 
-module.exports = { check, nextStepAtMs, nap, clearNap, HOLD_WAKE_MS, NAP_MIN_MS, NAP_GRACE_MS, _testing: { deps, sleepOf, filetimeToMs, naps, stepped } };
+module.exports = { check, nextStepAtMs, nap, clearNap, HOLD_WAKE_MS, NAP_MIN_MS, NAP_GRACE_MS, _testing: { deps, sleepOf, filetimeToMs, naps, stepped, bootNapMs } };

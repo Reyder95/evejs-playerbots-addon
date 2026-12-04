@@ -137,6 +137,7 @@ function rejectFit(hullTypeID, moduleTypeIDs, reason = "") {
   all[fitSignature(hullTypeID, moduleTypeIDs)] = { at: new Date().toISOString(), reason: String(reason).slice(0, 160) };
   try { deps.repo().write("playerBots", REJECT_ROW, all); } catch (_) { /* in memory */ }
   doctrineCache.clear();
+  styleCache.clear();
 }
 
 function rungFor(position, tier, role = "security") {
@@ -188,6 +189,9 @@ function pick(bot, role, options = {}) {
   const accept = typeof options.accept === "function" ? options.accept : () => true;
   const classes = CLASSES[role];
   if (!bot || !classes) return null;
+  // The corporation's ship style first; the usual classes when none fits.
+  const styled = styledPick(bot, role, { accept });
+  if (styled) return styled;
   const catalog = index();
   const roll = hash(`${bot.characterID}:catalog-class`) % 100;
   // Weighted toward the front of the list: half the first class, a quarter
@@ -226,7 +230,7 @@ function load() {
 const MAX_HULLS = 6;
 function hullRecord(rung, role) {
   return { index: rung.catalogIndex, hullTypeID: positive(rung.hullTypeID), role, tier: rung.maxSiteDifficulty,
-    ...(rung.doctrine ? { doctrine: rung.doctrine, family: rung.family } : {}) };
+    ...(rung.doctrine ? { doctrine: rung.doctrine, family: rung.family } : {}), ...(rung.styled ? { styled: true } : {}) };
 }
 
 function hullsOf(entry) {
@@ -268,6 +272,12 @@ function ladderRungFor(bot, role, shipTypeID) {
   if (!entry || positive(entry.hullTypeID) !== positive(shipTypeID)) return null;
   // A logistics doctrine ship serves its security pilot's role.
   if (entry.role !== role && !(entry.doctrine === "logistics" && role === "security")) return null;
+  if (entry.styled) {
+    // A corporation-style fit: the same catalog fit, still tagged as styled.
+    const rung = rungFor(positive(entry.index), Number(entry.tier) || 0, role === "sovereignty" ? "security" : role);
+    if (rung) return Object.freeze({ ...rung, doctrine: entry.doctrine || role, family: entry.family, styled: true,
+      tier: Number(entry.tier) || rung.maxSiteDifficulty, maxSiteDifficulty: Number(entry.tier) || rung.maxSiteDifficulty });
+  }
   if (entry.doctrine) {
     const row = doctrine(entry.doctrine)[Math.max(0, (Number(entry.tier) || 1) - 1)] || {};
     if (row[entry.family] && positive(row[entry.family].hullTypeID) === positive(shipTypeID)) return row[entry.family];
@@ -441,6 +451,9 @@ function familyFor(bot, role) {
 // way to another family's fit at the same tier that it can: skills come from
 // experience, and the catalog picks from what the pilot already flies.
 function doctrineRung(bot, role, tier, canUse = null) {
+  // The corporation's ship style comes first: its real fits at this tier.
+  const styled = styledPick(bot, role, { tier, canUse });
+  if (styled) return styled;
   const table = doctrine(role);
   const row = table[Math.max(0, Math.min(table.length - 1, tier - 1))] || {};
   const family = familyFor(bot, role);
@@ -456,9 +469,168 @@ function doctrineRung(bot, role, tier, canUse = null) {
   return ordered.length ? row[ordered[0]] : null;
 }
 
+// ------------------------------------------------------------ ship styles
+// A corporation's ship style (playerBotCorpShipStylesRuntime): real
+// community fits on the hulls it names, with the charges they were flown
+// with. Any ship class counts (CONCORD's Marshal is a Black Ops hull, the
+// Pacifier a Covert Ops frigate), sized into the doctrine's five tiers.
+const STYLE_TIERS = {
+  combat: {
+    Frigate: 1, "Assault Frigate": 1, Interceptor: 1, "Covert Ops": 1, "Electronic Attack Ship": 1, "Stealth Bomber": 1,
+    Destroyer: 1, "Command Destroyer": 1, "Tactical Destroyer": 1, Interdictor: 1,
+    Cruiser: 2, "Force Recon Ship": 3, "Combat Recon Ship": 3, "Heavy Interdiction Cruiser": 3, "Strategic Cruiser": 3,
+    "Combat Battlecruiser": 3, "Attack Battlecruiser": 3, "Heavy Assault Cruiser": 4, "Flag Cruiser": 4, "Command Ship": 4,
+    Battleship: 5, "Black Ops": 5, Marauder: 5,
+  },
+  logistics: { "Logistics Frigate": 1, Logistics: 3 },
+  mining: { "Expedition Frigate": 1, "Mining Barge": 1, Exhumer: 2 },
+  "mining-command": { "Industrial Command Ship": 3, "Capital Industrial Ship": 4 },
+  trade: { Hauler: 1, "Deep Space Transport": 2, "Blockade Runner": 2, Freighter: 3, "Jump Freighter": 4 },
+};
+const STYLE_FITS_PER_HULL = 4;
+const STYLE_FITS_MAX = 80;
+const STYLE_PLANS_MAX = 240;
+const styleCache = new Map(); // `${signature}|${role}` -> [rung]
+
+function shipStyles() {
+  try { return require("./playerBotCorpShipStylesRuntime"); } catch (_) { return null; }
+}
+
+function styleTiersFor(role) {
+  if (role === "security" || role === "piracy" || role === "sovereignty") return STYLE_TIERS.combat;
+  return STYLE_TIERS[role] || null;
+}
+
+// Every catalog fit of the corporation's style for a role, biggest tier
+// first, best scored first. Empty when the corporation has no style.
+function styledRungs(corporationID, role) {
+  const styles = shipStyles();
+  const tiers = styleTiersFor(role);
+  if (!styles || !tiers) return [];
+  const list = styles.stylesFor(corporationID, role);
+  if (!list.length) return [];
+  const key = `${list.slice().sort().join("+")}|${role}`;
+  if (styleCache.has(key)) return styleCache.get(key);
+  const catalog = index();
+  const found = [];
+  const perHull = new Map();
+  const fitRole = role === "logistics" ? "trade" : role === "sovereignty" ? "security" : role;
+  // Fit plans are built on the game thread: a style naming only a weapon
+  // system matches many hulls, so the search is bounded.
+  let planned = 0;
+  for (const [group, tier] of Object.entries(tiers)) {
+    for (const entry of catalog.get(group) || []) {
+      if (found.length >= STYLE_FITS_MAX || planned >= STYLE_PLANS_MAX) break;
+      if ((perHull.get(entry.shipTypeID) || 0) >= STYLE_FITS_PER_HULL) continue;
+      if (!styles.hullMatches(list.filter((style) => styles.MAKERS[style]), entry.shipTypeID)) continue;
+      planned += 1;
+      const rung = rungFor(entry.index, tier, fitRole);
+      if (!rung) continue;
+      if (role === "logistics" && !rung.moduleTypeIDs.some(isRemoteRepair)) continue;
+      const family = role === "logistics" ? "logistics" : WORK_ROLES.has(fitRole) ? "work" : weaponFamily(rung);
+      if (!styles.fitMatches(list, rung, family)) continue;
+      perHull.set(entry.shipTypeID, (perHull.get(entry.shipTypeID) || 0) + 1);
+      found.push(Object.freeze({ ...rung, doctrine: role === "logistics" ? "logistics" : role, family, styled: true, score: entry.score,
+        tier, maxSiteDifficulty: tier, name: `${rung.name.split(" (")[0]} (corporation style, T${tier}, ${family})` }));
+    }
+  }
+  found.sort((a, b) => b.tier - a.tier || b.score - a.score);
+  styleCache.set(key, found);
+  if (styleCache.size > 200) styleCache.delete(styleCache.keys().next().value);
+  return found;
+}
+
+// The corporation-style fit for a pilot: options.tier keeps one tier,
+// options.accept and options.canUse filter (price, skills). Pilots of a
+// corporation spread over the style's hulls by their ID.
+function styledPick(bot, role, options = {}) {
+  if (!bot) return null;
+  let list = styledRungs(positive(bot.corporationID), role);
+  if (options.tier) list = list.filter((rung) => rung.tier === Number(options.tier));
+  if (!list.length) return null;
+  const start = hash(`${bot.characterID}:style-fit`) % list.length;
+  const tierOrder = [...new Set(list.map((rung) => rung.tier))];
+  for (const tier of tierOrder) {
+    const row = list.filter((rung) => rung.tier === tier);
+    for (let offset = 0; offset < row.length; offset += 1) {
+      const rung = row[(start + offset) % row.length];
+      try {
+        if (typeof options.accept === "function" && !options.accept(rung)) continue;
+        if (typeof options.canUse === "function" && !options.canUse(rung)) continue;
+      } catch (_) { continue; }
+      return rung;
+    }
+  }
+  return null;
+}
+
+// Whether a fit breaks its pilot's corporation style for the role (false when
+// the corporation has none).
+function offStyle(bot, role, rung) {
+  const styles = shipStyles();
+  if (!styles || !bot) return false;
+  const list = styles.stylesFor(positive(bot.corporationID), role);
+  if (!list.length) return false;
+  if (rung && rung.styled) return false;
+  if (!rung) return true;
+  const family = rung.family || (rung.moduleTypeIDs ? weaponFamily(rung) : "");
+  return !styles.fitMatches(list, rung, family);
+}
+
+// Every community fit, for the Industry tab's fit picker: ship class > hull >
+// fit, best-scored first, at most `perHull` fits a hull. Built once.
+let fitList = null;
+function listFits(perHull = 6) {
+  if (fitList) return fitList;
+  const groups = [];
+  let records = [];
+  try { records = deps.fitall() || []; } catch (_) { records = []; }
+  for (const [group, entries] of index()) {
+    const hulls = new Map();
+    for (const entry of entries) {
+      if (!hulls.has(entry.shipTypeID)) hulls.set(entry.shipTypeID, []);
+      const list = hulls.get(entry.shipTypeID);
+      if (list.length >= perHull) continue;
+      const record = records[entry.index] || {};
+      list.push({ key: `catalog:${entry.index}`, name: String(record.name || "").replace(/^FitALL \| /, "") || `fit ${entry.index}` });
+    }
+    // The hull's name from the type data, else from its first fit's name.
+    const hullName = (typeID, fits) => {
+      const named = typeName(typeID);
+      return named && !/^type \d+$/.test(named) ? named : String(fits[0] && fits[0].name || `type ${typeID}`).replace(/ #\d+$/, "");
+    };
+    groups.push({ name: group, hulls: [...hulls].map(([typeID, fits]) => ({ typeID, name: hullName(typeID, fits), fits }))
+      .sort((a, b) => a.name.localeCompare(b.name)) });
+  }
+  fitList = groups.sort((a, b) => a.name.localeCompare(b.name));
+  return fitList;
+}
+
+// One community fit's parts: hull, modules, drones, fighters and charges.
+function fitParts(position) {
+  try {
+    const record = deps.fitall()[Math.trunc(Number(position))];
+    const planned = record && deps.planner().buildFitPlan(record);
+    if (!planned || !planned.success) return null;
+    const plan = planned.plan;
+    return {
+      name: `${plan.shipName} (${String(record.name || "").replace(/^FitALL \| /, "")})`,
+      hullTypeID: positive(plan.shipTypeID),
+      moduleTypeIDs: (plan.moduleTypeIDs || []).map(positive).filter(Boolean),
+      droneTypeIDs: [...(plan.droneTypeIDs || []), ...(plan.fighterTypeIDs || [])].map(positive).filter(Boolean),
+      charges: (plan.cargoPlan || []).map((row) => ({ typeID: positive(row.typeID), quantity: Math.max(1, Math.trunc(Number(row.quantity) || 1)) })).filter((row) => row.typeID),
+    };
+  } catch (_) { return null; }
+}
+
 module.exports = {
+  listFits,
+  fitParts,
   rejectFit,
   isRejected,
+  styledRungs,
+  styledPick,
+  offStyle,
   CLASSES,
   DOCTRINE_TIERS,
   doctrine,
@@ -469,5 +641,5 @@ module.exports = {
   ladderRungFor,
   pick,
   remember,
-  _testing: { deps, index, rungFor, plainTech, twoAmmo, weaponFamily, reset() { byClass = null; assignments = {}; planCache.clear(); doctrineCache.clear(); chargePool = null; } },
+  _testing: { deps, index, rungFor, plainTech, twoAmmo, weaponFamily, STYLE_TIERS, reset() { byClass = null; assignments = {}; planCache.clear(); doctrineCache.clear(); styleCache.clear(); chargePool = null; } },
 };

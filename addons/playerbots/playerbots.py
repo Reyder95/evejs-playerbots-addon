@@ -12,6 +12,8 @@ waits until it reports healthy, and only then starts the bots.
     python3 playerbots.py restart [EVEJS_DIR]   restart the server cleanly, then the bots
     python3 playerbots.py restart --bots-only   recreate only the bots, e.g. after editing .env
     python3 playerbots.py rebuild [EVEJS_DIR]   rebuild the image after an update, then restart
+    python3 playerbots.py rebuild --bots-only   rebuild the image, restart only the brain and the
+                                                dashboard (about a minute; the server keeps running)
     python3 playerbots.py status  [EVEJS_DIR]   show Market, server and bot state
     python3 playerbots.py logs    [EVEJS_DIR]   last log lines (-f to follow, --server for EveJS)
 
@@ -128,20 +130,38 @@ def warn_if_market_down(target: Path, settings: dict) -> None:
               "bots that trade will wait until it is up.", flush=True)
 
 
-def brain_configured(target: Path) -> bool:
-    """The brain container runs when .env names an Ollama address."""
-    env = target / ".env"
-    if not env.is_file():
-        return False
-    for line in env.read_text(encoding="utf-8", errors="replace").splitlines():
-        key, _, value = line.partition("=")
-        if key.strip() == "BRAIN_OLLAMA_URL" and value.strip():
-            return True
-    return False
+def read_env(target: Path, settings: dict | None = None) -> dict:
+    """KEY=value pairs from the folder's .env (and the env file install.py
+    recorded, when it is another one)."""
+    values: dict = {}
+    files = [target / ".env"]
+    env_file = (settings or {}).get("envFile")
+    if env_file:
+        candidate = Path(env_file)
+        files.append(candidate if candidate.is_absolute() else target / candidate)
+    for env in files:
+        if not env.is_file():
+            continue
+        for line in env.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.lstrip().startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+def brain_configured(target: Path, settings: dict | None = None) -> bool:
+    """The brain container runs when .env turns it on: the server's brain
+    address, an Ollama address, or an OpenAI-compatible or Claude API
+    provider (BRAIN_PROVIDER=openai or anthropic)."""
+    env = read_env(target, settings)
+    if env.get("EVEJS_PLAYER_BOTS_BRAIN_URL") or env.get("BRAIN_OLLAMA_URL"):
+        return True
+    return env.get("BRAIN_PROVIDER", "").lower() in ("openai", "anthropic")
 
 
 def start_brain(target: Path, settings: dict, extra: list | None = None) -> None:
-    if brain_configured(target):
+    if brain_configured(target, settings):
         run(target, settings, "up", "-d", "--no-deps", *(extra or []), "playerbots-brain", check=False)
 
 
@@ -153,6 +173,40 @@ def start(target: Path, settings: dict, timeout: int, recreate: bool = False) ->
     start_brain(target, settings, extra)
     run(target, settings, "up", "-d", "--no-deps", *extra, "playerbots-addon")
     print(f"Playerbots is running. Dashboard: {DASHBOARD_URL}", flush=True)
+
+
+# A digest of the server code (server/src and server/assets): in the running
+# server container, or in the image as it is now.
+SERVER_CODE_DIGEST = ("cd /app && find server/src server/assets -type f -print0 | LC_ALL=C sort -z"
+                      " | xargs -0 sha256sum | sha256sum | cut -c1-16")
+
+
+def server_code_digest(target: Path, settings: dict, running: bool) -> str:
+    arguments = (("exec", "-T", "server") if running
+                 else ("run", "--rm", "--no-deps", "--entrypoint", "sh", "server"))
+    command = (*arguments, "sh", "-c", SERVER_CODE_DIGEST) if running else (*arguments, "-c", SERVER_CODE_DIGEST)
+    result = run(target, settings, *command, check=False, capture=True)
+    text = (result.stdout or "").strip().splitlines()
+    return text[-1].strip() if result.returncode == 0 and text else ""
+
+
+def rebuild_bots_only(target: Path, settings: dict) -> None:
+    """The fast rebuild: the image with the current code, then only the brain
+    and the dashboard/bots containers. The server and its bots keep running,
+    so changes to server files are not applied; it says so when it finds any."""
+    run(target, settings, "build", "init")
+    start_brain(target, settings, ["--force-recreate"])
+    run(target, settings, "up", "-d", "--no-deps", "--force-recreate", "playerbots-addon")
+    print(f"Rebuilt the image and restarted the brain and the dashboard. Dashboard: {DASHBOARD_URL}", flush=True)
+    running = server_code_digest(target, settings, running=True)
+    built = server_code_digest(target, settings, running=False)
+    if running and built and running != built:
+        print("Server files changed since the server started: this fast rebuild did not apply them. "
+              "Run the full rebuild (RebuildPlayerbots.bat or playerbots.py rebuild) for those.", flush=True)
+    elif running and built:
+        print("The server already runs the current server files; nothing else to rebuild.", flush=True)
+    else:
+        print("Could not compare the server's files with the new image (is the server running?).", flush=True)
 
 
 def resolve_target(given: str) -> Path:
@@ -171,7 +225,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("target", nargs="?", default=".", help="EveJS folder (default: current folder)")
     parser.add_argument("--all", action="store_true", help="stop: also stop the EveJS server")
     parser.add_argument("--bots-only", action="store_true",
-                        help="restart: recreate only the bots container; the server keeps running")
+                        help="restart: recreate only the brain and bots containers; rebuild: also rebuild the "
+                             "image first (about a minute). The server keeps running either way")
     parser.add_argument("-f", "--follow", action="store_true", help="logs: keep following")
     parser.add_argument("--brain", action="store_true", help="logs: show the brain container")
     parser.add_argument("--server", action="store_true", help="logs: show the EveJS server instead of the bots")
@@ -187,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
             start(target, settings, arguments.wait_timeout)
         elif arguments.command == "stop":
             run(target, settings, "stop", "playerbots-addon")
-            if brain_configured(target):
+            if brain_configured(target, settings):
                 run(target, settings, "stop", "playerbots-brain", check=False)
             if arguments.all:
                 run(target, settings, "stop", "server")
@@ -203,6 +258,8 @@ def main(argv: list[str] | None = None) -> int:
             start_brain(target, settings, ["--force-recreate"])
             run(target, settings, "up", "-d", "--no-deps", "playerbots-addon")
             print(f"Restarted. Dashboard: {DASHBOARD_URL}")
+        elif arguments.command == "rebuild" and arguments.bots_only:
+            rebuild_bots_only(target, settings)
         elif arguments.command == "rebuild":
             run(target, settings, "stop", "playerbots-addon")
             run(target, settings, "build", "init")

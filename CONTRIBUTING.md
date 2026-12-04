@@ -43,7 +43,9 @@ These keep the bots honest players of the same game as humans:
 - Unsold output is listed outside Jita for 90 days without placement fees;
   an open listing is inventory, not revenue.
 - Keep six specialist corporations, filled to about 250 bots and never more
-  than 300. Owned assets never move between bots to get work done.
+  than 300. Each keeps its own specialty for most members; a share take up
+  other jobs inside it (`playerBotCorpMixRuntime.js`). Owned assets never move
+  between bots to get work done.
 - Large rosters must stay cheap per tick: read roster and structure data
   through the indexes and read-only views (`getBotByCharacterID`,
   `hasBotProfile`, `getPlanningRoster`, `peekStructures`), not by copying
@@ -83,6 +85,25 @@ in `styles.css` rather than inline styles, keep pages readable at 390 px wide,
 and add a guide topic in `guide-content.js` (and a `PAGE_TOPICS` entry) for a
 new page.
 
+## Design notes
+
+- **Offline modules.** Combat and mining code bring offline modules online
+  through `playerBotModuleOnlineRuntime.js` before reading a ship's weapons
+  or firing lasers; never skip an offline module silently. Refusals are
+  retried after a minute and logged once per module every half hour.
+- **Ship styles** (`playerBotCorpShipStylesRuntime.js`) only filter which
+  catalog fits a corporation's pilots get (`styledRungs`/`styledPick` in
+  `playerBotFitCatalogRuntime.js`); doctrine, GM outfitting and skill plans
+  all go through `doctrineRung`/`pick`, so a style reaches them all. Always
+  fall back to the usual doctrine when no styled fit fits.
+- **Words players give bots** (preferred names, corporation guides) pass
+  `playerBotChatFilterRuntime.js`, which uses the brain's own slur filter and
+  refuses everything when it cannot find it. Do not remove the filter.
+- **The brain's providers** live in `addons/playerbots/brain/providers.js`.
+  Everything that asks a model goes through `complete()` in the brain, so it
+  keeps using the one active model. Corporation system prompts come from
+  `prompts.systemPrompt()`.
+
 ## Changing server files
 
 Edit the file under `integration/server/`, then refresh its hashes in
@@ -121,3 +142,20 @@ disposable EveJS server built from a stock checkout with the add-on
 installed. Use copied test data, never a player's save. Record what was run
 and what it proves in the pull request. Earlier native validation notes (PRs
 #2–#6 and local defense) are in the git history.
+
+## Corporations, orders and industry (December 2026)
+
+- A corporation's founding specialty only seeds its first standing order
+  (`playerBotCorpOrdersRuntime.js`). The job mix comes from `jobTargets`:
+  one pilot in every job, the rest by order and priority weight. Do not
+  reintroduce fixed per-specialty shares.
+- Orders set on the dashboard are `locked`; brain commands must never replace
+  them. The brain may only pick catalog order ids, and the server applies at
+  most one review per corporation per hour.
+- Fleet duty and patrols fight through `playerBotCombatStepRuntime.step`;
+  new combat paths should do the same rather than activate weapons directly.
+- Chat lines are written only for an audience (a player in the system, or an
+  online person in the corporation); keep new chat kinds behind `say()`.
+- The industry build queue (`playerBotIndustryChainRuntime.js`) comes before
+  doctrine and profit targets and is never sold. The brain may queue only
+  typeIDs from the plan's own `needs` and `shortlist`, server-side checked.

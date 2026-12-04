@@ -22,7 +22,7 @@ const FUEL_BLOCKS = 15_000;
 const STRUCTURES = Object.freeze([
   { role: "headquarters", type: "astrahus", typeID: 35832, modules: ["Standup Market Hub I", "Standup Cloning Center I"] },
   { role: "industry", type: "raitaru", typeID: 35825, modules: ["Standup Manufacturing Plant I"] },
-  { role: "refinery", type: "athanor", typeID: 35835, modules: ["Standup Reprocessing Facility I"] },
+  { role: "refinery", type: "athanor", typeID: 35835, modules: ["Standup Reprocessing Facility I", "Standup Moon Drill I"] },
 ]);
 const STRUCTURE_FOR_SPECIALTY = { mining: "refinery", planetary: "refinery", industry: "industry" };
 const MINERALS = [["Tritanium", 150_000], ["Pyerite", 60_000], ["Mexallon", 20_000], ["Isogen", 6_000], ["Nocxium", 1_500], ["Zydrine", 600], ["Megacyte", 250]];
@@ -406,6 +406,11 @@ function findSeeded(corporationID, role) {
 async function deploymentPosition(systemID, typeIDValue, index) {
   const world = require("../../space/worldData");
   const placement = require("../structure/structureDeploymentPlacement");
+  // A refinery goes within range of a free moon mining beacon, so it can pull moon ore.
+  try {
+    const moonSpot = require("./playerBotMoonMiningRuntime").seedSpot(systemID, typeIDValue);
+    if (moonSpot) return moonSpot;
+  } catch (_) { /* placed like the other structures */ }
   const celestials = (world.getCelestialsForSystem(systemID) || []).filter((c) => Number(c.groupID) === 7);
   const anchors = celestials.length ? celestials : (world.getCelestialsForSystem(systemID) || []);
   // Out from a planet's surface, clear of it and of everything else. There

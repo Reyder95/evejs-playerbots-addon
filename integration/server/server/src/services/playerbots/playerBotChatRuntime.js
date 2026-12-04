@@ -4,7 +4,10 @@
 // says something in local: it calls its corpmates in, and it talks back to
 // the attacker. Lines come from the brain add-on (a local Ollama model, see
 // addons/playerbots/brain) when it is running and answers in time; the canned
-// lines here are only the emergency fallback, so a bot is never silent.
+// lines here are only the emergency fallback, so a bot called by name, sent a
+// private message or attacked is never silent. A bot that only chimes in on
+// local talk stays quiet when the brain has no answer in time: a stock line
+// there reads as a reply that ignores what the player said.
 //
 // One line per bot per incident window keeps local readable.
 
@@ -28,18 +31,26 @@ const CANNED = Object.freeze({
     "Hostile {attacker} spotted in {system}. All hands, tackle on sight.",
     "You don't belong here, {attacker}.",
   ],
+  // Kept for the test command; a bot chiming in on local never uses these
+  // (say() stays quiet without the brain's words).
   reply: [
     "o7",
-    "Busy, ask me later.",
     "Fly safe.",
-    "Not now, {attacker}, I'm working.",
+    "o/",
   ],
-  pm: ["What do you want, {attacker}?", "Busy. Make it quick.", "o/"],
-  mention: ["Yeah, {attacker}?", "Who's asking?", "What?"],
+  pm: ["{attacker}, can't talk right now, I'm in the middle of something. Try me again in a bit.", "Busy at the moment, {attacker}. Ping me again later.", "o/ {attacker}, give me a few minutes."],
+  mention: ["{attacker}, one sec, busy here.", "Heard you, {attacker}. Give me a minute.", "Can't talk right now, {attacker}."],
   gloat: ["gf {attacker}, not.", "Enjoy the pod ride, {attacker}.", "Should have stayed docked, {attacker}."],
   salt: ["Enjoy it while it lasts, {attacker}.", "This isn't over, {attacker}.", "Lucky shot. I'll be back."],
   mourn: ["Lost my ship to {attacker} in {system}. Who's up for revenge?", "{attacker} killed me in {system}. Hunt them."],
   warn: ["Hostile {attacker} in {system}. Heads up.", "{attacker} spotted in {system}, watch yourselves."],
+  // The HQ steward's broadcasts (playerBotHqStewardRuntime); the brain writes
+  // them in the corporation's voice when it is live.
+  propaganda: [
+    "{corpName} holds the line. Fly with us, fly proud.",
+    "Another good day for {corpName}. Our pilots deliver.",
+    "{corpName}: steady hands, full hangars, sharp guns.",
+  ],
 });
 const BRAIN_OFF_NOTICE = "Brain offline. Running on autopilot until it is back.";
 const BRAIN_ON_NOTICE = "Brain back online.";
@@ -54,6 +65,7 @@ const deps = {
   worldData: lazy("../../space/worldData"),
   xmpp: lazy("../chat/xmppStubServer"),
   channelRules: lazy("../chat/channelRules"),
+  names: lazy("./playerBotPlayerNamesRuntime"),
 };
 
 function positive(value) {
@@ -71,11 +83,15 @@ function context(bot, extra = {}) {
   const playerID = positive(extra.attackerCharacterID || extra.intruderCharacterID);
   const allied = Boolean(playerID && ((positive(attacker.corporationID) && positive(attacker.corporationID) === positive(character.corporationID)) ||
     (positive(attacker.allianceID) && positive(attacker.allianceID) === positive(character.allianceID))));
+  // What the player asked to be called, when they did (playerBotPlayerNamesRuntime).
+  let preferredName = "";
+  try { preferredName = playerID ? deps.names().preferredName(playerID) : ""; } catch (_) { preferredName = ""; }
   return {
     name: bot.characterName,
     corp: corporation.tickerName || corporation.corporationName || "corp",
     system: system.solarSystemName || system.name || "here",
-    attacker: extra.attackerName || attacker.characterName || "pilot",
+    attacker: preferredName || extra.attackerName || attacker.characterName || "pilot",
+    ...(preferredName ? { preferredName } : {}),
     playerID,
     allied,
     specialty: bot.specialty,
@@ -125,7 +141,7 @@ function localRoomName(session) {
 }
 
 function speak(bot, text, options = {}) {
-  const message = String(text || "").replace(/\s+/g, " ").trim().slice(0, 200);
+  const message = String(text || "").replace(/\s+/g, " ").trim().slice(0, /showinfo:/.test(String(text || "")) ? 400 : 200);
   if (!message) return false;
   const session = deps.space().getActorSession(bot);
   const characterID = positive(bot.characterID || (session && (session.characterID || session.charid)));
@@ -156,10 +172,131 @@ function speak(bot, text, options = {}) {
   return { heardBy };
 }
 
-// Ask the brain for the line; fall back to the canned one in an emergency.
+// Where a bot is, as chat links a player can click: its system and, in
+// space, the belt, station, gate or planet it is at (the nearest within
+// 1,000 km), so a call for help says where to warp.
+function pointOf(entry) {
+  const p = entry && (entry.position || entry);
+  const x = Number(p && p.x), y = Number(p && p.y), z = Number(p && p.z);
+  return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) ? { x, y, z } : null;
+}
+function locationLink(bot) {
+  try {
+    const character = deps.characters().getCharacterRecord(positive(bot.characterID)) || {};
+    const systemID = positive(character.solarSystemID);
+    if (!systemID) return "";
+    const world = deps.worldData();
+    const system = world.getSolarSystemByID(systemID) || {};
+    const systemLink = `<url=showinfo:5//${systemID}>${system.solarSystemName || system.name || systemID}</url>`;
+    let here = null;
+    try {
+      const attached = deps.space().getActorSpace(bot);
+      here = attached && attached.entity ? pointOf(attached.entity) : null;
+    } catch (_) { here = null; }
+    if (!here) return systemLink;
+    let best = null;
+    let bestDistance = 1_000_000;
+    const lists = [world.getAsteroidBeltsForSystem, world.getStationsForSystem, world.getStargatesForSystem, world.getCelestialsForSystem];
+    for (const list of lists) {
+      let entries = [];
+      try { entries = typeof list === "function" ? list.call(world, systemID) || [] : []; } catch (_) { entries = []; }
+      for (const entry of entries) {
+        const point = pointOf(entry);
+        if (!point) continue;
+        const distance = Math.hypot(point.x - here.x, point.y - here.y, point.z - here.z);
+        if (distance < bestDistance) { bestDistance = distance; best = entry; }
+      }
+    }
+    const id = positive(best && (best.itemID || best.stationID || best.stargateID || best.celestialID || best.asteroidBeltID));
+    const typeID = positive(best && best.typeID);
+    const name = String(best && (best.itemName || best.stationName || best.name) || "").slice(0, 80);
+    return id && typeID && name ? `${systemLink} at <url=showinfo:${typeID}//${id}>${name}</url>` : systemLink;
+  } catch (_) { return ""; }
+}
+
+// Who could read a line right now. Local is read only in a system with a
+// player in it; corp chat only while a person of that corporation is online.
+// Lines nobody can read are never written: that kept the brain and the chat
+// server busy for thousands of bots out of sight.
+const AUDIENCE_MS = 5_000;
+let audienceCache = null;
+function audienceNow() {
+  if (audienceCache && Date.now() - audienceCache.at < AUDIENCE_MS) return audienceCache;
+  const systems = new Set();
+  const corporations = new Set();
+  try {
+    for (const session of require("../chat/sessionRegistry").getSessions()) {
+      if (!session || session._playerBotActor === true) continue;
+      const systemID = positive(session.solarsystemid2 || session.solarsystemid);
+      if (systemID) systems.add(systemID);
+      const corporationID = positive(session.corporationID || session.corpid);
+      if (corporationID) corporations.add(corporationID);
+    }
+  } catch (_) { /* nobody */ }
+  audienceCache = { at: Date.now(), systems, corporations };
+  return audienceCache;
+}
+
+function audience(bot, kind, options = {}) {
+  // A player who spoke to the bot is reading.
+  if (options.room || ["pm", "reply", "mention"].includes(kind)) return { local: true, corp: true };
+  const seen = audienceNow();
+  let systemID = 0;
+  try { systemID = positive((deps.characters().getCharacterRecord(positive(bot.characterID)) || {}).solarSystemID); } catch (_) { systemID = 0; }
+  return {
+    local: !options.corpOnly && seen.systems.has(systemID),
+    corp: seen.corporations.has(positive(bot.corporationID)),
+  };
+}
+
+// "o7" once in a while, not on every line: a salute that opens or closes a
+// line is dropped when this system's local saw one in the last 15 minutes,
+// and a line that was only a salute is not said.
+const SALUTE_MS = 15 * 60_000;
+const SALUTE = /(^|\s)(o7|o\/|o7o|07)(?=\s|[,.!?]|$)/gi;
+const lastSalute = new Map(); // systemID or room -> ms
+function trimSalute(text, where) {
+  const line = String(text || "");
+  if (!SALUTE.test(line)) return line;
+  SALUTE.lastIndex = 0;
+  const recent = Date.now() - Number(lastSalute.get(where) || 0) < SALUTE_MS;
+  if (!recent) {
+    lastSalute.set(where, Date.now());
+    if (lastSalute.size > 4_096) lastSalute.delete(lastSalute.keys().next().value);
+    return line;
+  }
+  return line.replace(SALUTE, " ").replace(/\s+/g, " ").replace(/^[\s,.!-]+|[\s,-]+$/g, "").trim();
+}
+
+// Losses are part of the game: bots complain about one loss in three in corp
+// chat and shrug off half of them in local.
+function cries(kind, seed) {
+  if (kind === "mourn") return seed % 3 === 0;
+  if (kind === "salt") return seed % 2 === 0;
+  return true;
+}
+
+function brainLive() {
+  try {
+    const brain = deps.brain();
+    return brain.enabled() && !brain.paused() && brain.status().online === true;
+  } catch (_) { return false; }
+}
+
+// Ask the brain for the line. With the brain live a bot says only the
+// brain's words (no stock lines, not even for help: the system's corp
+// security is told of the attack by the game either way); stock lines are
+// for when the brain is off or paused.
 async function say(bot, kind, values, options = {}) {
   const id = positive(bot.characterID);
   if (Date.now() - Number(said.get(id) || 0) < SPEAK_EVERY_MS) return null;
+  const heard = audience(bot, kind, options);
+  const wantsCorp = kind === "aid" || options.corp === true || options.corpOnly === true;
+  if (!heard.local && !(wantsCorp && heard.corp)) {
+    remember({ ok: false, kind, name: bot.characterName, error: "nobody could read it; not said" });
+    return null;
+  }
+  if (!cries(kind, Math.trunc(id + Date.now() / 60_000))) return null;
   said.set(id, Date.now());
   let text = kind === "brain" && values && values.text ? String(values.text) : null;
   // While the brain is paused (another model owns the GPU) bots use their
@@ -167,9 +304,32 @@ async function say(bot, kind, values, options = {}) {
   if (!text && !deps.brain().paused()) {
     try { text = await deps.brain().requestLine(bot, kind, values); } catch (_) { text = null; }
   }
+  // Chiming in on local talk needs the brain's words; a stock line would not
+  // match what the player said.
+  if (!text && kind === "reply") {
+    remember({ ok: false, kind, name: bot.characterName, error: "the brain had no answer in time; stayed quiet" });
+    return null;
+  }
+  if (!text && kind !== "brain" && brainLive()) {
+    remember({ ok: false, kind, name: bot.characterName, error: "the brain is live but had no answer in time; stayed quiet" });
+    return null;
+  }
   if (!text) text = canned(kind, values, id + Date.now() / 60_000);
+  let systemID = 0;
+  try { systemID = positive((deps.characters().getCharacterRecord(id) || {}).solarSystemID); } catch (_) { systemID = 0; }
+  text = trimSalute(text, options.room || `system:${systemID}`);
+  if (!text) return null;
+  // Calls for help and sightings carry where it is happening.
+  if ((kind === "aid" || kind === "warn" || options.withLocation) && !/showinfo:/.test(text)) {
+    const link = locationLink(bot);
+    if (link) text = `${text.slice(0, 150)} ${link}`;
+  }
   try {
-    const spoken = speak(bot, text, { corp: kind === "aid" || options.corp === true, corpOnly: options.corpOnly === true, room: options.room });
+    const spoken = speak(bot, text, {
+      corp: wantsCorp && heard.corp && !options.corpOnly,
+      corpOnly: options.corpOnly === true || (!heard.local && wantsCorp && heard.corp),
+      room: options.room,
+    });
     remember({ ok: true, kind, name: bot.characterName, text, heardBy: spoken && spoken.heardBy || 0 });
   } catch (error) {
     remember({ ok: false, kind, name: bot.characterName, error: String(error && error.message || error).slice(0, 120) });
@@ -221,11 +381,17 @@ function onMentioned(bot, details = {}) {
 
 // After a fight: gloat in local on a kill; salt in local and mourn in corp on a loss.
 function onKill(bot, details = {}) {
+  stewardEvent(bot, `${bot.characterName} scored a kill${details.systemID ? ` in system ${details.systemID}` : ""}`);
   said.delete(positive(bot.characterID));
   return say(bot, "gloat", context(bot, { attackerCharacterID: details.victimCharacterID, systemID: details.systemID }));
 }
 
+function stewardEvent(bot, text) {
+  try { require("./playerBotHqStewardRuntime").onCorpEvent(bot && bot.corporationID, text); } catch (_) { /* no steward */ }
+}
+
 function onLoss(bot, details = {}) {
+  stewardEvent(bot, `${bot.characterName} lost a ship${details.systemID ? ` in system ${details.systemID}` : ""}`);
   said.delete(positive(bot.characterID));
   const values = context(bot, { attackerCharacterID: details.killerCharacterID, systemID: details.systemID });
   return say(bot, "salt", values).then(() => {
@@ -248,6 +414,7 @@ function announceBrainState(online, bots) {
 
 module.exports = {
   CANNED,
+  locationLink,
   announceBrainState,
   onAttacked,
   onIntruder,
@@ -258,6 +425,7 @@ module.exports = {
   onPrivateMessage,
   onSighting,
   say,
+  speak,
   deliverToRoom,
-  _testing: { canned, fill, said, deps, recent, sayNow, speak },
+  _testing: { canned, context, fill, said, deps, recent, sayNow, speak, trimSalute, cries, audience, lastSalute, resetAudience() { audienceCache = null; } },
 };

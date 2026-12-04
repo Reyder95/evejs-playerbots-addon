@@ -129,7 +129,7 @@ function buildSnapshot(now = Date.now()) {
       continue;
     }
     if (bot.status === "paused" || bot.autonomyPaused === true || humanControlled.has(id)) continue;
-    idle.push({ id, specialty, corporationID: positive(bot.corporationID) });
+    idle.push({ id, specialty, corporationID: positive(bot.corporationID), ...(nearPlayer(id) ? { near: true } : {}) });
   }
   const kinds = {};
   let simulated = 0;
@@ -254,6 +254,23 @@ function onMessage(message) {
     execute(ids).catch((error) => { state.lastError = `execute: ${error.message}`; })
       .finally(() => { state.executing = false; });
   }
+}
+
+// A pilot in a player's area (its system or the few jumps around it), where
+// a player can see whether it works.
+let nearCache = { at: 0, systems: new Set() };
+function nearPlayer(characterID) {
+  const now = Date.now();
+  if (now - nearCache.at > 5_000) {
+    let systems = new Set();
+    try { systems = require("./playerBotQuietTravelRuntime").playerSystems(); } catch (_) { systems = new Set(); }
+    nearCache = { at: now, systems };
+  }
+  if (!nearCache.systems.size) return false;
+  try {
+    const record = require("../character/characterState").getCharacterRecord(characterID) || {};
+    return nearCache.systems.has(positive(record.solarSystemID));
+  } catch (_) { return false; }
 }
 
 // What the director made of each planned bot, read from its saved assignment.

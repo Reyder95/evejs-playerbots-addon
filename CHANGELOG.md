@@ -3,8 +3,412 @@
 Newest first. The Docker add-on keeps the upstream version number (0.2.152);
 the Windows launcher package adds a fourth number for its own releases.
 
+## Unreleased: security forces fight again, standing orders, HQ stewards, better chat
+
+- **Fixed: combat ships that sat in a belt and did not shoot.** A fleet
+  guard could pass as a combat fit with empty guns and an empty hold (a
+  hull taken from a saved or catalog fit, such as a Kronos). In the belt
+  the combat step then reported "out of ammunition" and the guard left to
+  dock, and docking never gave it any, so it came back and left again.
+  Three changes:
+  - A combat pilot that docks with empty guns now **rearms**: for each kind
+    of weapon it takes a standard charge the weapon accepts (antimatter,
+    EMP, multifrequency crystals, Scourge missiles), up to half its free
+    hold, and pays the market reference price plus 20% from its wallet. The
+    charges come from the station's stores, so it can rearm where nothing
+    is on sale. It happens after a withdrawal, after any retreat to a
+    station, and before a fleet undocks with its FC.
+    `EVEJS_PLAYER_BOTS_REARM=0` turns it off.
+  - A ship with **drones still in its bay** is no longer "out of
+    ammunition": it stays and fights with them.
+  - The pilot's log says what it took on and what it cost, or why it could
+    not.
+- **Memory relief.** After ten hours with 5,000 bots the server's heap sat
+  at 90% of its limit and the game loop froze for seconds at a time
+  collecting garbage. Most of it was two EveJS caches with no size limit,
+  keyed by character and by ship (skill maps and fitting snapshots), which
+  thousands of bots fill. The add-on now measures the heap every two
+  minutes and, above 70% of the limit, drops every cached skill map and the
+  fitting snapshots of bots that are not in space (at most every ten
+  minutes). Both are rebuilt on next use. `EVEJS_PLAYER_BOTS_MEMORY_TRIM_AT`
+  sets the percentage; `EVEJS_PLAYER_BOTS_MEMORY_KEEPER=0` turns it off.
+- **Hiring.** Corporations buy new pilots. The Corporations page has a
+  Hiring panel: order any number of new pilots for a corporation at any
+  time; each costs 5 million ISK for a small corporation, rising to 25
+  million at 500 members, paid from the corporation wallet as the pilot
+  joins. Each bot corporation orders on its own once a night: about 100
+  while it is small, down to 10 as it grows, as far as half its wallet, its
+  member limit and the roster target allow. Orders wait in a queue and are
+  filled together in one nightly window, from 04:00 server time once no
+  player is online and tick lag is low (from 07:00 it starts with players
+  online, lag permitting). While it runs every bot stands down: the
+  director hands out no new work and no new travel leg starts (a pilot in
+  the middle of a fight or a mining cycle finishes it); a banner shows on
+  every dashboard page; the hiring corporation's leaders get a mail when it
+  starts and when it ends, with the number of pilots added, the order and
+  the price; its corp chat gets a line; and local gets a short notice where
+  players are. New pilots take the jobs the corporation is shortest of. At
+  most 500 join a player corporation a night (the rest carry over), an
+  order that cannot be paid for or fitted is retried for three nights, and
+  a player's order may take the roster past the Settings target, which is
+  then raised to the new size (never past the roster ceiling).
+  `EVEJS_PLAYER_BOTS_HIRING=0` turns it off.
+- **Trade deals and standing.** The Reputation page has a Trade deals
+  panel. A deal joins two corporations: a player corporation with a bot
+  one (it accepts unless they are hostile or at war), two bot corporations
+  (they open these on their own), or a bot corporation proposing to a
+  player one (accept or decline on the page; a mail tells you). You can
+  also ask a pilot of a bot corporation in chat to open a trade deal. Up to
+  three deals a corporation. While a deal is open each side orders goods
+  from the other; the seller's haulers buy them, fly them to the buyer's
+  headquarters with an escort fleet from their own security pilots, hand
+  them to the buyer corporation (its office hangar there, or Corporation
+  Deliveries) and are paid the market price plus 15% from the buyer's
+  wallet. Deals run themselves unless a side switches automation off: a
+  side orders what its Industry plan is short of. Every delivery raises
+  the standing between the two (0 to 100).
+  - A deal that is open or proposed keeps raids and rival wars off the
+    partner.
+  - At a standing of 60 the two are brought into one alliance: a bot
+    corporation applies to its partner's alliance (a bot-led alliance
+    accepts at once; a player-led one gets the application and a mail), a
+    player corporation is invited to a bot partner's alliance by mail, and
+    when neither has one the player is asked to found it.
+  - Once a day the leaders of every corporation with deals get a report by
+    mail: deals, orders and deliveries, who is hostile or at war, standings,
+    and a talking point from the brain in the corporation's voice.
+  `EVEJS_PLAYER_BOTS_TRADE_DEALS=0` turns it off.
+- **Mail in the game's own format.** Mail from bots uses line breaks, bold
+  headings and information links, so corporation, alliance, pilot, station
+  and item names in a mail open their information window, as the links in
+  chat do.
+- **The HQ steward makes rounds.** Every six hours the steward flies to
+  each of its corporation's other structures in turn, docks, sees to the
+  structure's fit and services there, queues the refinery's moon pull, and
+  after ten minutes moves on, then goes home. It still talks on the way.
+- **Moon mining.** Bots now use the game's own moon extraction.
+  - *Anchoring.* A bot anchoring an Athanor or Tatara first looks for a free
+    moon mining point in the system, warps to it and anchors within range of
+    its beacon, so the server binds the refinery to that moon. With no free
+    moon it anchors where it would have before. New world seeds place their
+    refineries the same way and fit a Standup Moon Drill I. Refineries that
+    are already anchored away from a moon stay where they are.
+  - *Pulls.* Every 10 minutes a few bot-corporation refineries are looked
+    at. One that is bound to a moon and has its drill online gets a pull of
+    the shortest length the game allows (6 days); the chunk fractures by
+    itself. With GM assistance on, a refinery without a drill is given one
+    and fuel, and a pull is brought forward to fracture after
+    `EVEJS_PLAYER_BOTS_MOON_PULL_HOURS` (default 6), so fields appear the
+    same day. Player corporations' refineries are left to their owners.
+  - *Mining.* It is part of the ordinary mining job: a miner whose
+    corporation or alliance has an ore field in its home system mines the
+    field before any asteroid belt, warping to a rock of the field, and goes
+    back to belts when the field is mined out or decays. Out of sight the
+    trip is on paper and pays the field's ores.
+  - *Fits.* Every ore laser mines moon ore on this server (a crystal only
+    changes the yield), so the barges and exhumers miners already fly work
+    on a field. Modulated strip miners with moon crystals are not part of
+    the ladder yet: a loaded moon crystal stops a laser mining any other
+    ore class, and that needs crystal swapping per rock first.
+  `EVEJS_PLAYER_BOTS_MOON_MINING=0` turns all of it off.
+- **Corporation guides in the voice of the name.** The default corporation
+  names come from science fiction, and every one of them now rolls a guide
+  with that company's personality: Aperture Science is confident and
+  science-first, Tyrell and Buy n Large are corporate (cold pride and
+  megastore cheer), Omni Consumer Products is brash, all-American and
+  pro-cop, Torgue shouts about explosions. Three new kinds for other names:
+  science, arms and corporate. The Corporations page has **Clear and
+  re-roll all**, which replaces the guide of every bot corporation with a
+  fresh roll from its name. Player corporations are never touched, and what
+  the brain learned is kept.
+- **Banter that follows the game and does not repeat.** Every banter
+  prompt now carries the pilots' real ships, one topic from a rotating list
+  of things pilots do talk about, and a short set of the game's rules (no
+  ship bombards a planet, dreadnoughts siege structures and capitals,
+  capsuleers do not walk around stations, and so on). A line that still
+  claims something impossible is dropped. A strict repeat memory keeps the
+  last 400 banter lines across restarts and refuses an exchange when either
+  line is the same as an earlier one, shares most of its words with one,
+  reuses a run of four words, or opens the way a recent line opened; the
+  latest lines are also shown to the model as "already said". A refused
+  exchange is simply not posted.
+- **Pilots out of earshot still talk now and then.** Every 20 minutes two
+  pilots of one corporation whom no player can hear have a short exchange.
+  Nothing is posted in game: both remember it and pick up from it the next
+  time they talk where you can hear, it counts toward the repeat memory, and
+  it is logged for their corporation, whose guide the brain grows from what
+  its pilots went through. The Brain page lists these lines as "off-duty".
+  `BRAIN_OFFSTAGE_BANTER_MS` sets the interval (0: never).
+- **Fixed: banter never started in a system where no player had spoken.**
+  "Has not spoken" was read as "spoke just now", so pilots waited forever
+  not to talk over you.
+- **Online pilots are not left idle.** A pilot with no work in its
+  corporation's priorities now takes a job of last resort instead of
+  waiting: whatever its current ship is fitted for (mining, a security
+  patrol), and, with GM assistance on, the ship its own job needs, even near a
+  player. Planetary pilots waiting for a colony setup slot work this way
+  too. Near a player an idle pilot is tried again within 90 seconds however
+  often it found nothing (out of sight the wait still grows to 30 minutes),
+  the wait shrinks when a player arrives, and up to ten a tick are given
+  work even when the working cap is full. Pilots in capsules are still
+  handled by ship recovery first. `EVEJS_PLAYER_BOTS_LAST_RESORT_JOBS=0`
+  turns the last-resort jobs off. Agent missions as a last resort are off
+  by default: with thousands of idle pilots they overloaded the game thread
+  (clients could not log in). `EVEJS_PLAYER_BOTS_LAST_RESORT_MISSIONS=1`
+  turns them on.
+- **Corporation ship SKINs.** A corporation's page has a Ship SKINs tab:
+  one row for each hull the corporation's bots are flying, with a dropdown of
+  every SKIN that hull can wear (a CONCORD corporation's Marshal lists
+  Discovery Bound, for example). Pick one and every bot of that corporation
+  flying the hull is licensed for it and wears it within a few minutes;
+  players on grid see live bots change at once. "Plain hull" takes it off
+  again. By default SKINned ships also show the corporation emblem, and the
+  alliance emblem when the corporation is in one, on hulls that have them; a
+  tick box turns emblems off. These are the game's own SKINs; player-made
+  SKINR designs are not offered. The emblem positions are the add-on's best
+  reading of the client (`EVEJS_PLAYER_BOTS_EMBLEM_SLOTS`), so please report
+  a hull that shows them in the wrong place.
+  `EVEJS_PLAYER_BOTS_CORP_SKINS=0` turns the feature off.
+- **Security pilots and mining-fleet guards fight with everything they have.**
+  Fleet guards and combat fleets now fight through the same combat step as
+  patrols: lock, load the charge that reaches, bring offline guns online,
+  fire guns and launchers, run tackle and propulsion, launch drones and fly
+  the fit's role. Before, a guard hugged its fleet commander, fired only
+  when the target happened to be locked, and pilots in CONCORD hulls (which
+  carry no drones) turned away as "no combat drones" before their guns were
+  read. A guard answers any threat on its miners without being asked, and
+  leaves the commander's side to do it.
+- **Guards are replaced.** A guard that loses its ship is replaced at once;
+  it refits and comes back as a second guard. A miner whose guard is out on
+  grid no longer calls for help; a fleet without one does, with a clickable
+  location link.
+- **Achievements are off.** Thousands of bots fed the achievement catalog on
+  every chat line, jump, kill and market order. Nobody needs them here, so
+  they are off for bots and players (`EVEJS_PLAYER_BOTS_ACHIEVEMENTS=1` turns
+  them back on).
+- **Standing orders replace corporation specialties.** Each bot corporation
+  has up to three standing orders ("Expand our borders", "Work on industry
+  tasks", "Raid our rivals", ...), set on the Corporations page or by the
+  brain, which now reviews every bot corporation hourly and leaves the
+  orders you set alone. Every bot corporation keeps at least one pilot in
+  every job (trade, industry, planetary, security or piracy, sovereignty) and
+  shares the rest by its orders and priorities; the founding specialty only
+  seeded the first order. Pilots move a few at a time, only when docked and
+  between jobs, so a big roster takes a day or two to rebalance.
+- **Priorities lead in order.** A corporation's first priority now gets the
+  biggest share of the director's attention (the old order took turns
+  equally), and standing orders imply priorities when none are set. Until 90%
+  of a corporation's security and piracy pilots fly combat ships, they are
+  looked at first, so their ship and fit upgrades come before anyone else's.
+- **Raids.** Corporations send gangs into rivals' space every few hours
+  (hourly under a "Raid our rivals" order): only in low and null security
+  space, or anywhere against a corporation they are at war with.
+- **HQ stewards.** One industry or trade pilot of each bot corporation lives
+  at its headquarters: it takes control of a structure HQ's guns when
+  hostiles come onto its grid, keeps the corporation hangars there tidy, and
+  broadcasts pro-corporation propaganda every 45 minutes and after kills,
+  losses and wars. A corporation without a structure keeps building toward
+  one; its steward talks and tidies meanwhile.
+- **Chat follows the corporation's voice.** A corporation's guide now comes
+  first and is repeated last in every prompt: a formal corporation stays
+  formal (no "noob" or "scrub"). Guides can be rolled from the corporation's
+  name on the Corporations page, one at a time or for every bot corporation
+  without one; player corporations are never rolled.
+- **Less noise, more talk.** Lines nobody can read are never written (local
+  only where a player is, corp chat only while a person of that corporation
+  is online), which takes most of the load off the brain and the chat
+  server. o7 at most once per system every 15 minutes; losses are mourned
+  less and without whining; bots banter about every six minutes where a
+  player can read local. With the brain live, bots say only its words, never
+  a stock line.
+- **Bots act on what you tell them.** Through the brain's game tools, a bot
+  you talk to can fleet up with you ("fleet up with me": it joins your fleet,
+  or makes you one), post where it is, refit, or go home.
+- **Pick the brain's model by hand.** The Brain page can pin a model,
+  overriding "fastest first" until you set it back to automatic. Test
+  connection lists only the models that can use the bots' game tools.
+- **Capsules leave space.** A pilot in a capsule whose replacement has to
+  wait (funds, skills, a market) no longer floats where it died: it docks at
+  the nearest station, and a docked capsule boards a ship it already owns
+  there before buying one.
+- **Call for security.** A player who says "security", "under attack",
+  "tackled" or "need backup" in local or corp chat gets the security pilots
+  of their own corporation and alliance: those in space shoot what is on the
+  player or warp to them, one answers in chat, and a defence gang forms from
+  pilots nearby. Once a minute per player.
+- **Structures get a fit.** The HQ steward fits its headquarters structure
+  for what it is: launchers, point defence, a web, a scrambler, damage
+  upgrades and ammunition, plus services (citadels: market and cloning;
+  engineering complexes: manufacturing, research, invention; refineries:
+  reprocessing, moon drill, reactor). With GM assistance the parts are
+  issued; without it they go on the corporation's Industry queue and are
+  fitted when they arrive.
+- **Claimed systems first.** Systems a corporation claimed on the Territory
+  Map are always in range for its sovereignty pilots and take them first;
+  under an "Expand our borders" order they come before campaigns elsewhere
+  and take twice as many pilots, and pilots of other jobs who fly a
+  sovereignty fit help.
+- **Loading bars.** `RebuildPlayerbots.bat` and `FastRebuild.bat` show a
+  bar while they run (image build steps, then the server starting), with the
+  elapsed time; the full output still goes to the log.
+- **Combat diagnostics.** Every pilot in a fight logs one line every 10
+  minutes: ship, role, guns fitted, online and loaded, what it fired, and
+  why it left.
+
+Upgrading: rebuild with `RebuildPlayerbots.bat` (or `playerbots.py`), then
+restart. Allow about an hour after a restart for bots to look busy, and a
+day or two for corporations to reach their new job mix.
+
+- **Industry tab.** Pick a corporation and see its production: targets
+  and why (queue, members' ships, profit), jobs by state, the raw materials
+  its miners and PI pilots still owe, what it buys instead, its plan log and
+  sales. Queue items to build (by name or type ID, up to 20 open): queued
+  items come before anything else, bots build the whole tree, raw materials
+  are delivered or bought with corp funds, and the finished items stay in
+  the corporation hangar at headquarters (Industry) and are never sold.
+  Items are picked from dropdowns (category, group, item: everything with a
+  blueprint or reaction), or a whole corporation fit is queued at once (hull,
+  modules and drones). Player corporations can queue too: their bot members
+  build it with the corporation's wallet and hangars. The brain's hourly
+  review queues what a bot corporation needs (its pilots' ships and
+  modules), or profitable products from a priced shortlist when it needs
+  nothing: two items a pass at most, five of its own open, never touching
+  what you queued.
+
+For the love of the Emperor, please open an issue on the linked GitHub if
+something is not working as intended, rather than reporting it in Discord.
+
+## Unreleased: bots fight with their guns, remember players, and corporations choose their ships
+
+- **Security pilots fire their guns again.** Pilots whose guns had gone
+  offline fought with drones only: the combat code quietly skipped offline
+  weapons. Pilots now bring offline guns, launchers and tackle back online in
+  space, the way a player would (`playerBotModuleOnlineRuntime.js`). When the
+  server refuses (onlining in space needs a nearly full capacitor, an
+  undamaged module, its skills, CPU and powergrid), the pilot keeps fighting
+  with drones, the reason is logged once per module every half hour, and the
+  ship is refitted when it docks.
+- **Miners stop firing offline lasers.** Miners brought offline lasers back
+  online too; when they will not come online, the miner goes home to refit
+  instead of retrying lasers the server refuses every few seconds
+  (`MODULE_NOT_ONLINE` in the logs).
+- **Corporations choose what kind of ships they fly.** A CEO (or staff, or
+  the dashboard's Corporations page) names, per job, the ship makers and
+  weapons the corporation flies: `/bots corp ships set security concord`,
+  `/bots corp ships set combat caldari missiles`. Makers: Amarr, Caldari,
+  Gallente, Minmatar, CONCORD, empire navy, Guristas, Serpentis, Angel Cartel,
+  Blood Raiders, Sansha, Mordu's Legion, Sisters of EVE, Triglavian, EDENCOM
+  and ORE; weapons: drones, missiles, projectiles, hybrids, lasers (or one
+  turret type). Pilots get real community fits on those hulls, with the
+  charges they were flown with, and train the skills those exact fits need.
+  Pilots switch at their next refit as skills and wallets allow; where no
+  fit of the style exists, the usual doctrine keeps everyone flying.
+- **Each corporation has a brain guide that grows.** A corporation's
+  leadership can write how its pilots talk to each other and to strangers
+  and how they handle danger (`/bots corp voice set ...`, or the
+  Corporations page). The brain also learns lessons for every corporation
+  from its losses, kills, fights and sightings, every half hour for the two
+  corporations with the most to learn from, and keeps them. Chat lines,
+  banter and fleet calls in a fight follow both. The Brain page lists what
+  it learned; `/bots corp voice forget` starts over. Guides pass the slur
+  filter.
+- **Bots remember players.** A player who says "call me Luna" in local, corp
+  chat or a private message is called that by every bot from then on ("call
+  me by my name" goes back). Bots remember their banter with each other and
+  pick it up next time, and half the banter near a player is now gossip about
+  that player: what they remember of them and what others said. A bot asked
+  about that player later knows the gossip.
+- **Replies that match what was said.** A bot chiming in on local talk now
+  stays quiet when the brain has no answer in time, instead of a stock line
+  that ignored what the player said. Called by name or sent a private
+  message, it still answers, honestly: "one sec, busy here". Short common
+  words in a bot's name ("Iron", "Sun") no longer count as calling it; its
+  full name, or a first or last name used to address it, does. Bots wait
+  three minutes after a player last spoke before they banter over them.
+- **Fast rebuild for brain and dashboard changes.** `playerbots.py rebuild
+  --bots-only` (or `FastRebuild.bat` on Windows) rebuilds the image and
+  restarts only the brain and the dashboard, in about a minute, while the
+  server and its bots keep running. It compares the server's files with the
+  new image and says when server files changed too, which still need the
+  full rebuild. The full rebuild (`RebuildPlayerbots.bat`) now saves the
+  server's startup log with timestamps to `_local\playerbots-boot.log`, to
+  find what makes start-up slow.
+- **The brain starts for any brain setting.** `playerbots.py` started the
+  brain container only when `.env` named an Ollama address; it now also
+  starts it for `EVEJS_PLAYER_BOTS_BRAIN_URL` or `BRAIN_PROVIDER=openai` /
+  `anthropic`.
+- **The brain works with OpenAI-compatible APIs and the Claude API**, as
+  well as Ollama. Pick the provider on the Brain page (or `BRAIN_PROVIDER`,
+  `BRAIN_API_URL`, `BRAIN_API_KEY`); Test connection lists the models. It
+  still runs one model for everything. API keys stay in your `.env` or the
+  brain's volume, never in the add-on.
+
+## Unreleased: bots get moving again, mining fleets bring a guard, corporations mix their jobs
+
+- **Bots no longer sit at gates.** On a busy server the scheduler's request
+  queue filled ("Authority queue is full (256)"). A route whose next step was
+  refused then never moved again, and every travel step stopped within minutes
+  of a restart. Refused schedules are now retried for about 30 s, routes with
+  no next step are re-queued every 3 minutes (`EVEJS_PLAYER_BOTS_ROUTE_REPAIR_MS`),
+  and the queue size can be set (`EVEJS_SCHEDULER_MAX_PENDING`, 256 as
+  before: a bigger queue only made requests wait longer on a busy server). The
+  Processes page counts retries and re-queued routes.
+- **Every bot mining fleet has a guard.** One security pilot in a combat fit
+  (the hull its system's risk calls for, a battleship in null-sec) joins each
+  bot mining fleet: a corpmate first, then an alliance mate, then any security
+  pilot within 5 jumps, so mining corporations with no security pilots are
+  covered too. The guard stays with the FC and fights anything that attacks
+  any pilot in the fleet; the miners keep mining. A fleet whose guard is lost
+  asks for a new one every minute, or every 5 minutes when none was found.
+  At most 3 fleets look for a guard per pass, and the cheap checks (where a
+  pilot is, whether it is free) come before the ship checks: looking for
+  guards for every fleet at once froze the server for minutes on a
+  5,000-pilot roster.
+- **Out of sight is simulated again; in sight, bots fly.** The live budget
+  (which kept the busiest systems live with nobody watching) is now off by
+  default (`EVEJS_PLAYER_BOTS_LIVE_BUDGET=0`): on a busy server it left
+  pilots docked and connected, waiting for steps the server could not run.
+  Docked fleet pilots out of sight now nap between steps like everyone else
+  (`EVEJS_PLAYER_BOTS_FLEET_NAP=0` keeps them connected); in sight they still
+  answer their FC at once. Station work (industry, refining, selling) stays
+  docked as before.
+- **More pilots at work, and the ones near a player first.** The director now
+  offers work to every idle pilot within 10 minutes (was 15) and to at least
+  10 a tick (was 5), which spreads its fixed cost per pass. Idle pilots in a
+  player's area (their system and the few jumps around it) are offered work
+  right after pilots that just finished a job, ahead of everyone else, so the
+  space a player can see fills first. Those pilots are live: they undock and
+  fly, while pilots elsewhere are simulated until a player comes near.
+- **Mixed jobs in every corporation.** Each bot corporation was all one
+  specialty, so a planetary corporation's space was nothing but mining barges.
+  Each one now keeps its own trade for most members, and a share take up
+  other jobs inside the same corporation: in a planetary, industry or trade
+  corporation about 10% security, 5% industry or planetary and 5% trade;
+  security corporations take builders, traders and planetary pilots; pirate
+  corporations take builders and traders (no security), and lawful
+  corporations take no pirates. A pilot that changes job gets that job's skill
+  profile, as a new pilot of that specialty would, and then works it: a miner
+  turned security buys a combat hull. Up to 20 pilots change every two
+  minutes, only ones docked and between jobs, so a 5,000-pilot roster is mixed
+  in about an hour. Nobody changes corporation, and the corporation's own
+  security pilots are the first choice to guard its mining fleets.
+  `EVEJS_PLAYER_BOTS_CORP_MIX=0` turns it off.
+- **Pilots in capsules get a ship sooner.** Capsule recovery buys the new hull
+  at the nearest market that sells the whole package, within 15 jumps and at
+  any security, instead of only high-sec markets reached by high-sec routes
+  (pods in null-sec were flying 20 jumps first).
+
 ## Unreleased: bots are heard in local
 
+- **No more log-in rush half an hour after a restart.** After a restart,
+  pilots wait offline ("asleep between steps") for their first step. That
+  wait ended after 30 minutes even though the start-up backlog takes hours,
+  so every pilot still waiting was logged in at once to sit docked out of
+  sight, just as the server was busiest. They now stay offline until their
+  first step runs, which logs them in as before. A safety limit,
+  `EVEJS_PLAYER_BOTS_BOOT_NAP_HOURS` (6 hours), still wakes anyone left
+  waiting. Expect "asleep between steps" to stay high for the first few
+  hours after a restart and fall as steps catch up; that is normal.
 - **Bot lines now show up in game.** Players read chat over the XMPP chat
   server. A player's message is recorded and then pushed to everyone in the
   room; a bot's line was only recorded, so nobody in game ever saw what bots

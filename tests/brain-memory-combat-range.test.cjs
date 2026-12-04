@@ -389,7 +389,7 @@ test("director planner: paces, mixes specialties, backs off and follows load", (
   const snap = (extra = {}) => ({ now: 1_000_000, tickSeconds: 5, maxOnline: 5000, load: {}, working: 0, idle,
     rosterBySpecialty: { mining: 600, security: 300 }, workingBySpecialty: { mining: 0, security: 0 }, ...extra });
   const first = planner.plan(snap());
-  assert.equal(first.length, 5); // 900 idle over 15 min at 5 s ticks
+  assert.equal(first.length, 10); // 900 idle over 10 min at 5 s ticks is 8; at least 10
   // Even mix: both specialties get turns although mining has twice the bots.
   assert.ok(first.some((id) => id > 600) && first.some((id) => id <= 600));
   planner.report(first.map((id) => ({ id, outcome: "nothing" })), 1_000_000);
@@ -528,14 +528,19 @@ test("dormancy: docked simulated work sleeps until it ends; watched or in space 
   const build = dormancy.check(1, { cycle: { status: "active", stage: "manufacturing", jobID: 5 }, watched: new Set() });
   assert.equal(build.wakeAtMs, endMs);
   assert.equal(dormancy.check(1, { operation: { status: "holding", pending: { action: "x" } }, watched: new Set() }), null);
-  // A docked step that waits 30 s or more naps; a short wait, a watched
-  // system or a fleet pilot does not.
+  // A docked step that waits 30 s or more naps; a short wait or a watched
+  // system does not. A docked fleet pilot out of sight naps too, unless
+  // EVEJS_PLAYER_BOTS_FLEET_NAP=0; in sight it stays awake for its FC.
   assert.equal(dormancy.nap(2, 5_000), false);
   assert.equal(dormancy.nap(2, 60_000, now), true);
   const napped = dormancy.check(2, { operation: live, watched: new Set() });
   assert.equal(napped.wakeAtMs, now + 60_000);
   assert.equal(dormancy.check(2, { operation: live, watched: new Set([30000001]) }), null);
-  assert.equal(dormancy.check(2, { operation: { status: "active", kind: "fleet-duty", stage: "docked" }, watched: new Set() }), null);
+  const fleetPilot = { status: "active", kind: "fleet-duty", stage: "docked" };
+  assert.equal(dormancy.check(2, { operation: fleetPilot, watched: new Set() }).napOnly, true);
+  assert.equal(dormancy.check(2, { operation: fleetPilot, watched: new Set([30000001]) }), null);
+  process.env.EVEJS_PLAYER_BOTS_FLEET_NAP = "0";
+  try { assert.equal(dormancy.check(2, { operation: fleetPilot, watched: new Set() }), null); } finally { delete process.env.EVEJS_PLAYER_BOTS_FLEET_NAP; }
   // A late step: the nap holds past its expected time until the step runs
   // (or the grace runs out).
   dormancy.nap(2, 60_000, now - 120_000);

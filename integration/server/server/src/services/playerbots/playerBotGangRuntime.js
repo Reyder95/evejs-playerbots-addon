@@ -55,6 +55,17 @@ const COVER_MS = 20_000;
 const gangs = new Map(); // gangID -> gang
 const memberOf = new Map(); // botID -> gangID
 const lastPatrol = new Map(); // corporationID -> ms
+const lastRaid = new Map(); // corporationID -> ms
+// Raids: a corporation's combat pilots fly into a rival's space and fight
+// that rival's pilots there. Only in low and null security space, or
+// anywhere against a corporation it is at war with, so CONCORD never wipes a
+// raid out. A corporation raids every few hours; the "raid" standing order
+// makes it hourly. A rival is one it is at war with, else one whose claimed
+// or sovereign systems lie within RAID_JUMPS of its home.
+const RAID_EVERY_MS = Math.max(15 * 60_000, Number(process.env.EVEJS_PLAYER_BOTS_RAID_EVERY_MS) || 3 * 60 * 60_000);
+const RAID_ORDERED_EVERY_MS = 60 * 60_000;
+const RAID_JUMPS = 10;
+const MAX_RAIDS = 6;
 let nextID = 1;
 
 function positive(value) {
@@ -156,6 +167,7 @@ function form(corporationID, purpose, systemID, extra = {}) {
     purpose,
     targetSystemID: positive(systemID),
     targetCharacterID: positive(extra.targetCharacterID),
+    targetCorporationID: positive(extra.targetCorporationID),
     leaderID: positive(leader.bot.characterID),
     members: members.map((entry) => ({ id: positive(entry.bot.characterID), role: entry.role, lost: false })),
     fleetID: 0,
@@ -224,8 +236,9 @@ function maintain(now = Date.now()) {
   for (const gang of [...gangs.values()]) {
     const alive = gang.members.filter((member) => !member.lost);
     if (alive.length < 2) { disband(gang, "too few pilots left"); continue; }
-    if (!gang.retreating && now - gang.lastEnemyAt > IDLE_DISBAND_MS && gang.purpose !== "patrol") disband(gang, "nothing to fight");
-    else if (gang.purpose === "patrol" && now - gang.createdAt > 3 * IDLE_DISBAND_MS && now - gang.lastEnemyAt > IDLE_DISBAND_MS) disband(gang, "patrol over");
+    const roaming = gang.purpose === "patrol" || gang.purpose === "raid";
+    if (!gang.retreating && now - gang.lastEnemyAt > IDLE_DISBAND_MS && !roaming) disband(gang, "nothing to fight");
+    else if (roaming && now - gang.createdAt > 3 * IDLE_DISBAND_MS && now - gang.lastEnemyAt > IDLE_DISBAND_MS) disband(gang, `${gang.purpose} over`);
   }
   const runtime = deps.bots();
   const roster = typeof runtime.getPlanningRoster === "function" ? runtime.getPlanningRoster() : runtime.listBots();
@@ -246,6 +259,23 @@ function maintain(now = Date.now()) {
       }
     }
   } catch (_) { /* no war data */ }
+  // Raids into rivals' space.
+  const raids = [...gangs.values()].filter((gang) => gang.purpose === "raid").length;
+  if (raids < MAX_RAIDS) {
+    const ids = [...corps.keys()];
+    let looked = 0;
+    for (const [corporationID, count] of corps) {
+      // At most three corporations look for a raid target per pass.
+      if (formed >= 2 || looked >= 3 || count < MIN_SIZE) continue;
+      let ordered = false;
+      try { ordered = require("./playerBotCorpOrdersRuntime").hasOrder(corporationID, "raid"); } catch (_) { ordered = false; }
+      if (now - Number(lastRaid.get(corporationID) || 0) < (ordered ? RAID_ORDERED_EVERY_MS : RAID_EVERY_MS)) continue;
+      lastRaid.set(corporationID, now);
+      looked += 1;
+      const target = raidTarget(corporationID, ids);
+      if (target && raid(corporationID, target.systemID, target.targetCorporationID)) formed += 1;
+    }
+  }
   for (const [corporationID, count] of corps) {
     if (formed >= 2 || count < MIN_SIZE) continue;
     if (now - Number(lastPatrol.get(corporationID) || 0) < PATROL_EVERY_MS) continue;
@@ -258,6 +288,56 @@ function maintain(now = Date.now()) {
     lastPatrol.set(corporationID, now);
     if (home && form(corporationID, "patrol", home)) formed += 1;
   }
+}
+
+function securityOf(systemID) {
+  try { return Number(deps.worldData().getSolarSystemByID(positive(systemID))?.security ?? 1); } catch (_) { return 1; }
+}
+
+// Where to raid for this corporation, or null: { targetCorporationID, systemID }.
+function raidTarget(corporationID, corporationIDs) {
+  const home = homeSystem(corporationID);
+  if (!home) return null;
+  let claims = null;
+  try { claims = require("./playerBotTerritoryClaimsRuntime"); } catch (_) { claims = null; }
+  const territory = (id) => {
+    if (!claims) return [];
+    try { return [...new Set([...(claims.ownedSystems(id) || []), ...((claims.getClaims() || {})[id] || []).map(Number), ...(claims.anchorSystems(id) || [])])]; } catch (_) { return []; }
+  };
+  // One breadth-first pass from home (RAID_JUMPS deep) instead of one per system.
+  const distance = new Map([[home, 0]]);
+  let frontier = [home];
+  const neighbours = deps.quietTravel()._testing.neighbours;
+  for (let hop = 1; hop <= RAID_JUMPS && frontier.length; hop += 1) {
+    const next = [];
+    for (const id of frontier) for (const other of neighbours(id) || []) {
+      if (distance.has(other)) continue;
+      distance.set(other, hop);
+      next.push(other);
+    }
+    frontier = next;
+  }
+  const options = [];
+  for (const other of corporationIDs) {
+    if (other === corporationID) continue;
+    // Trade partners (a deal open or proposed) are not raided.
+    try { if (require("./playerBotTradeDealsRuntime").isPartner(corporationID, other)) continue; } catch (_) { /* no deals */ }
+    let war = false;
+    try { war = deps.grievance().atWar(corporationID, other); } catch (_) { war = false; }
+    const systems = [...territory(other), homeSystem(other)].filter(Boolean);
+    for (const systemID of systems) {
+      if (!war && securityOf(systemID) >= 0.45) continue;
+      if (!distance.has(systemID)) continue;
+      const away = distance.get(systemID);
+      options.push({ targetCorporationID: other, systemID, score: (war ? 0 : 100) + away });
+    }
+  }
+  options.sort((a, b) => a.score - b.score || a.systemID - b.systemID);
+  return options[0] || null;
+}
+
+function raid(corporationID, systemID, targetCorporationID) {
+  return form(corporationID, "raid", systemID, { targetCorporationID });
 }
 
 function defend(corporationID, systemID, hostileCharacterID) {
@@ -280,6 +360,12 @@ function isEnemy(gang, session) {
   if (!corp || corp === gang.corporationID) return false;
   const id = positive(session.characterID || session.charid);
   if (gang.targetCharacterID && id === gang.targetCharacterID) return true;
+  // On a raid: the rival's pilots, where it is legal (low/null, or at war).
+  if (gang.purpose === "raid" && gang.targetCorporationID && corp === gang.targetCorporationID) {
+    let war = false;
+    try { war = deps.grievance().atWar(gang.corporationID, corp); } catch (_) { war = false; }
+    if (war || securityOf(positive(session.solarsystemid2 || session.solarsystemid)) < 0.45) return true;
+  }
   try { if (deps.grievance().isHostileCorporation(gang.corporationID, corp)) return true; } catch (_) { /* not hostile */ }
   try { if (deps.grievance().isHostileCharacter(gang.corporationID, id)) return true; } catch (_) { /* not hostile */ }
   try { if (deps.grievance().atWar(gang.corporationID, corp)) return true; } catch (_) { /* no war */ }
@@ -513,7 +599,8 @@ module.exports = {
   gangOf: (botID) => gangs.get(memberOf.get(positive(botID))) || null,
   hunt,
   maintain,
+  raid,
   status,
   warTarget,
-  _testing: { gangs, memberOf, choosePrimary, isEnemy, deps, reset() { gangs.clear(); memberOf.clear(); lastPatrol.clear(); nextID = 1; } },
+  _testing: { gangs, memberOf, choosePrimary, isEnemy, raidTarget, deps, reset() { gangs.clear(); memberOf.clear(); lastPatrol.clear(); lastRaid.clear(); nextID = 1; } },
 };

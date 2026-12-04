@@ -1698,6 +1698,15 @@ async function mineNearestAsteroid(bot, miningModules, approachMeters, marketSta
   if (!Array.isArray(miningModules) || miningModules.length === 0) {
     return { success: false, message: "No fitted online mining lasers are available on the active ship." };
   }
+  // Offline lasers are brought online first (playerBotModuleOnlineRuntime);
+  // when none will come online the miner goes home to refit instead of
+  // firing lasers the server refuses.
+  const lasers = require("./playerBotModuleOnlineRuntime").ensureOnline(bot, session, entity.itemID, miningModules, { what: "Mining laser" });
+  if (!lasers.online.length) {
+    const reason = (lasers.offline[0] && lasers.offline[0].reason) || "offline";
+    return { success: false, needsRefit: true, message: `The mining lasers are offline (${reason}); returning to dock to refit.` };
+  }
+  miningModules = lasers.online;
   const active = entity.activeModuleEffects instanceof Map ? entity.activeModuleEffects : new Map();
   const busyModules = miningModules.filter((module) => active.has(Number(module.itemID)));
   const matchesOre = entry => entry?.state?.yieldKind === "ore" &&
@@ -2096,6 +2105,13 @@ function start() {
   if (typeof arrivalTimer.unref === "function") arrivalTimer.unref();
   try { require("./playerBotProfilerRuntime").startWatch(); } catch (_) { /* profiling is optional */ }
   try { require("./playerBotPerfLogRuntime").start(); } catch (_) { /* the record is optional */ }
+  try { require("./playerBotCorpMixRuntime").start(); } catch (_) { /* corporations stay as they are */ }
+  try { require("./playerBotHqStewardRuntime").start(); } catch (_) { /* no HQ stewards */ }
+  try { require("./playerBotCorpSkinsRuntime").start(); } catch (_) { /* ships stay plain */ }
+  try { require("./playerBotMoonMiningRuntime").start(); } catch (_) { /* refineries stay idle */ }
+  try { require("./playerBotMemoryKeeper").start(); } catch (_) { /* caches stay as they are */ }
+  try { require("./playerBotHiringRuntime").start(); } catch (_) { /* nobody is hired */ }
+  try { require("./playerBotTradeDealsRuntime").start(); } catch (_) { /* no trade deals */ }
   require("./playerBotPortraitRuntime").startPortraitRepair(playerBots.listBotProfiles());
   const bots = playerBots.listBots();
   const capacity = require("./playerBotDirectorRuntime").enforceConcurrentWorkLimit();

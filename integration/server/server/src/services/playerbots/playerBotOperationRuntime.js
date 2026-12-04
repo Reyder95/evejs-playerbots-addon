@@ -1343,14 +1343,14 @@ function observeLiveMiningTrip(bot, delivered, elapsedMs, systemID = 0) {
   } catch (_) { /* calibration is best effort */ }
 }
 
-function startSimulatedMiningTrip(operation, bot, belt) {
+function startSimulatedMiningTrip(operation, bot, belt, moonField = null) {
   const fidelity = require("./playerBotFidelityRuntime");
   const systemID = stationSystemID(operation.homeStationID);
   if (!fidelity.shouldSimulate(systemID, { characterID: bot.characterID })) return null;
   const character = getCharacterRecord(bot.characterID) || {};
   if (Number(character.stationID || character.structureID) !== Number(operation.homeStationID)) return null;
   const plan = fidelity.planMiningTrip({
-    ores: fidelity.oreCandidates(systemID),
+    ores: moonField ? moonField.ores : fidelity.oreCandidates(systemID),
     capacityM3: getInventory().getCargoCapacity(bot).free,
     rawRateM3s: fidelity.estimateMiningRate(getMiningModules(bot)),
     maxTripMs: operation.maxTripMs,
@@ -1362,7 +1362,8 @@ function startSimulatedMiningTrip(operation, bot, belt) {
   try { lost = require("./playerBotSimJobRuntime").plan("mining", stationSystemID(operation.homeStationID)).lost; } catch (_) { lost = false; }
   operation.simTrip = { startedAt: now, endsAt: now + plan.durationMs, ore: plan.ore, shipID: Number(character.shipID) || 0, lost };
   operation.stage = "sim-mining";
-  record(operation, `Trip ${operation.trips + 1} to asteroid belt ${operation.beltID} is simulated (no player nearby): about ${Math.round(plan.m3)} m³ over ${Math.round(plan.durationMs / 60_000)} min.`);
+  if (moonField) { try { require("./playerBotMoonMiningRuntime").notePaperTrip(moonField.extractionID, plan.m3); } catch (_) { /* tally only */ } }
+  record(operation, `Trip ${operation.trips + 1} to ${moonField ? `the moon ore field at refinery ${moonField.structureID}` : `asteroid belt ${operation.beltID}`} is simulated (no player nearby): about ${Math.round(plan.m3)} m³ over ${Math.round(plan.durationMs / 60_000)} min.`);
   saveOperation(operation);
   return { delayMs: Math.min(plan.durationMs, 60_000) };
 }
@@ -1610,8 +1611,12 @@ async function advanceMining(operation, bot) {
       return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", "No mining ship is available (capsule or no fitted miner); the director must assign another ship.");
     }
     const belts = worldData.getAsteroidBeltsForSystem(stationSystemID(operation.homeStationID)) || [];
-    if (!belts.length) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", `The system for ${operation.homeStationID} has no asteroid belts.`);
-    const belt = pickBelt(operation);
+    // A moon ore field of the pilot's corporation or alliance comes before any belt.
+    let moonField = null;
+    try { moonField = require("./playerBotMoonMiningRuntime").fieldFor(bot, stationSystemID(operation.homeStationID)); } catch (_) { moonField = null; }
+    if (!belts.length && !moonField) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", `The system for ${operation.homeStationID} has no asteroid belts.`);
+    operation.moonFieldID = moonField ? moonField.extractionID : 0;
+    const belt = moonField ? { itemID: moonField.rockID } : pickBelt(operation);
     if (!belt) {
       const now = Date.now();
       if (operation.autonomous === true && operation.territorialOperation !== true) {
@@ -1640,7 +1645,7 @@ async function advanceMining(operation, bot) {
       await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs };
     }
-    const simulated = startSimulatedMiningTrip(operation, bot, belt);
+    const simulated = startSimulatedMiningTrip(operation, bot, belt, moonField);
     if (simulated) return simulated;
     const result = space.undock(bot, { allowOverCapacityDeparture: true });
     if (!result.success) return result.capacityQueued
@@ -1649,7 +1654,9 @@ async function advanceMining(operation, bot) {
     operation.beltID = Number(belt.itemID);
     operation.tripStartedAt = Date.now();
     operation.stage = "to-belt";
-    record(operation, `Undocked; trip ${operation.trips + 1} to asteroid belt ${operation.beltID}.`);
+    record(operation, moonField
+      ? `Undocked; trip ${operation.trips + 1} to the moon ore field at refinery ${moonField.structureID}.`
+      : `Undocked; trip ${operation.trips + 1} to asteroid belt ${operation.beltID}.`);
     await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     return { delayMs: TRAVEL_DELAY_MS };
   }
@@ -1778,7 +1785,27 @@ async function advanceMining(operation, bot) {
   if (operation.stage === "to-belt") {
     const state = space.getSpaceState(bot);
     if (!state.inSpace || state.busy) return { delayMs: TRAVEL_DELAY_MS };
-    const distance = state.distanceTo(operation.beltID);
+    let distance = state.distanceTo(operation.beltID);
+    if (distance === null && Number(operation.moonFieldID) > 0) {
+      // That rock is gone: another rock of the field, or a belt when the field is mined out.
+      let rockID = 0;
+      try { rockID = require("./playerBotMoonMiningRuntime").nextRock(operation.moonFieldID, (id) => state.distanceTo(id) !== null); } catch (_) { rockID = 0; }
+      if (rockID) operation.beltID = rockID;
+      else {
+        operation.moonFieldID = 0;
+        const belt = pickBelt(operation);
+        if (!belt) {
+          operation.stage = "return";
+          record(operation, "The moon ore field is mined out and no belt is safe; returning to station.");
+          await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
+          return { delayMs: STEP_DELAY_MS };
+        }
+        operation.beltID = Number(belt.itemID);
+        record(operation, `The moon ore field is mined out; going to asteroid belt ${operation.beltID} instead.`);
+      }
+      await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
+      distance = state.distanceTo(operation.beltID);
+    }
     if (distance !== null && distance > DOCK_WARP_RANGE_METERS) {
       // A bot leading its own fleet waits for its pilots, as a person would.
       if (fleetCommanderShouldWait(bot.characterID, "warp")) return { delayMs: STEP_DELAY_MS };
@@ -1834,7 +1861,7 @@ async function advanceMining(operation, bot) {
     const result = owner ? await interruptions.readUntilInterrupted(owner, miningRead) : await miningRead;
     // Do not write any stale mining snapshot, even if a dependency ignores cancellation.
     if (result.interrupted || !isCurrent()) return { delayMs: 1000, interrupted: true };
-    if (result.noOre) {
+    if (result.noOre || result.needsRefit) {
       space.stopMining(bot);
       operation.stage = "return";
       record(operation, result.message);
@@ -2672,14 +2699,15 @@ function doctrineStocked(rung) {
   return ok;
 }
 
-function doctrineStep(bot, role, fromTier, inDoctrine) {
+function doctrineStep(bot, role, fromTier, inDoctrine, options = {}) {
   let catalog;
   try { catalog = require("./playerBotFitCatalogRuntime"); } catch (_) { return null; }
   const balance = Number(require("../account/walletState").getCharacterWallet(bot.characterID)?.balance) || 0;
   const budget = balance + corpShipAllowance(bot);
   const logi = role === "security" && inBotFleet(bot) && (Number(bot.characterID) % 6 === 0);
   const doctrineRole = logi ? "logistics" : role;
-  const top = inDoctrine ? Math.min(5, fromTier + 1) : Math.min(5, Math.max(2, fromTier + 1));
+  const top = Number(options.maxTier) > 0 ? Math.min(5, Number(options.maxTier))
+    : inDoctrine ? Math.min(5, fromTier + 1) : Math.min(5, Math.max(2, fromTier + 1));
   // Job first: never climb past the hull size the pilot's jobs want.
   let jobs = null;
   try { jobs = require("./playerBotJobHullRuntime"); } catch (_) { jobs = null; }
@@ -2687,6 +2715,8 @@ function doctrineStep(bot, role, fromTier, inDoctrine) {
   for (let tier = top; tier > fromTier && tier >= 1; tier -= 1) {
     const rung = catalog.doctrineRung(bot, doctrineRole, tier, (candidate) => canUseRung(bot, candidate));
     if (!rung || !canUseRung(bot, rung)) continue;
+    // Leaving an off-style ship: only the corporation's style will do.
+    if (options.styledOnly && !rung.styled) continue;
     if (jobs && jobs.hullSize(rung.hullTypeID) > sizeCap) continue;
     if (doctrineMissed(bot.characterID, rung.hullTypeID) || !doctrineStocked(rung)) continue;
     const cost = doctrineCost(rung);
@@ -2738,6 +2768,14 @@ function nextShipUpgrade(bot, role = "mining", options = {}) {
       if (combatRole && catalogRung.doctrine) {
         const forJob = jobSizeStep(bot, role);
         if (forJob) return forJob;
+      }
+      // A ship off the corporation's style is swapped for a styled one at the
+      // same tier or above, when the pilot can fly and afford it.
+      let offStyle = false;
+      try { offStyle = combatRole && require("./playerBotFitCatalogRuntime").offStyle(bot, role, catalogRung); } catch (_) { offStyle = false; }
+      if (offStyle) {
+        const styled = doctrineStep(bot, role, 0, true, { styledOnly: true, maxTier: (Number(catalogRung.tier) || 1) + 1 });
+        if (styled) return styled;
       }
       return combatRole && catalogRung.doctrine ? doctrineStep(bot, role, Number(catalogRung.tier) || 1, true) : null;
     }
@@ -2906,6 +2944,32 @@ function getUpgradePackageNeeds(rung) {
     if (typeID && quantity) counts.set(typeID, (counts.get(typeID) || 0) + quantity);
   }
   return [...counts].map(([typeID, quantity]) => ({ typeID, quantity }));
+}
+
+// A pilot in a capsule takes the nearest market that sells the whole
+// package, at any security: a pod has nothing to lose, and the high-sec-only
+// rule sent pods from null-sec on 20-jump trips while the pilot sat idle.
+const CAPSULE_MARKET_MAX_JUMPS = 15;
+function findCapsuleRecoveryStation(bot, rung) {
+  const needs = getUpgradePackageNeeds(rung);
+  if (!needs.length) return 0;
+  let candidates = [];
+  try { candidates = require("./playerBotEconomyRuntime").findSellStationsForPackage(needs); } catch (_) { candidates = []; }
+  const complete = candidates.filter((candidate) => candidate.complete && !candidate.isJita).slice(0, 60);
+  let best = null;
+  for (const candidate of complete) {
+    const station = worldData.getStationByID(Number(candidate.stationID));
+    const systemID = Number(station && station.solarSystemID) || 0;
+    if (!systemID) continue;
+    const route = require("./playerBotSpaceRuntime").previewSystemRoute(bot, systemID);
+    if (!route || !route.success) continue;
+    const hops = Number(route.hops) || 0;
+    if (hops > CAPSULE_MARKET_MAX_JUMPS) continue;
+    if (!best || hops < best.hops || (hops === best.hops && candidate.estimatedCost < best.estimatedCost)) {
+      best = { stationID: Number(candidate.stationID), hops, estimatedCost: candidate.estimatedCost };
+    }
+  }
+  return best ? best.stationID : 0;
 }
 
 function findUpgradeMarketStation(bot, rungOrOperation) {
@@ -6351,7 +6415,9 @@ function startTradeRun(botQuery, plan = null) {
       done: false,
     })),
     autonomous: true,
+    ...(run.deal ? { deal: { ...run.deal } } : {}),
   });
+  if (operation.deal) record(operation, `Trade deal order ${operation.deal.orderID}: this run is a delivery to corporation ${operation.deal.buyer}'s headquarters, with an escort where one can be found.`);
   record(operation, `Trade run: buying ${operation.items.length} kind(s) of goods at ${operation.sourceStationID} for the hub ${operation.hubStationID}; spend limit ${operation.maxSpend.toFixed(2)} ISK.`);
   saveOperation(operation);
   return { success: true, operation, message: `${bot.characterName} will run goods from ${operation.sourceStationID} to its hub ${operation.hubStationID} (operation ${operation.operationID}).` };
@@ -7015,6 +7081,11 @@ async function advanceThreatRetreat(operation, bot) {
     const targetID = Number(operation.threatRetreat.attackerEntityID) || 0;
     const resumeStatus = operation.threatRetreat.resumeStatus;
     delete operation.threatRetreat;
+    // A combat pilot that docked with empty guns takes on ammunition here.
+    try {
+      const rearmed = await require("./playerBotRearmRuntime").rearm(bot);
+      if (rearmed.needed) record(operation, rearmed.message);
+    } catch (_) { /* resumes with what it has */ }
     if (operation.kind === "threat-retreat") {
       return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, `Evacuated to station ${dockedStationID} after incoming aggression from ${targetID || "an unknown attacker"}.`);
     }
@@ -7307,6 +7378,11 @@ function startCapsuleRecovery(botQuery, options = {}) {
       message: `${bot.characterName}'s industry cycle is reconciling a job; capsule recovery will retry without interrupting production.` };
   }
 
+  // A ship already in the hangar where it is docked comes first.
+  if (!current || !ACTIVE_STATUSES.has(current.status)) {
+    const spare = boardSpareShip(bot);
+    if (spare.success) return { success: true, existing: true, boardedSpare: true, message: `${bot.characterName} boarded a spare ship (${spare.shipTypeID}) from its hangar.` };
+  }
   const role = ["security", "piracy", "sovereignty"].includes(bot.specialty)
     ? bot.specialty
     : "mining";
@@ -7341,7 +7417,7 @@ function startCapsuleRecovery(botQuery, options = {}) {
     }
   }
 
-  const marketStationID = findUpgradeMarketStation(bot, rung);
+  const marketStationID = findCapsuleRecoveryStation(bot, rung) || findUpgradeMarketStation(bot, rung);
   if (!normalizePositiveInteger(marketStationID)) {
     return { success: false, deferred: true,
       message: `${bot.characterName} has no reachable non-Jita market for the ${rung.name} recovery hull.` };
@@ -7359,6 +7435,63 @@ function startCapsuleRecovery(botQuery, options = {}) {
     saveOperation(recovery.operation);
   }
   return recovery;
+}
+
+// A docked pilot in a capsule boards a ship it already owns in this hangar
+// (an assembled hull first, the most valuable), before buying anything.
+// Returns { success, shipTypeID } or { success: false }.
+function boardSpareShip(bot) {
+  const character = getCharacterRecord(bot && bot.characterID) || {};
+  const stationID = normalizePositiveInteger(character.stationID || character.structureID);
+  if (!stationID || Number(character.shipTypeID) !== 670) return { success: false };
+  let hulls = [];
+  try {
+    const registry = require("../inventory/itemTypeRegistry");
+    hulls = require("./playerBotInventoryRuntime").listHangar(bot, stationID)
+      .map((item) => ({ item, type: registry.resolveItemByTypeID(Number(item.typeID)) || {} }))
+      .filter(({ item, type }) => Number(type.categoryID) === 6 && ![29, 31, 237].includes(Number(type.groupID)) && Number(item.typeID) !== 670)
+      .sort((left, right) => Number(right.item.singleton > 0) - Number(left.item.singleton > 0) ||
+        (Number(right.type.basePrice) || 0) - (Number(left.type.basePrice) || 0));
+  } catch (_) { hulls = []; }
+  for (const { item } of hulls.slice(0, 3)) {
+    const boarded = boardShip(bot, item);
+    if (boarded && !boarded.error) return { success: true, shipTypeID: Number(item.typeID) };
+  }
+  return { success: false };
+}
+
+// A capsule in space whose ship recovery has to wait (funds, skills, a
+// market) leaves the field: it drops unprotected work and docks at the
+// nearest station (its home when the system has none). At most every five
+// minutes a pilot. Combat, sovereignty and courier work run their own
+// withdrawal and are left to it.
+const capsuleShelterAt = new Map();
+function shelterCapsule(bot) {
+  const id = normalizePositiveInteger(bot && bot.characterID);
+  const character = getCharacterRecord(id) || {};
+  if (!id || Number(character.shipTypeID) !== 670 || normalizePositiveInteger(character.stationID || character.structureID)) return { success: false, reason: "not-a-capsule-in-space" };
+  if (Date.now() - Number(capsuleShelterAt.get(id) || 0) < 5 * 60_000) return { success: false, reason: "tried-recently" };
+  capsuleShelterAt.set(id, Date.now());
+  if (capsuleShelterAt.size > 5_000) capsuleShelterAt.delete(capsuleShelterAt.keys().next().value);
+  const current = getOperation(id);
+  if (current && ACTIVE_STATUSES.has(current.status)) {
+    if (current.kind === "relocate" || current.pending) return { success: false, reason: "already-moving" };
+    if (["combat", "sovereignty", "alliance-courier", "structure-deployment", "structure-procurement",
+      "structure-core-install", "structure-service-provision", "alliance-founding", "upgrade"].includes(current.kind)) {
+      return { success: false, reason: "protected-work" };
+    }
+    const stopped = stopOperation(bot.characterName);
+    if (!stopped.success) return { success: false, reason: "could-not-stop" };
+  }
+  const local = (worldData.getStationsForSystem(normalizePositiveInteger(character.solarSystemID)) || [])[0];
+  let stationID = normalizePositiveInteger(local && (local.stationID || local.itemID));
+  if (!stationID) {
+    try { stationID = normalizePositiveInteger(require("./playerBotEconomyRuntime").getHubStationIDForBot(bot)); } catch (_) { stationID = 0; }
+  }
+  if (!stationID) return { success: false, reason: "no-station" };
+  const result = startRelocation(bot.characterName, stationID);
+  if (result && result.success) record(result.operation, "In a capsule: docking to get out of harm's way and into a ship.");
+  return result || { success: false };
 }
 
 function pauseForCapacity(characterID, reason = "Playerbot work is queued to protect the game server.") {
@@ -8123,6 +8256,8 @@ module.exports = {
   archiveSupersededOperationRecord: archiveSupersededOperation,
   getDashboardOperationsForCharacters,
   boardShip,
+  boardSpareShip,
+  shelterCapsule,
   nextShipUpgrade,
   findUpgradeMarketStation,
   queueUpgradeForMarketCapacity,

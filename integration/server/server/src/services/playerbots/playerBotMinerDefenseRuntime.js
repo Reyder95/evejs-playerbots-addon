@@ -90,11 +90,26 @@ function callForHelp(bot, attacker, scene, operation, now = Date.now()) {
   return true;
 }
 
+function guarded(bot, details = {}) {
+  try {
+    if (deps.fleet().liveGuardFor(positive(bot && bot.characterID))) return true;
+    const escortID = positive(details && details.escortCharacterID);
+    if (!escortID) return false;
+    const characters = require("../character/characterState");
+    const here = characters.getCharacterRecord(positive(bot.characterID)) || {};
+    const escort = characters.getCharacterRecord(escortID) || {};
+    return positive(escort.solarSystemID) === positive(here.solarSystemID) &&
+      !positive(escort.stationID || escort.structureID) && positive(escort.shipTypeID) !== 670;
+  } catch (_) { return false; }
+}
+
 // The first hit: decide to fight or leave, and say so. Returns the action
 // recorded on the mining operation ("defend" or "retreat").
 function respond(bot, attacker, scene, operation, operationRuntime, details = {}) {
   const attackerEntityID = positive(attacker && attacker.itemID);
-  callForHelp(bot, attacker, scene, operation);
+  // An escort or fleet guard out in the system answers without being asked;
+  // a miner on its own calls for help.
+  if (!guarded(bot, details)) callForHelp(bot, attacker, scene, operation);
   let attached = null;
   try { attached = deps.space().getActorSpace(bot); } catch (_) { attached = null; }
   const fight = Boolean(attached && attached.entity && tankLeft(attached.entity) >= FLEE_TANK && armed(bot, attached));
@@ -125,4 +140,4 @@ function recallCombatDrones(bot) {
   }
 }
 
-module.exports = { FLEE_TANK, enabled, tankLeft, armed, respond, engage, recallCombatDrones, callForHelp, _testing: { lastCall, deps } };
+module.exports = { FLEE_TANK, enabled, tankLeft, armed, respond, engage, recallCombatDrones, callForHelp, guarded, _testing: { lastCall, deps } };

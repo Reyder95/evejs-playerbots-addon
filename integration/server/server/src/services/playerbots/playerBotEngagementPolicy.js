@@ -18,7 +18,9 @@ function decide(input, previous = {}, now) {
   if (state.hullDamage >= 0.20) return withdraw("structure-damage");
   if (tankLayer === "shield" && state.armorDamage >= 0.50) return withdraw("shield-tank-armor-damage");
   // A ship with guns or launchers fights on without drones.
-  if (!(Number(fit.weaponRange) > 0) && !(Math.max(fit.totalDrones || 0, input.deployed) > 0)) return withdraw("no-combat-drones");
+  // Online guns count even when no range could be read yet (charges still in
+  // the hold, a fresh fit): the combat step loads them before it fires.
+  if (!(Number(fit.weaponRange) > 0) && !(Number(input.guns) > 0) && !(Math.max(fit.totalDrones || 0, input.deployed) > 0)) return withdraw("no-combat-drones");
   if (fit.capacitorUsePerSecond > 0 && state.capacitorRatio < 0.15) return withdraw("active-capacitor-low");
   if (tank < 0.20) return withdraw("tank-critical");
   if (lowSince !== null && now - lowSince >= 3_000) return withdraw("tank-low-for-three-seconds");

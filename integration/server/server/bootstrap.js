@@ -511,6 +511,8 @@ async function bootWorld(options = {}) {
   try { require("./src/services/playerbots/playerBotStructureReadThrottle").install(); } catch (_) { /* stock behaviour */ }
   // Fight-back scans, kill chat and the brain's chat listener on their own beat.
   try { require("./src/services/playerbots/playerBotReactionLoop").install(); } catch (_) { /* reacts on director steps only */ }
+  // Achievements are off: thousands of bots fed the catalog for nothing (see the module).
+  try { require("./src/services/playerbots/playerBotAchievementsOff").install(); } catch (_) { /* stock achievements */ }
   const playerBotSpaceRuntime = require("./src/services/playerbots/playerBotSpaceRuntime");
   const unregisterPlayerBotSpaceShutdown = database.registerShutdownHook(
     "playerbot-space-actors",

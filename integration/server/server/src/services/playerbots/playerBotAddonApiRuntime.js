@@ -321,6 +321,10 @@ function createPlayerBotAddonApiRuntime(options = {}) {
       }
       return;
     }
+    if (request.method === "GET" && url.pathname === "/v1/dashboard/industry-catalog") {
+      sendJson(response, 200, require("./playerBotIndustryChainRuntime").buildCatalog());
+      return;
+    }
     if (request.method === "GET" && url.pathname === "/v1/dashboard/war-economy") {
       const economy = require("./playerBotWarEconomyRuntime").overview();
       let gangs = [];

@@ -57,16 +57,23 @@ function primaryKind(bot) {
   return SPECIALTY_KIND[String(bot && bot.specialty || "").toLowerCase()] || "mining";
 }
 
-// Dashboard priorities win; without them, the brain's corp strategy.
-function corporationKinds(corporationID, readPriorities, brain) {
+// The corporation's standing orders lead (playerBotCorpOrdersRuntime), then
+// its dashboard priorities; without those, the brain's corp strategy.
+function corporationKinds(corporationID, readPriorities, brain, readOrders = defaultOrderKinds) {
+  let kinds = [];
+  try { kinds = readOrders(corporationID) || []; } catch (_) { kinds = []; }
   try {
     const priorities = readPriorities(corporationID);
     let ids = (priorities && priorities.priorityIDs) || [];
     if (!ids.length && brain) ids = brain.corporationPriorities(corporationID) || [];
-    return ids.flatMap((id) => PRIORITY_KINDS[id] || []);
+    return [...kinds, ...ids.flatMap((id) => PRIORITY_KINDS[id] || [])];
   } catch (_) {
-    return [];
+    return kinds;
   }
+}
+
+function defaultOrderKinds(corporationID) {
+  try { return require("./playerBotCorpOrdersRuntime").workKinds(corporationID); } catch (_) { return []; }
 }
 
 function brainBridge() {
@@ -79,7 +86,7 @@ function workOrder(bot, options = {}) {
     ((id) => require("./playerBotCorporationPriorities").getCorporationPriorities(id));
   const brain = options.brain === undefined ? brainBridge() : options.brain;
   const primary = primaryKind(bot);
-  const ordered = [...new Set([primary, ...corporationKinds(bot && bot.corporationID, readPriorities, brain), ...DEFAULT_ORDER])];
+  const ordered = [...new Set([primary, ...corporationKinds(bot && bot.corporationID, readPriorities, brain, options.readOrders), ...DEFAULT_ORDER])];
   // The brain's pick for a bot near players leads, then the usual order.
   let suggested = null;
   try { suggested = brain && brain.preferredWork(bot && bot.characterID); } catch (_) { suggested = null; }

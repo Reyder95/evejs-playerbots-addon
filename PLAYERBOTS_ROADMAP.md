@@ -2334,3 +2334,13 @@ have, so every invitation failed after it was recorded. It now uses
 `Handle_UpdateApplicationOffer`, the handler EveJS provides and the
 recruitment code already uses, with the same arguments.
 
+## December 2026 — security response, standing orders, HQ stewards, industry queue (delivered; live proof open)
+
+- Fleet duty fights through the shared combat step; CONCORD hulls count guns; guards on grid only, replaced on loss.
+- Standing orders (max 3) replace corporation specialties; every job staffed; hourly brain review; raids (low/null or war).
+- HQ steward: Take Control of structure guns, hangar tidying, propaganda.
+- Chat: audience gating, corp speech standards first, o7 limits, brain game tools (fleet up, location, refit, go home); model pinning.
+- Achievements off.
+- Industry tab and build queue (dropdowns, whole fits, player corporations, brain industry pass).
+- Live proof open: security pilots firing (combat step log lines), steward gun control on a structure, fleet-up into a new fleet, job-mix settling time on a 25k roster.
+

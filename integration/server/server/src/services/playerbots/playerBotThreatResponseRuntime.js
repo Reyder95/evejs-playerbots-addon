@@ -113,7 +113,16 @@ async function handleIncomingThreat(payload, dependencies = {}) {
   // Fleet duty answers its own attackers: combat and escort pilots shoot back,
   // and every pilot stays with its fleet commander instead of running home.
   if (operation && operation.kind === "fleet-duty" && ["active", "holding"].includes(operation.status)) {
-    require("./playerBotFleetCommandRuntime").noteIncomingThreat(bot.characterID, attackerEntityID);
+    const fleets = require("./playerBotFleetCommandRuntime");
+    fleets.noteIncomingThreat(bot.characterID, attackerEntityID);
+    // A fleet with its guard out on grid handles it without a word; one
+    // without asks for help in corp chat and local, with where it is.
+    if (!fleets.liveGuardFor(bot.characterID)) {
+      try {
+        const defense = dependencies.minerDefense || require("./playerBotMinerDefenseRuntime");
+        if (defense.enabled()) defense.callForHelp(bot, attacker, payload.scene, operation);
+      } catch (_) { /* the fleet fights on */ }
+    }
     wake(bot.characterID);
     return { handled: true, action: "fleet-duty-wake", attackerEntityID };
   }

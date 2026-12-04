@@ -486,6 +486,17 @@ function getConfiguredCapital() {
   return Number.isFinite(configured) && configured >= 0 ? configured : DEFAULT_STARTING_CAPITAL;
 }
 
+// A pilot that took up another job in its corporation gets the skill profile
+// of that job, the same way a new pilot of that specialty is set up.
+function reprofileForSpecialty(bot) {
+  const raised = applySkillProfile(bot);
+  const state = readState();
+  const key = String(bot.characterID);
+  state.bots[key] = { ...(state.bots[key] || {}), skillProfileVersion: SKILL_PROFILE_VERSION, reprofiledFor: bot.specialty };
+  saveState(state);
+  return raised;
+}
+
 async function provisionRoster(bots = []) {
   const { yieldToEventLoop } = require("./playerBotWorkBudget");
   const state = readState();
@@ -579,4 +590,5 @@ module.exports = {
   getProvisioningRecord,
   reconcileManagedCorporationMemberLimits,
   provisionRoster,
+  reprofileForSpecialty,
 };

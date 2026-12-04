@@ -2354,7 +2354,11 @@ async function advance(operation, bot, kit) {
         return kit.block(operation, "review", `Required Quantum Core ${operation.coreItemID || operation.coreTypeID} is not aboard; refusing to anchor an incomplete structure package.`);
       }
     }
-    const selected = chooseDeploymentOffset(bot, operation.typeID);
+    // A refinery goes to a free moon first, so it can pull moon ore.
+    let moonStep = null;
+    try { moonStep = require("./playerBotMoonMiningRuntime").deploymentStep(operation, bot, kit); } catch (_) { moonStep = null; }
+    if (moonStep && moonStep.wait) return moonStep.wait;
+    const selected = (moonStep && moonStep.selected) || chooseDeploymentOffset(bot, operation.typeID);
     if (!selected.success) {
       const excludedTargets = Array.isArray(operation.deploymentRepositionTargetIDs)
         ? operation.deploymentRepositionTargetIDs

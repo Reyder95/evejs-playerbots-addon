@@ -105,14 +105,17 @@ function maxLevelFor(bot, character, kind) {
   return 1;
 }
 
-function getPlan(bot, character, operations, requestedKind = null) {
+// options.anyJob: a pilot of any job may take a mission its ship can run
+// (the director's job of last resort).
+function getPlan(bot, character, operations, requestedKind = null, options = {}) {
   if (!bot || !character?.shipID || Number(character.shipTypeID) === 670) return null;
   const now = Date.now();
   const id = Number(bot.characterID);
   if ((recentAttempts.get(id) || 0) > now) return null;
   const choices = bot.specialty === "security" ? ["security"] :
     bot.specialty === "trade" ? (id % 2 ? ["transport", "mining"] : ["mining", "transport"]) :
-    bot.specialty === "industry" ? ["mining", "transport"] : [];
+    bot.specialty === "industry" ? ["mining", "transport"] :
+      options.anyJob === true ? ["security", "mining", "transport"] : [];
   const kinds = requestedKind ? [requestedKind] : choices;
   if (!kinds.length || (!requestedKind && process.env.EVEJS_PLAYER_BOTS_AGENT_MISSIONS_ENABLED === "0")) return null;
   setBounded(recentAttempts, id, now + SEARCH_COOLDOWN + id % 10_000);

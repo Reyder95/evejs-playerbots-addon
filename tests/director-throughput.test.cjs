@@ -23,11 +23,11 @@ test("director: a batch that spent its time waiting does not throttle the next",
   assert.ok(ids.length >= 16, `planned ${ids.length}`);
 });
 
-test("director: server lag halves the batch, never below 5", () => {
+test("director: server lag halves the batch, never below 10", () => {
   const planner = createPlanner({ random: () => 0.5 });
   const calm = createPlanner({ random: () => 0.5 }).plan(snapshot()).length;
   const busy = planner.plan(snapshot({ load: { eventLoopP95Ms: 5_000 } })).length;
-  assert.ok(busy <= Math.ceil(calm / 2) && busy >= 5, `calm ${calm} busy ${busy}`);
+  assert.ok(busy <= Math.ceil(calm / 2) && busy >= 10, `calm ${calm} busy ${busy}`);
 });
 
 test("director: the corporation with fewer pilots working goes first", () => {
@@ -35,6 +35,24 @@ test("director: the corporation with fewer pilots working goes first", () => {
   const ids = planner.plan(snapshot({ rosterByCorp: { 10: 1500, 20: 1500 }, workingByCorp: { 10: 900, 20: 100 } }));
   const corp20 = ids.filter((id) => id > 1500).length;
   assert.equal(corp20, ids.length);
+});
+
+test("director: idle pilots near a player go first, right after the urgent ones", () => {
+  const planner = createPlanner({ random: () => 0.5 });
+  const snap = snapshot();
+  snap.idle = snap.idle.map((bot) => (bot.id >= 2990 ? { ...bot, near: true } : bot));
+  const ids = planner.plan(snap);
+  for (let id = 2990; id <= 3000; id += 1) assert.ok(ids.includes(id), `near pilot ${id} not chosen`);
+  assert.deepEqual(ids.slice(0, 11), Array.from({ length: 11 }, (_, i) => 2990 + i));
+});
+
+test("director: every idle pilot is tried within 10 minutes, at least 10 a tick", () => {
+  const { FILL_SECONDS } = require(path.join(dir, "playerBotDirectorPlanner.js"));
+  assert.equal(FILL_SECONDS, 600);
+  const planner = createPlanner({ random: () => 0.5 });
+  const few = snapshot();
+  few.idle = few.idle.slice(0, 40);
+  assert.equal(planner.plan(few).length, 10);
 });
 
 test("threat sighting: weak or alone flees a big ship; an outgunning fleet engages; highsec neutrals are watched", () => {

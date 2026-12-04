@@ -526,6 +526,7 @@ a.pill:hover { filter: brightness(1.12); }
 .corp-tabs > div { display: none; }
 .corp-tabs[data-active="overview"] > .tab-overview,
 .corp-tabs[data-active="pilots"] > .tab-pilots,
+.corp-tabs[data-active="skins"] > .tab-skins,
 .corp-tabs[data-active="logo"] > .tab-logo,
 .corp-tabs[data-active="log"] > .tab-log { display: block; }
 

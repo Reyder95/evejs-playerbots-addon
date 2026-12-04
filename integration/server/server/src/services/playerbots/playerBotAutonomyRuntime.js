@@ -24,6 +24,36 @@ const ROLE_CAPABILITY_GAPS = Object.freeze({
 
 let durableScheduler = null;
 let activeAutonomyCycle = null;
+
+// The scheduler's request queue can fill on a busy server ("Authority queue
+// is full", AUTHORITY_OVERLOADED). A step that could not be scheduled then
+// was simply lost: the route or job never moved again, which left bots
+// sitting at gates. Retry a refused schedule a few times with growing waits
+// (about 30 s in all) before giving up; the periodic repair below catches the rest.
+const overloadStats = { retried: 0, recovered: 0, gaveUp: 0 };
+function isOverloaded(error) {
+  return Boolean(error && (error.code === "AUTHORITY_OVERLOADED" || /queue is full/i.test(String(error.message || ""))));
+}
+async function withOverloadRetry(call, attempts = 6) {
+  let lastError = null;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      const result = await call();
+      if (attempt > 0) overloadStats.recovered += 1;
+      return result;
+    } catch (error) {
+      if (!isOverloaded(error)) throw error;
+      lastError = error;
+      overloadStats.retried += 1;
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, Math.min(10_000, 500 * 2 ** attempt) + Math.floor(Math.random() * 250));
+        if (timer.unref) timer.unref();
+      });
+    }
+  }
+  overloadStats.gaveUp += 1;
+  throw lastError;
+}
 const activeAutonomyChunks = new Map();
 const activeDirectorThinkWakes = new Map();
 let directorAssignmentBatchPromise = null;
@@ -316,12 +346,12 @@ async function scheduleNavigationTask(taskID, dueAtMs = Date.now() + 1000) {
     const pilotID = Math.trunc(Number(task.characterID || (task.payload && task.payload.characterID) || (task.provider && task.provider.characterID)) || 0);
     if (pilotID > 0 && urgentPilot(pilotID)) payload.urgent = true;
   } catch (_) { /* not urgent */ }
-  return durableScheduler.schedule({
+  return withOverloadRetry(() => durableScheduler.schedule({
     jobID: `playerbots:navigation:${normalizedTaskID}:${normalizedDueAtMs}`,
     type: NAVIGATION_JOB_TYPE,
     dueAtMs: normalizedDueAtMs,
     payload,
-  });
+  }));
 }
 
 async function ensureNavigationTask(taskID, dueAtMs = null) {
@@ -447,6 +477,13 @@ function releaseStalledRoute(task) {
 async function handleNavigationJob(job = {}) {
   const taskID = String(job && job.payload && job.payload.taskID || "").trim().toUpperCase();
   if (!taskID) return { processed: false, reason: "missing-task-id" };
+  // New hires are being created: no new travel leg starts until they are aboard.
+  try {
+    if (require("./playerBotHiringRuntime").isSeeding()) {
+      await scheduleNavigationTask(taskID, Date.now() + 20_000);
+      return { processed: false, reason: "paused-for-hiring" };
+    }
+  } catch (_) { /* no hiring */ }
   const tasks = require("./playerBotTaskRuntime");
   const queuedTask = tasks.getTask(taskID);
   const stalled = await releaseStalledRouteDurable(queuedTask);
@@ -590,7 +627,7 @@ function createIndustryCycleStepJob(characterID, dueAtMs = Date.now() + 1000) {
 
 async function scheduleIndustryCycleStep(characterID, dueAtMs = Date.now() + 1000) {
   if (!durableScheduler) throw new Error("PLAYERBOT_SCHEDULER_NOT_BOUND");
-  return durableScheduler.schedule(createIndustryCycleStepJob(characterID, dueAtMs));
+  return withOverloadRetry(() => durableScheduler.schedule(createIndustryCycleStepJob(characterID, dueAtMs)));
 }
 
 async function ensureIndustryCycleStep(characterID, dueAtMs = null) {
@@ -908,6 +945,34 @@ function summarizeSpecialties(bots, piSummary, tradeSummary, industrySummary) {
 
 const PENDING_CYCLES_CHECK_MS = 30 * 60_000;
 let lastPendingCyclesCheckAt = 0;
+const pendingNavigationCheckMs = () => Math.max(60_000, Number(typeof process !== "undefined" && process.env.EVEJS_PLAYER_BOTS_ROUTE_REPAIR_MS) || 3 * 60_000);
+let lastNavigationRepair = null;
+let navigationRepairTimer = null;
+let navigationRepairRunning = false;
+// Routes left without a wake-up job (a refused schedule, a lost lease) are
+// re-queued every few minutes on their own timer; before, only a restart did that.
+async function repairNavigation() {
+  if (!durableScheduler || navigationRepairRunning) return null;
+  navigationRepairRunning = true;
+  try {
+    const repaired = await ensurePendingNavigationTasks();
+    lastNavigationRepair = { at: new Date().toISOString(), ...repaired };
+    if (repaired.scheduled > 0) {
+      require("../../utils/logger").warn(`[PlayerBots] Re-queued ${repaired.scheduled} route(s) that had no next step (of ${repaired.pending} queued).`);
+    }
+    return repaired;
+  } catch (error) {
+    lastNavigationRepair = { at: new Date().toISOString(), error: String(error && error.message || error).slice(0, 200) };
+    return null;
+  } finally {
+    navigationRepairRunning = false;
+  }
+}
+function startNavigationRepair() {
+  if (navigationRepairTimer) return;
+  navigationRepairTimer = setInterval(() => { repairNavigation().catch(() => {}); }, pendingNavigationCheckMs());
+  if (navigationRepairTimer.unref) navigationRepairTimer.unref();
+}
 
 
 async function releaseStalledRouteDurable(task) {
@@ -1977,11 +2042,16 @@ module.exports = {
       throw new TypeError("playerbot autonomy requires a durable scheduler");
     }
     durableScheduler = scheduler;
+    startNavigationRepair();
   },
   getBoundDurableScheduler() {
     return durableScheduler;
   },
+  schedulingHealth: () => ({ overload: { ...overloadStats }, lastNavigationRepair }),
+  repairNavigation,
+  _testingOverload: { withOverloadRetry, isOverloaded },
   unbindDurableScheduler(scheduler) {
     if (durableScheduler === scheduler) durableScheduler = null;
+    if (!durableScheduler && navigationRepairTimer) { clearInterval(navigationRepairTimer); navigationRepairTimer = null; }
   },
 };

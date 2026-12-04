@@ -197,12 +197,66 @@ function recordCompletedOperation(operation) {
 // Lower ranks are considered first. Corporations without priorities rank
 // every pilot 0, which leaves the director's normal order unchanged. The ship
 // type is asked for only when the ship-upgrade priority decides the rank.
+// Priorities share the director's attention by rank: the first gets the
+// most (weight n, then n-1, ...), so a priority that has had less than its
+// share of finished work comes first, and the top priority leads over time
+// instead of every priority taking turns equally. Without dashboard
+// priorities, the corporation's standing orders imply them
+// (playerBotCorpOrdersRuntime.priorityIDs).
+function rankedPriorities(corporationID) {
+  const configured = configuredEntry(corporationID);
+  let list;
+  if (configured) list = getCorporationPriorities(corporationID).priorities;
+  else {
+    let ids = [];
+    try { ids = require("./playerBotCorpOrdersRuntime").priorityIDs(corporationID) || []; } catch (_) { ids = []; }
+    list = ids.filter((id) => Object.hasOwn(PRIORITIES, id)).map((id) => ({ id, completedTasks: 0 }));
+  }
+  const n = list.length;
+  return list.map((entry, index) => ({ id: entry.id, index, completedTasks: entry.completedTasks, share: entry.completedTasks / (n - index) }))
+    .sort((left, right) => left.share - right.share || left.index - right.index);
+}
+
+// Until a corporation's combat pilots are seeded with combat ships (90% of
+// them flying one), its security and piracy pilots are looked at first, so
+// their ship and fit upgrades come before anyone else's.
+const SEED_SHARE = 0.9;
+const SEED_CACHE_MS = 10 * 60_000;
+const NON_COMBAT_GROUPS = new Set([29, 237, 463, 543, 1283, 28, 380, 513, 902, 941, 883, 1202]);
+const seededCache = new Map(); // corporationID -> seeded
+let seededAt = 0;
+// One pass over the roster for every corporation at once, every 10 minutes.
+function combatSeeded(corporationID, now = Date.now()) {
+  const id = Math.trunc(Number(corporationID) || 0);
+  if (now - seededAt >= SEED_CACHE_MS) {
+    seededAt = now;
+    seededCache.clear();
+    try {
+      const runtime = require("./playerBotRuntime");
+      const roster = typeof runtime.getPlanningRoster === "function" ? runtime.getPlanningRoster() : runtime.listBots();
+      const characters = require("../character/characterState");
+      const registry = require("../inventory/itemTypeRegistry");
+      const tally = new Map(); // corporationID -> [pilots, armed]
+      for (const bot of roster) {
+        if (!["security", "piracy"].includes(bot.specialty)) continue;
+        const corp = Math.trunc(Number(bot.corporationID) || 0);
+        const row = tally.get(corp) || [0, 0];
+        row[0] += 1;
+        const typeID = Math.trunc(Number((characters.getCharacterRecord(Number(bot.characterID)) || {}).shipTypeID) || 0);
+        const groupID = typeID ? Math.trunc(Number((registry.resolveItemByTypeID(typeID) || {}).groupID) || 0) : 0;
+        if (typeID && typeID !== 670 && groupID && !NON_COMBAT_GROUPS.has(groupID)) row[1] += 1;
+        tally.set(corp, row);
+      }
+      for (const [corp, [pilots, armed]] of tally) seededCache.set(corp, pilots === 0 || armed / pilots >= SEED_SHARE);
+    } catch (_) { /* treated as seeded */ }
+  }
+  return seededCache.has(id) ? seededCache.get(id) : true;
+}
+
 function getDirectorSpecialtyRank(corporationID, specialty, getShipTypeID = () => 0) {
-  if (!configuredEntry(corporationID)) return 0;
-  const priorities = getCorporationPriorities(corporationID);
-  const ordered = priorities.priorities
-    .map((entry, index) => ({ id: entry.id, index, completedTasks: entry.completedTasks }))
-    .sort((left, right) => left.completedTasks - right.completedTasks || left.index - right.index);
+  if (["security", "piracy"].includes(String(specialty || "").toLowerCase()) && !combatSeeded(corporationID)) return -1;
+  const ordered = rankedPriorities(corporationID);
+  if (!ordered.length) return 0;
   const normalizedSpecialty = String(specialty || "").trim().toLowerCase();
   const matchIndex = ordered.findIndex((entry) => SPECIALTY_PRIORITY_IDS[entry.id]?.has(normalizedSpecialty));
   if (matchIndex < 0) return (ordered.length + 1) * 2;
@@ -216,5 +270,5 @@ function listPriorityOptions() {
 }
 
 module.exports = {
-  _testing: { reset: () => { cachedState = null; repo = null; }, setRepo: (value) => { repo = value; cachedState = null; } },
+  _testing: { combatSeeded, rankedPriorities, seededCache, reset: () => { cachedState = null; repo = null; seededCache.clear(); seededAt = 0; }, setRepo: (value) => { repo = value; cachedState = null; } },
   getCorporationPriorities, getDirectorSpecialtyRank, listPriorityOptions, recordCompletedOperation, recordCompletedTask, setCorporationPriorities };
