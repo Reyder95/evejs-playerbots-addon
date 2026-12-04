@@ -136,8 +136,11 @@ function deliverToRoom(roomName, characterID, message) {
 }
 
 function localRoomName(session) {
-  if (session && session._playerBotLocalRoom) return session._playerBotLocalRoom;
-  try { return deps.channelRules().getLocalChatRoomNameForSession(session); } catch (_) { return ""; }
+  try {
+    const live = deps.channelRules().getLocalChatRoomNameForSession(session);
+    if (live) return live;
+  } catch (_) {}
+  return (session && session._playerBotLocalRoom) || "";
 }
 
 function speak(bot, text, options = {}) {

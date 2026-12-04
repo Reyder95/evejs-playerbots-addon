@@ -8,12 +8,14 @@
 // so in those systems bots undock, fly their trips and stay connected
 // between steps.
 //
-// The budget follows the server's headroom: it grows while the game loop is
-// quick and memory is low, and shrinks at once when the loop slows past
-// EVEJS_PLAYER_BOTS_LIVE_MAX_P95_MS or the heap passes
-// EVEJS_PLAYER_BOTS_LIVE_MAX_HEAP_PERCENT. Systems already live are kept
-// while they still qualify, so bots do not flip between live and paper.
-// Off unless EVEJS_PLAYER_BOTS_LIVE_BUDGET is set (only a player's area is live).
+// The budget follows the server's headroom up to the configured ceiling: it
+// starts at the configured budget (capped by maxOnline), shrinks at once when
+// the loop slows past EVEJS_PLAYER_BOTS_LIVE_MAX_P95_MS or the heap passes
+// EVEJS_PLAYER_BOTS_LIVE_MAX_HEAP_PERCENT, and recovers back up to the
+// configured ceiling once load drops. Systems already live are kept while they
+// still qualify, so bots do not flip between live and paper.
+// Off unless EVEJS_PLAYER_BOTS_LIVE_BUDGET (or the dashboard's liveBudget) is
+// set above 0: only a player's area is live.
 
 const { monitorEventLoopDelay } = require("node:perf_hooks");
 const v8 = require("node:v8");
@@ -28,7 +30,7 @@ try {
   histogram.enable();
 } catch (_) { histogram = null; }
 
-const state = { target: null, chosen: new Set(), at: 0, computing: false, last: null };
+const state = { target: null, chosen: new Set(), at: 0, computing: false, last: null, lastConfiguredStart: null };
 
 function envNumber(name, fallback, min, max) {
   const raw = process.env[name];
@@ -38,7 +40,13 @@ function envNumber(name, fallback, min, max) {
 // Off by default: out of sight, bots work on paper (simulated) and only a
 // player's area is live. A budget keeps busy systems live with nobody watching,
 // which on a busy server left pilots docked and connected, waiting for steps.
-const startBudget = () => envNumber("EVEJS_PLAYER_BOTS_LIVE_BUDGET", 0, 0, 25_000);
+const startBudget = () => {
+  try {
+    const configured = Number(require("./playerBotConfigurationRuntime").getSettings().liveBudget);
+    if (Number.isFinite(configured)) return Math.max(0, Math.min(25_000, Math.trunc(configured)));
+  } catch (_) {}
+  return envNumber("EVEJS_PLAYER_BOTS_LIVE_BUDGET", 0, 0, 25_000);
+};
 const maxP95 = () => envNumber("EVEJS_PLAYER_BOTS_LIVE_MAX_P95_MS", 600, 50, 10_000);
 const maxHeap = () => envNumber("EVEJS_PLAYER_BOTS_LIVE_MAX_HEAP_PERCENT", 78, 30, 95);
 const enabled = () => startBudget() > 0;
@@ -57,11 +65,15 @@ function readLoad() {
   return { p95: Math.round(p95), heapPercent: Math.round((heap.used_heap_size / heap.heap_size_limit) * 100) };
 }
 
-// The next budget from the last one and the load.
+// The next budget from the last one and the load, bounded by the configured
+// ceiling and maxOnline.
 function nextTarget(current, load, limits) {
-  const cap = Math.max(MIN_TARGET, limits.maxOnline);
-  if (current === null || current === undefined) return Math.min(limits.start, cap);
-  if (load.p95 > limits.maxP95 || load.heapPercent > limits.maxHeap) return Math.max(MIN_TARGET, Math.floor(current * 0.7));
+  const configuredStart = Math.max(0, Math.trunc(Number(limits.start) || 0));
+  if (configuredStart <= 0) return 0;
+  const cap = Math.max(1, Math.min(configuredStart, Math.max(1, Math.trunc(Number(limits.maxOnline) || 1))));
+  const floor = Math.min(MIN_TARGET, cap);
+  if (current === null || current === undefined) return cap;
+  if (load.p95 > limits.maxP95 || load.heapPercent > limits.maxHeap) return Math.max(floor, Math.floor(Math.min(cap, current) * 0.7));
   if (load.p95 < limits.maxP95 / 3 && load.heapPercent < limits.maxHeap - 10) return Math.min(cap, Math.ceil(current * 1.15) + 10);
   return Math.min(cap, current);
 }
@@ -85,8 +97,9 @@ function chooseSystems(countsBySystem, target, previous = EMPTY) {
 function workingBySystem() {
   const counts = new Map();
   const characters = require("../character/characterState");
+  const readChar = characters.peekCharacterRecord || characters.readSharedCharacterRecord || characters.getCharacterRecord;
   for (const id of require("./playerBotSpaceRuntime").workingIDs()) {
-    const record = characters.getCharacterRecord(id) || {};
+    const record = (typeof readChar === "function" ? readChar(id) : null) || {};
     const systemID = Math.trunc(Number(record.solarSystemID) || 0);
     if (systemID > 0) counts.set(systemID, (counts.get(systemID) || 0) + 1);
   }
@@ -103,10 +116,23 @@ function recompute(now = Date.now()) {
   state.last = { at: new Date(now).toISOString(), ...load, target: state.target, systems: chosen.size, pilots: covered, workingSystems: counts.size };
 }
 
-// The live-budget systems; recomputed at most once a minute.
+// The live-budget systems; recomputed at most once a minute or immediately
+// when the configured liveBudget setting changes.
 function systems(now = Date.now()) {
-  if (!enabled()) return EMPTY;
-  if (state.computing || now - state.at < REFRESH_MS) return state.chosen;
+  const currentStart = startBudget();
+  if (currentStart <= 0) {
+    if (state.chosen.size > 0) state.chosen = new Set();
+    state.target = 0;
+    state.lastConfiguredStart = 0;
+    return EMPTY;
+  }
+  const configChanged = state.lastConfiguredStart !== null && state.lastConfiguredStart !== currentStart;
+  if (configChanged) {
+    state.target = null;
+    state.at = 0;
+  }
+  state.lastConfiguredStart = currentStart;
+  if (state.computing || (!configChanged && now - state.at < REFRESH_MS)) return state.chosen;
   state.computing = true;
   state.at = now;
   try { recompute(now); } catch (error) { state.last = { ...(state.last || {}), error: String(error.message || error).slice(0, 200) }; }
@@ -118,4 +144,4 @@ function stats() {
   return { enabled: enabled(), ...(state.last || {}), target: state.target };
 }
 
-module.exports = { systems, stats, enabled, _testing: { nextTarget, chooseSystems, state, reset: () => { state.target = null; state.chosen = new Set(); state.at = 0; state.last = null; } } };
+module.exports = { systems, stats, enabled, _testing: { nextTarget, chooseSystems, state, reset: () => { state.target = null; state.chosen = new Set(); state.at = 0; state.last = null; state.lastConfiguredStart = null; } } };

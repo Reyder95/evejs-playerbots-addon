@@ -74,7 +74,9 @@ function positive(value) {
 }
 
 function record(id) {
-  return deps.characters().getCharacterRecord(positive(id)) || {};
+  const chars = deps.characters();
+  const readChar = chars.peekCharacterRecord || chars.readSharedCharacterRecord || chars.getCharacterRecord;
+  return (typeof readChar === "function" ? readChar(positive(id)) : null) || {};
 }
 
 function systemOf(id) {
@@ -123,9 +125,10 @@ function roleOfDocked(bot) {
 function available(bot) {
   if (!bot || !["security", "piracy"].includes(bot.specialty) || bot.status === "paused" || bot.autonomyPaused === true) return false;
   if (memberOf.has(positive(bot.characterID))) return false;
-  const job = deps.operations().getOperation(bot.characterID);
+  const ops = deps.operations();
+  const job = typeof ops.peekOperation === "function" ? ops.peekOperation(bot.characterID) : ops.getOperation(bot.characterID);
   if (job && ["active", "holding"].includes(job.status) && !(job.kind === "combat" && !job.defensiveTargetID)) return false;
-  try { return deps.operations().hasRoleShipFit(bot, bot.specialty === "piracy" ? "piracy" : "security", { allowPartialDrones: true }); } catch (_) { return false; }
+  try { return ops.hasRoleShipFit(bot, bot.specialty === "piracy" ? "piracy" : "security", { allowPartialDrones: true }); } catch (_) { return false; }
 }
 
 function online(bot, roster) {
@@ -237,7 +240,14 @@ function maintain(now = Date.now()) {
     const alive = gang.members.filter((member) => !member.lost);
     if (alive.length < 2) { disband(gang, "too few pilots left"); continue; }
     const roaming = gang.purpose === "patrol" || gang.purpose === "raid";
-    if (!gang.retreating && now - gang.lastEnemyAt > IDLE_DISBAND_MS && !roaming) disband(gang, "nothing to fight");
+    if (gang.retreating) {
+      const ops = deps.operations();
+      const anyRunning = alive.some((m) => {
+        const op = typeof ops.peekOperation === "function" ? ops.peekOperation(m.id) : ops.getOperation(m.id);
+        return op && op.kind === "gang" && ["active", "holding"].includes(op.status);
+      });
+      if (!anyRunning || now - gang.lastEnemyAt > 90_000) disband(gang, "retreat finished");
+    } else if (now - gang.lastEnemyAt > IDLE_DISBAND_MS && !roaming) disband(gang, "nothing to fight");
     else if (roaming && now - gang.createdAt > 3 * IDLE_DISBAND_MS && now - gang.lastEnemyAt > IDLE_DISBAND_MS) disband(gang, `${gang.purpose} over`);
   }
   const runtime = deps.bots();
@@ -286,6 +296,7 @@ function maintain(now = Date.now()) {
     try { watched = require("./playerBotQuietTravelRuntime").playerSystems(); } catch (_) { watched = new Set(); }
     if (!home || !watched.has(home)) continue;
     lastPatrol.set(corporationID, now);
+    if (lastPatrol.size > 5_000) lastPatrol.delete(lastPatrol.keys().next().value);
     if (home && form(corporationID, "patrol", home)) formed += 1;
   }
 }
@@ -359,6 +370,21 @@ function isEnemy(gang, session) {
   const corp = positive(session.corporationID || session.corpid);
   if (!corp || corp === gang.corporationID) return false;
   const id = positive(session.characterID || session.charid);
+  const sysID = positive(session.solarsystemid2 || session.solarsystemid || gang.targetSystemID || gang.systemID);
+  let highsec = false;
+  try {
+    const sec = Number((deps.worldData().getSolarSystemByID(sysID) || {}).security);
+    highsec = Number.isFinite(sec) && sec >= 0.45;
+  } catch (_) { highsec = false; }
+  let atWar = false;
+  try { atWar = deps.grievance().atWar(gang.corporationID, corp) === true; } catch (_) { atWar = false; }
+  if (atWar) return true;
+  if (highsec) {
+    try {
+      const cw = require("../security/crimewatchState");
+      return cw.isCharacterCriminal(id) === true || cw.isCharacterSuspect(id) === true;
+    } catch (_) { return false; }
+  }
   if (gang.targetCharacterID && id === gang.targetCharacterID) return true;
   // On a raid: the rival's pilots, where it is legal (low/null, or at war).
   if (gang.purpose === "raid" && gang.targetCorporationID && corp === gang.targetCorporationID) {
@@ -368,7 +394,6 @@ function isEnemy(gang, session) {
   }
   try { if (deps.grievance().isHostileCorporation(gang.corporationID, corp)) return true; } catch (_) { /* not hostile */ }
   try { if (deps.grievance().isHostileCharacter(gang.corporationID, id)) return true; } catch (_) { /* not hostile */ }
-  try { if (deps.grievance().atWar(gang.corporationID, corp)) return true; } catch (_) { /* no war */ }
   return false;
 }
 
