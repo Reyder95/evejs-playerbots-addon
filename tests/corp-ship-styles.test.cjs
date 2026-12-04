@@ -163,7 +163,7 @@ test("a styled fit is remembered as styled, and off-style pilots only switch to 
   // kept. Another maker's hull is never kept or restocked.
   assert.match(gm, /if \(current && !offMaker && \(!offStyle \|\| !styled\)\) \{/);
   assert.match(gm, /hullAllowed\(bot, role, rung\.hullTypeID\)\) return null;/);
-  assert.match(operations, /if \(options\.ignoreStyle !== true && Number\(character\.stationID \|\| character\.structureID\) > 0 &&\s+typeof styleAllowsHull === "function" && !styleAllowsHull\(bot, role, character\.shipTypeID\)\) return false;/);
+  assert.match(operations, /if \(options\.ignoreStyle !== true && Number\(character\.stationID \|\| character\.structureID\) > 0 &&\s+typeof styleAllowsHull === "function" && !styleAllowsHull\(bot, role, character\.shipTypeID\) &&\s+offMakerSwitchDue\(bot\)\) return false;/);
   assert.match(operations, /\.filter\(\(\{ item \}\) => styleAllowsHull\(bot, role, item\.typeID\)\)/);
   assert.match(operations, /return doctrineStep\(bot, role, 0, false, \{ maxTier: 5, styledOnly: true \}\);/);
   assert.match(gm, /const styled = typeof deps\.catalog\(\)\.styledPick === "function" \? deps\.catalog\(\)\.styledPick\(bot, role, \{ accept \}\) : null;/);
@@ -229,4 +229,16 @@ test("the brain bridge reports styles and applies only allowed picks", () => {
   const brain = fs.readFileSync(path.join(__dirname, "../addons/playerbots/brain/index.js"), "utf8");
   assert.match(brain, /known\.shipStyle\.canChoose === true/);
   assert.match(brain, /type: "corp-ship-style"/);
+});
+
+test("pilots already in another maker's hull switch over a day, each in its own slot", () => {
+  setup();
+  const start = 1_000_000_000_000;
+  stored["/_playerBotCorpShipStyles"] = { _strictSince: start };
+  styles._testing.reset();
+  const due = (at) => Array.from({ length: 200 }, (_, index) => styles.switchDue(140000000 + index, at)).filter(Boolean).length;
+  assert.ok(due(start) <= 5, "only a few at once");
+  const half = due(start + 12 * 3_600_000);
+  assert.ok(half > 60 && half < 140, `about half after 12 h (${half})`);
+  assert.equal(due(start + 24 * 3_600_000), 200, "everyone within a day");
 });

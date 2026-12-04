@@ -12,7 +12,9 @@
 //
 // At most `perIncident` (local defense setting, 4) responders per attacker,
 // nearest first, one call per victim and attacker every 60 s. Only pilots of
-// the victim's corporation answer. EVEJS_PLAYER_BOTS_CORP_HELP=0 turns it off.
+// the victim's corporation answer. They shoot only where it is lawful
+// (lawful(): no CONCORD for it); otherwise they stay out of it.
+// EVEJS_PLAYER_BOTS_CORP_HELP=0 turns it off.
 
 const CALL_COOLDOWN_MS = 60_000;
 const NEARBY_JUMPS = 2;
@@ -29,6 +31,9 @@ const deps = {
   worldData: lazy("../../space/worldData"),
   config: lazy("./playerBotLocalDefenseConfig"),
   logger: lazy("../../utils/logger"),
+  policy: lazy("./playerBotCombatPolicy"),
+  crimewatch: lazy("../security/crimewatchState"),
+  wars: lazy("../corporation/warRuntimeState"),
   now: () => Date.now(),
   later: (fn, ms) => { const timer = setTimeout(fn, ms); if (timer.unref) timer.unref(); return timer; },
 };
@@ -64,6 +69,23 @@ function jumpsBetween(fromSystemID, toSystemID) {
     const route = deps.space().findStargateRoute(fromSystemID, toSystemID);
     return route && route.success ? Math.max(0, route.systemIDs.length - 1) : Infinity;
   } catch (_) { return Infinity; }
+}
+
+// May this responder shoot the attacker without CONCORD coming for it?
+// Rats, low and null security, criminals and suspects, and war targets.
+function lawful(responder, attacker, scene) {
+  try {
+    const policy = deps.policy();
+    if (policy.isPirateNpc(attacker)) return true;
+    if (!attacker || !attacker.session) return false; // a navy, CONCORD or other NPC
+    const system = deps.worldData().getSolarSystemByID(positive(scene && scene.systemID)) || {};
+    if (Number.isFinite(Number(system.security)) && Number(system.security) < 0.45) return true;
+    const targetID = positive(policy.resolveEntityCharacterID(attacker));
+    if (!targetID) return false;
+    const crimes = deps.crimewatch();
+    if (crimes.isCharacterCriminal(targetID) === true || crimes.isCharacterSuspect(targetID) === true) return true;
+    return deps.wars().areCharactersLegalWarOpponents(positive(responder && responder.characterID), targetID) === true;
+  } catch (_) { return false; }
 }
 
 // Lock and fight now, and again a few times while the responder closes in
@@ -134,12 +156,12 @@ function request(victim, attacker, scene, options = {}) {
   }
   for (const bot of inSpace) {
     if (left <= 0) break;
-    if (!armed(bot)) continue;
+    if (!armed(bot) || !lawful(bot, attacker, scene)) continue;
     if (engageSoon(bot, attackerID)) { sent.inSpace.push(positive(bot.characterID)); left -= 1; }
   }
   for (const bot of docked) {
     if (left <= 0) break;
-    if (activeOperation(bot.characterID) || !armed(bot)) continue;
+    if (activeOperation(bot.characterID) || !armed(bot) || !lawful(bot, attacker, scene)) continue;
     try {
       const out = deps.space().undock(bot, { allowOverCapacityDeparture: true });
       if (!out || out.success === false) continue;
@@ -180,4 +202,4 @@ function request(victim, attacker, scene, options = {}) {
   return sent;
 }
 
-module.exports = { request, enabled, _testing: { deps, lastCall, jumpsBetween } };
+module.exports = { request, enabled, lawful, _testing: { deps, lastCall, jumpsBetween } };

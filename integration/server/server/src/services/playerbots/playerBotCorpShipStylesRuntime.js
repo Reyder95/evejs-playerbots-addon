@@ -189,6 +189,24 @@ function hullAllowed(corporationID, role, typeID) {
   return !makers.length || hullMatches(makers, typeID);
 }
 
+// Pilots already flying another maker's hull switch a few at a time: each
+// gets a slot within SWITCH_SPREAD_MS of the day the strict rule first ran
+// (kept across restarts), by its ID. A pilot that needs a ship anyway (a
+// loss, a rearm, an upgrade) takes the style at once.
+const SWITCH_SPREAD_MS = 24 * 60 * 60_000;
+function rolloutStart() {
+  const all = load();
+  if (!positive(all._strictSince)) { all._strictSince = Date.now(); save(); }
+  return positive(all._strictSince);
+}
+
+function switchDue(characterID, now = Date.now()) {
+  const id = positive(characterID);
+  let hash = 2166136261;
+  for (const char of String(id)) { hash ^= char.charCodeAt(0); hash = Math.imul(hash, 16777619) >>> 0; }
+  return now - rolloutStart() >= (hash % 1000) / 1000 * SWITCH_SPREAD_MS;
+}
+
 // Who set a job's style: "user", "brain", "race" (the interim default) or "".
 function sourceOf(corporationID, job = "combat") {
   const entry = corporationStyles(corporationID);
@@ -374,6 +392,7 @@ module.exports = {
   raceDefault,
   recentLosses,
   sourceOf,
+  switchDue,
   JOBS,
   MAKERS,
   WEAPONS,

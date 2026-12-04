@@ -340,6 +340,14 @@ async function advance(operation, bot, kit) {
     kit.record(operation, `At the market in ${operation.sourceStationID}: buying ${operation.items.length} kind(s) of goods for the hub.`);
     kit.save(operation);
   }
+  // A corporation stock haul picking up its own goods: no purchase.
+  if (operation.stage === "buy" && operation.stock && operation.stock.pickupOfficeStationID) {
+    const moved = require("./playerBotCorpShipStockRuntime").pickUp(operation, bot);
+    kit.record(operation, `Picked up ${moved} units of the corporation's goods at ${operation.sourceStationID}.`);
+    if (!moved) return kit.finish(operation, "Stock haul: the corporation's goods were no longer there; the run is called off.");
+    operation.stage = "load";
+    kit.save(operation);
+  }
   if (operation.stage === "buy") {
     const progressed = await buyNext(operation, bot, kit);
     if (progressed === "blocked") return undefined;
@@ -371,6 +379,11 @@ async function advance(operation, bot, kit) {
     inventory.unloadCargo(bot);
     operation.stage = "list";
     kit.save(operation);
+  }
+  if (operation.stage === "list" && operation.stock) {
+    // A corporation stock haul: into the corporation hangar at headquarters.
+    const moved = require("./playerBotCorpShipStockRuntime").deposit(operation, bot);
+    return kit.finish(operation, `Stock haul done: ${moved} units delivered to the corporation hangar at ${operation.hubStationID} (cost ${Number(operation.spent || 0).toFixed(2)} ISK).`);
   }
   if (operation.stage === "list" && operation.deal) {
     // A trade partner's order: handed to the buyer corporation, not listed.

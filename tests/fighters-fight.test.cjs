@@ -87,11 +87,14 @@ test("GM off: the corporation helps buy the doctrine ship; with nothing to pay, 
   assert.equal(reasons.get(9), "waiting at headquarters for a combat ship");
 });
 
-test("downtime: security patrols the belts where corp miners work, else camps a gate; pirates camp", () => {
+test("downtime: security patrols the belts where corp miners work, else camps a gate; pirates rotate camp, roam and rat", () => {
   const { chooseDowntimeAssignment } = loadRearm({ require: () => ({}), readSharedCharacterRecord: () => ({}), corpHeadquartersStation: () => 0,
     getCharacterWallet: () => ({}), minerPatrolSystem: () => ({ systemID: 30000005, stationID: 60000005 }) });
   assert.deepEqual({ ...chooseDowntimeAssignment(bot, {}) }, { kind: "combat", mode: "security", patrolSystemID: 30000005, patrolStationID: 60000005 });
-  assert.equal(chooseDowntimeAssignment({ ...bot, specialty: "piracy" }, {}).mode, "gate-camp");
+  const modes = new Set();
+  for (let id = 1; id <= 3; id += 1) modes.add(chooseDowntimeAssignment({ ...bot, characterID: id, specialty: "piracy" }, { hasRoleShipFit: () => true }).mode);
+  assert.deepEqual([...modes].sort(), ["gate-camp", "piracy", "security"], "pilots spread over the three");
+  for (let id = 1; id <= 3; id += 1) assert.notEqual(chooseDowntimeAssignment({ ...bot, characterID: id, specialty: "piracy" }, { hasRoleShipFit: () => false }).mode, "security", "no ratting fit: roam instead");
   const none = loadRearm({ require: () => ({}), readSharedCharacterRecord: () => ({}), corpHeadquartersStation: () => 0, getCharacterWallet: () => ({}) });
   assert.equal(none.chooseDowntimeAssignment(bot, {}).mode, "gate-camp");
 });
@@ -131,6 +134,11 @@ function loadHelp(roster, records, extra = {}) {
     worldData: () => ({ getStationsForSystem: () => [{ stationID: 60000001 }] }),
     logger: () => ({ info() {} }),
     later: () => null,
+    // Rats by default; a test of a pilot attacker passes its own legality.
+    policy: () => ({ isPirateNpc: (entity) => !entity.session, resolveEntityCharacterID: (entity) => Number(entity.characterID) || 0 }),
+    crimewatch: () => ({ isCharacterCriminal: (id) => (extra.criminals || []).includes(id), isCharacterSuspect: () => false }),
+    wars: () => ({ areCharactersLegalWarOpponents: () => false }),
+    ...(extra.deps || {}),
   });
   return { help, calls };
 }
@@ -181,4 +189,22 @@ test("empty guns are loaded from the hold or left alone, never triggered dry eve
   assert.match(body, /dryWeaponsUntil/);
   assert.match(body, /loadEmptyWeapons/);
   assert.ok(body.indexOf("loadedChargeOf(bot, shipID, item)") < body.indexOf("dogma.Handle_Activate"));
+});
+
+test("corp help never draws CONCORD: in highsec a pilot attacker is answered only when criminal, suspect or a war target", () => {
+  const roster = [
+    { characterID: 1, characterName: "victim", corporationID: 7, specialty: "mining" },
+    { characterID: 2, characterName: "a", corporationID: 7, specialty: "security" },
+  ];
+  const highsec = { deps: { worldData: () => ({ getStationsForSystem: () => [], getSolarSystemByID: () => ({ security: 0.9 }) }) } };
+  let loaded = loadHelp(roster, { 2: { solarSystemID: 30000001 } }, highsec);
+  let sent = loaded.help.request(roster[0], { itemID: 70, session: {}, characterID: 500 }, { systemID: 30000001 });
+  assert.deepEqual(sent.inSpace, [], "an unflagged pilot in highsec is left alone");
+  loaded = loadHelp(roster, { 2: { solarSystemID: 30000001 } }, { ...highsec, criminals: [500] });
+  sent = loaded.help.request(roster[0], { itemID: 71, session: {}, characterID: 500 }, { systemID: 30000001 });
+  assert.deepEqual(sent.inSpace, [2], "a criminal is fair game");
+  const lowsec = { deps: { worldData: () => ({ getStationsForSystem: () => [], getSolarSystemByID: () => ({ security: 0.3 }) }) } };
+  loaded = loadHelp(roster, { 2: { solarSystemID: 30000001 } }, lowsec);
+  sent = loaded.help.request(roster[0], { itemID: 72, session: {}, characterID: 500 }, { systemID: 30000001 });
+  assert.deepEqual(sent.inSpace, [2], "low security: no CONCORD");
 });

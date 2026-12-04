@@ -2796,6 +2796,12 @@ function styleAllowsHull(bot, role, typeID) {
   try { return require("./playerBotFitCatalogRuntime").hullAllowed(bot, role, typeID) !== false; } catch (_) { return true; }
 }
 
+// The switch to the corporation's makers is spread over a day
+// (playerBotCorpShipStylesRuntime.switchDue).
+function offMakerSwitchDue(bot) {
+  try { return require("./playerBotCorpShipStylesRuntime").switchDue(bot.characterID) === true; } catch (_) { return true; }
+}
+
 function nextShipUpgrade(bot, role = "mining", options = {}) {
   const character = getCharacterRecord(bot.characterID) || {};
   const currentHull = Number(character.shipTypeID) || 0;
@@ -3165,7 +3171,8 @@ function hasRoleShipFit(bot, role, options = {}) {
   // Docked, a fighter in a hull its corporation's style does not name is not
   // fit: it rearms into the style. In space it fights with what it has.
   if (options.ignoreStyle !== true && Number(character.stationID || character.structureID) > 0 &&
-      typeof styleAllowsHull === "function" && !styleAllowsHull(bot, role, character.shipTypeID)) return false;
+      typeof styleAllowsHull === "function" && !styleAllowsHull(bot, role, character.shipTypeID) &&
+      offMakerSwitchDue(bot)) return false;
   const candidateRungs = (typeof matchingRoleRungs === "function"
     ? matchingRoleRungs(bot, role, character.shipTypeID)
     : (SHIP_LADDER[role] || []).map(resolveShipLadderRung).filter((entry) => entry && Number(entry.hullTypeID) === Number(character.shipTypeID)))
@@ -6555,7 +6562,9 @@ function startTradeRun(botQuery, plan = null) {
     })),
     autonomous: true,
     ...(run.deal ? { deal: { ...run.deal } } : {}),
+    ...(run.stock ? { stock: { ...run.stock } } : {}),
   });
+  if (operation.stock) record(operation, `Corporation stock haul: fit ships and parts for corporation ${operation.stock.corporationID}'s headquarters ${operation.hubStationID}.`);
   if (operation.deal) record(operation, `Trade deal order ${operation.deal.orderID}: this run is a delivery to corporation ${operation.deal.buyer}'s headquarters, with an escort where one can be found.`);
   record(operation, `Trade run: buying ${operation.items.length} kind(s) of goods at ${operation.sourceStationID} for the hub ${operation.hubStationID}; spend limit ${operation.maxSpend.toFixed(2)} ISK.`);
   saveOperation(operation);

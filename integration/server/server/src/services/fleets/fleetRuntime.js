@@ -1795,6 +1795,15 @@ function inviteCharacter(session, fleetID, inviteeCharID, wingID, squadID, role,
   const bot = require("../playerbots/playerBotRuntime").listBots()
     .find((entry) => Number(entry.characterID) === normalizedInvitee);
   if (bot) {
+    // A bot takes invitations from its corporation, alliance and allies only
+    // (playerBotFleetUpRuntime.mayAcceptInvite); anyone else's lapses.
+    let allowed = true;
+    try { allowed = require("../playerbots/playerBotFleetUpRuntime").mayAcceptInvite(bot, inviterCharID) === true; } catch (_) { allowed = true; }
+    if (!allowed) {
+      clearInvite(normalizedInvitee);
+      log.info(`[Fleet] Playerbot ${normalizedInvitee} declined fleet ${fleet.fleetID} from ${inviterCharID} (not its corporation, alliance or ally).`);
+      return false;
+    }
     const actorSession = require("../playerbots/playerBotSpaceRuntime").getActorSession(bot);
     acceptInvite(actorSession, fleet.fleetID, getSessionShipTypeID(actorSession));
   }

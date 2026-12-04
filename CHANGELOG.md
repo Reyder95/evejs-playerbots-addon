@@ -5,6 +5,32 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **Ship stock at headquarters.** A bot corporation keeps one combat ship
+  for every 3 security and piracy pilots at its headquarters: its ship
+  style's best fit at tier 3 and at tier 2, with modules, drones and ammo.
+  Its industry chain builds what it can (and never sells that stock), and
+  its trade pilots haul the rest in: Jump Freighters first, Freighters (with
+  escort) only when the corporation has no Jump Freighter pilot. They
+  collect the corporation's own goods from its other offices, else buy at
+  the trade hub that stocks most of it nearest headquarters, with
+  corporation money (up to 30% of its wallet, 5 billion ISK at most a run,
+  one run per corporation every 2 hours). A pilot rearming at headquarters
+  takes a whole package it can fly from the stock and fits it, before GM
+  assistance (only when switched on) or a market trip.
+  `EVEJS_PLAYER_BOTS_CORP_STOCK=0` turns it off.
+- **No CONCORD for helpers.** Corp-mates answering a help call or a
+  structure alarm shoot only when it is lawful: rats, low and null
+  security, criminals and suspects, war targets. Otherwise they stay out.
+- **Fleet invitations.** Bots join fleets of their corporation, alliance,
+  trade-deal partners and other bots only; anyone else's invitation lapses.
+- **Miners warp off from pilots.** Drones go on rats only; shot by a pilot,
+  a miner calls for help and leaves. Miners no longer hunt intruders.
+- **The ship-maker switch is spread over a day.** Pilots already in another
+  maker's hull switch in their own slot within 24 hours of the rule first
+  running (kept across restarts); a pilot that needs a ship anyway switches
+  at once.
+- **Pirates rotate when idle**, every two hours by pilot: a gate camp, a
+  roam for haulers and miners, or ratting when the ship is fit for it.
 - **Lag: the biggest hotspot is gone.** About a third of the server's main
   thread went to Crimewatch looking up a client session for every pilot
   with a timer, on every scene tick, with a full scan of all sessions for

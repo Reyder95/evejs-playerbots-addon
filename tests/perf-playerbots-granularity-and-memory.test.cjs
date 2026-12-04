@@ -507,7 +507,7 @@ test("playerBotFightBackRuntime uses inSpaceActors fast path and peekOperation i
   let rosterCalls = 0;
   let inSpaceCalls = 0;
   let peekOpCalls = 0;
-  const bot = { characterID: 501, characterName: "Miner Guard", specialty: "industry", corporationID: 98000010 };
+  const bot = { characterID: 501, characterName: "Home Guard", specialty: "security", corporationID: 98000010 };
   const intruderShip = { itemID: 8801, typeID: 587 };
   const scene = { systemID: 30004759, getShipEntityForSession: () => intruderShip, getEntityByID: (id) => (id === 8801 ? intruderShip : null) };
   const playerSession = { characterID: 90001, solarsystemid2: 30004759, _space: {} };
@@ -551,7 +551,9 @@ test("playerBotFightBackRuntime uses inSpaceActors fast path and peekOperation i
   const engaged = fightBack.scanIntruders(100_000);
   assert.equal(engaged, 1);
   assert.equal(inSpaceCalls, 1, "scanIntruders must use inSpaceActors fast path");
-  assert.equal(peekOpCalls, 1, "scanIntruders must use peekOperation");
+  // Only security and piracy pilots hunt now (miners warp off), so no job is
+  // read at all; getOperation (a clone) would throw above.
+  assert.ok(peekOpCalls <= 1, "scanIntruders never clones operations");
   // Roster is still used for warnAndDispatch and threat sighting, not for the inSpace engage loop.
   assert.ok(rosterCalls <= 2);
 });

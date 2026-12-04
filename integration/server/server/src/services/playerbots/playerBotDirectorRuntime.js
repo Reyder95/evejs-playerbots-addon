@@ -1470,6 +1470,10 @@ function chooseTradeAssignment(bot, options, balance, operations) {
     if (operations.hasRoleShipFit(bot, "trade")) {
       const delivery = require("./playerBotTradeDealsRuntime").planDelivery(bot, { balance });
       if (delivery) return { kind: "trade-run", plan: delivery };
+      // Then fit ships for the corporation's headquarters stock (Jump
+      // Freighters, or Freighters when the corporation has none).
+      const stockHaul = require("./playerBotCorpShipStockRuntime").planHaul(bot);
+      if (stockHaul) return { kind: "trade-run", plan: stockHaul };
     }
   } catch (_) { /* no deals */ }
   const upgrade = typeof operations.nextShipUpgrade === "function" ? operations.nextShipUpgrade(bot, "trade") : null;
@@ -1621,6 +1625,13 @@ function chooseRearmAssignment(bot, role, operationRuntime, options = {}, upgrad
     const boarded = operationRuntime.boardHangarCombatShip(bot, role, dockedAt);
     if (boarded && operationRuntime.hasRoleShipFit(bot, role)) return { kind: "combat", mode: bot.specialty };
   }
+  // The corporation's ship stock at headquarters (playerBotCorpShipStockRuntime).
+  if (dockedAt && dockedAt === headquarters) {
+    try {
+      const issued = require("./playerBotCorpShipStockRuntime").issue(bot, role, dockedAt);
+      if (issued) return { kind: "corp-issue", role, issued };
+    } catch (_) { /* GM or a purchase */ }
+  }
   try {
     const gm = require("./playerBotGmOutfitRuntime");
     if (gm.enabled()) {
@@ -1641,15 +1652,26 @@ function chooseRearmAssignment(bot, role, operationRuntime, options = {}, upgrad
   return null;
 }
 
-// A combat pilot whose patrols found nothing lately: it patrols the belts
-// where its corporation's miners work, and camps a gate when there are none
-// (pirates camp a gate).
+// A combat pilot whose patrols found nothing lately: security patrols the
+// belts where its corporation's miners work, and camps a gate when there
+// are none; pirates rotate between gate camps, roams and ratting.
 function chooseDowntimeAssignment(bot, operations) {
   if (bot.specialty === "security") {
     const patrol = minerPatrolSystem(bot, operations);
     if (patrol) return { kind: "combat", mode: "security", patrolSystemID: patrol.systemID, patrolStationID: patrol.stationID };
+    return { kind: "combat", mode: "gate-camp" };
   }
-  return { kind: "combat", mode: "gate-camp" };
+  // Pirates rotate every two hours, spread by pilot: camp a gate, roam for
+  // haulers and miners (rats when there are none), or rat for ISK when the
+  // ship is fit for it.
+  const slot = (Math.floor(Date.now() / (2 * 60 * 60_000)) + (Number(bot.characterID) || 0)) % 3;
+  if (slot === 0) return { kind: "combat", mode: "gate-camp" };
+  if (slot === 2) {
+    let ratting = false;
+    try { ratting = typeof operations.hasRoleShipFit === "function" && operations.hasRoleShipFit(bot, "security") === true; } catch (_) { ratting = false; }
+    if (ratting) return { kind: "combat", mode: "security" };
+  }
+  return { kind: "combat", mode: "piracy" };
 }
 
 // The system (within 5 jumps) where most of the corporation's miners work,
@@ -2186,7 +2208,7 @@ async function runDirectorInternal(bots = [], options = {}) {
   const summary = { enabled: isEnabled(), active: 0, assigned: 0, mine: 0, industry: 0, upgrade: 0,
     sell: 0, "trade-run": 0, "order-courier": 0, "order-build": 0, "alliance-courier": 0, "structure-procurement": 0, "structure-deployment": 0, "structure-core-install": 0, "structure-service-provision": 0, colony: 0,
     "alliance-founding": 0, combat: 0, "agent-mission": 0, sovereignty: 0, relocate: 0, activeRelocations: 0,
-    "industry-chain": 0, gather: 0, "gm-outfit": 0,
+    "industry-chain": 0, gather: 0, "gm-outfit": 0, "corp-issue": 0,
     recoveredColonyReviews: 0, recoveredLegacyPIExports: 0, capsuleRecoveries: 0, structureConflictWarsDeclared: 0,
     firstWarGrants: 0, warShipBudgetsFunded: 0, warPilotsRecruited: 0, failures: 0 };
   const skipGlobalMaintenance = options.skipGlobalMaintenance === true;
@@ -3150,6 +3172,8 @@ async function runDirectorInternal(bots = [], options = {}) {
       ? operationRuntime.startIndustryChain(bot.characterName)
       : assignment.kind === "gm-outfit"
       ? null
+      : assignment.kind === "corp-issue"
+      ? require("./playerBotCorpShipStockRuntime").start(bot, assignment)
       : assignment.kind === "gather"
       ? operationRuntime.startGathering(bot.characterName, assignment.plan)
       : assignment.kind === "combat"

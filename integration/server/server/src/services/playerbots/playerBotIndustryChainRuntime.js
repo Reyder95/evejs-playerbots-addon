@@ -696,7 +696,12 @@ function planCorporation(corporationID, options = {}) {
   // The corporation's own build queue comes first.
   const queued = queueTargets(corp, stock);
   // A player corporation builds its queue only.
-  const targets = botRun ? [...queued, ...doctrineTargets(corp, members)] : [...queued];
+  // Combat ships for the headquarters stock (playerBotCorpShipStockRuntime)
+  // come right after the queue: built where the corporation can, bought
+  // (or hauled in by its freighters) where it cannot.
+  let shipStock = [];
+  try { shipStock = botRun ? require("./playerBotCorpShipStockRuntime").stockTargets(corp, members) : []; } catch (_) { shipStock = []; }
+  const targets = botRun ? [...queued, ...shipStock, ...doctrineTargets(corp, members)] : [...queued];
   const budget = corpBalance(corp) * CORP_BUDGET_SHARE;
   const profit = botRun ? profitTarget(graph, budget, isBuildable) : null;
   if (profit) targets.push(profit);
@@ -705,7 +710,7 @@ function planCorporation(corporationID, options = {}) {
   plan.needs = targets.filter((target) => target.reason === "doctrine").slice(0, 8).map((target) => ({ typeID: target.typeID, units: target.units }));
   plan.shortlist = botRun ? (memory.lastShortlist || []).slice(0, 8) : [];
   const meByType = blueprintMEs(corp, officeID);
-  for (const target of targets.filter((entry) => !(Number(plan.dropped[String(entry.typeID)]) > Date.now())).slice(0, Math.max(MAX_TARGETS, queued.length + 2))) {
+  for (const target of targets.filter((entry) => !(Number(plan.dropped[String(entry.typeID)]) > Date.now())).slice(0, Math.max(MAX_TARGETS, queued.length + Math.min(shipStock.length, 12) + 2))) {
     const expanded = deps.graph().expand(graph, target.typeID, target.units, {
       stock,
       consumeStock: true,
@@ -1446,8 +1451,8 @@ async function sellFinished(operation, bot, kit, plan) {
     }
     let listed = 0;
     for (const [typeID, target] of done) {
-      // Queued builds stay in the corporation hangar for its members.
-      if (target.reason === "queue") continue;
+      // Queued builds and the ship stock stay in the corporation hangar for its members.
+      if (target.reason === "queue" || target.reason === "stock") continue;
       if (target.reason === "doctrine" && (target.listed || 0) >= 1) continue;
       const stacks = corpItems(plan.corporationID, plan.officeID, FLAG_CORP_HANGAR_1 + INDUSTRY_DIVISION - 1)
         .filter((item) => positive(item.typeID) === positive(typeID) && !(item.singleton && isBlueprintItem(item)));

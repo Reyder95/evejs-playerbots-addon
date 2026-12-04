@@ -267,8 +267,9 @@ function respond(bot, attacker, scene, operation) {
       job: operation ? operation.kind : null,
     });
   } catch (_) { /* the brain is optional for decisions */ }
+  // Miners do not fight pilots (they warp off); fighters and combat jobs do.
   const fighter = ["security", "piracy"].includes(bot.specialty) ||
-    (operation && (operation.kind === "combat" || operation.kind === "mine"));
+    (operation && operation.kind === "combat");
   if (!fighter) return false;
   let attached;
   try { attached = deps.space().getActorSpace(bot); } catch (_) { return false; }
@@ -381,11 +382,9 @@ function scanIntruders(now = Date.now()) {
       if (!owner && !hostile) continue;
       intruder.hunters = Number(intruder.hunters || 0);
       if (intruder.hunters >= MAX_HUNTERS_PER_INTRUDER) continue;
-      // Only fighting pilots go hunting: security, piracy and armed miners.
-      if (!["security", "piracy"].includes(bot.specialty)) {
-        const job = peekBotOperation(bot.characterID);
-        if (!job || job.kind !== "mine") continue;
-      }
+      // Only fighting pilots go hunting: security and piracy (miners leave
+      // pilots alone and warp off).
+      if (!["security", "piracy"].includes(bot.specialty)) continue;
       const result = engage(bot, intruder.shipID);
       if (!result.engaged) continue;
       intruder.hunters += 1;
