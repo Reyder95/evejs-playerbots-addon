@@ -516,6 +516,8 @@ function canMobilizeOwnCorpMember(corporationID, bot, bots, excludedCharacterIDs
   const corporation = require("../corporation/corporationState").getCorporationRecord(corporationID) || {};
   if (!characterID || getCurrentCorporationID(bot) !== Number(corporationID) ||
       bot.specialty === "security" || bot.status === "paused" || bot.autonomyPaused === true ||
+      // Sovereignty pilots only deploy hubs and run entosis links.
+      (bot.specialty === "sovereignty" && String(process.env.EVEJS_PLAYER_BOTS_COMBAT_JOBS_ONLY || "1").trim() !== "0") ||
       bot.founder === true || excludedCharacterIDs.has(characterID) ||
       Number(corporation.ceoID) === characterID || hasManagementRole(corporationID, characterID)) return false;
   const assignment = getWarCombatAssignment(corporationID, characterID);

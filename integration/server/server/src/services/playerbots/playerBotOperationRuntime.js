@@ -3420,6 +3420,43 @@ function boardShip(bot, hullItem) {
   return { shipID: Number(character.shipID) || Number(hullItem.itemID) };
 }
 
+// A combat pilot docked without a working combat ship boards one from its
+// hangar here: fitted ships only, biggest hull first (a mining ship, hauler,
+// shuttle or capsule never counts). Each tried ship is checked with the
+// role's fit check; a ship that fails it is left and the pilot returns to the
+// one it was in. Returns the boarded ship's item ID, or 0.
+function boardHangarCombatShip(bot, role, stationID) {
+  const station = normalizePositiveInteger(stationID);
+  if (!bot || !station) return 0;
+  const itemStore = require("../inventory/itemStore");
+  const registry = require("../inventory/itemTypeRegistry");
+  const jobHull = require("./playerBotJobHullRuntime");
+  const character = getCharacterRecord(bot.characterID) || {};
+  const previousID = normalizePositiveInteger(character.shipID);
+  let hangar = [];
+  try { hangar = getInventory().listHangar(bot, station); } catch (_) { hangar = []; }
+  const candidates = hangar
+    .filter((item) => Number(item.singleton) > 0 && normalizePositiveInteger(item.itemID) !== previousID)
+    .filter((item) => Number((registry.resolveItemByTypeID(Number(item.typeID)) || {}).categoryID) === 6)
+    .map((item) => ({ item, size: jobHull.hullSize(item.typeID) }))
+    .filter(({ size }) => size > 0)
+    .filter(({ item }) => itemStore.listCharacterItems(bot.characterID, { locationID: Number(item.itemID) })
+      .some((part) => Number(part.flagID) >= 27 && Number(part.flagID) <= 34))
+    .sort((a, b) => b.size - a.size || Number(b.item.itemID) - Number(a.item.itemID))
+    .slice(0, 4);
+  for (const { item } of candidates) {
+    const result = boardShip(bot, item);
+    if (!result || result.error) continue;
+    if (hasRoleShipFit(bot, role)) {
+      require("../../utils/logger").info(`[PlayerBots] ${bot.characterName} boarded combat ship ${item.itemID} from the hangar at ${station}.`);
+      return normalizePositiveInteger(item.itemID);
+    }
+    const back = previousID ? itemStore.findItemById(previousID) : null;
+    if (back) boardShip(bot, back);
+  }
+  return 0;
+}
+
 // Preserve a usable mining ship when an older upgrade lacks required skills.
 function deferUpgradeForSkills(operation, bot) {
   const inventory = getInventory();
@@ -8334,6 +8371,8 @@ module.exports = {
   archiveSupersededOperationRecord: archiveSupersededOperation,
   getDashboardOperationsForCharacters,
   boardShip,
+  boardHangarCombatShip,
+  corpShipAllowance,
   boardSpareShip,
   shelterCapsule,
   nextShipUpgrade,

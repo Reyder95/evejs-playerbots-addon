@@ -118,6 +118,20 @@ function send(message) {
   try { state.child.send(message); return true; } catch (error) { state.lastError = `send: ${error.message}`; return false; }
 }
 
+// Jobs a fighter (security, piracy) or sovereignty pilot keeps; anything
+// else it holds is off its job. EVEJS_PLAYER_BOTS_COMBAT_JOBS_ONLY=0 keeps
+// every job.
+const FIGHTER_JOBS = new Set(["combat", "fleet-duty", "fleet-attack", "fleet-follow", "upgrade", "relocate", "gm-outfit",
+  "agent-mission", "hunt", "capital", "local-defense", "gang", "escort"]);
+const SOVEREIGNTY_JOBS = new Set(["sovereignty", "alliance-founding", "upgrade", "relocate", "gm-outfit", "fleet-duty", "fleet-attack", "fleet-follow"]);
+function offJobForFighter(specialty, entry) {
+  if (String(process.env.EVEJS_PLAYER_BOTS_COMBAT_JOBS_ONLY || "1").trim() === "0") return false;
+  const kind = String(entry && entry.kind || "");
+  if (specialty === "security" || specialty === "piracy") return !FIGHTER_JOBS.has(kind);
+  if (specialty === "sovereignty") return !SOVEREIGNTY_JOBS.has(kind);
+  return false;
+}
+
 function buildSnapshot(now = Date.now()) {
   const bots = roster();
   const entries = deps.director().listActiveWorkEntries();
@@ -169,6 +183,21 @@ function buildSnapshot(now = Date.now()) {
     }
   }
   for (const id of holding.keys()) if (!seen.has(id)) holding.delete(id);
+  // Security and piracy pilots fly combat jobs only, sovereignty pilots
+  // sovereignty work only: a mining, hauling, trade or industry job they still
+  // hold (from before) is stopped at once, so the director gives them their
+  // own work (combat pilots without a combat ship go back to headquarters).
+  const specialtyOf = new Map(bots.map((bot) => [positive(bot.characterID), String(bot.specialty || "")]));
+  for (const entry of entries) {
+    if (release.length >= RELEASE_PER_TICK) break;
+    const id = positive(entry.characterID);
+    if (humanControlled.has(id) || !offJobForFighter(specialtyOf.get(id), entry)) continue;
+    if (release.some((row) => row.id === id)) continue;
+    const work = entry.work || {};
+    // An installed build or a cargo already bought finishes first.
+    if (entry.source === "cycle" && positive(work.jobID)) continue;
+    release.push({ id, source: entry.source, offJob: true });
+  }
   // Pilots in space where no player can see them, by job kind: they should
   // be simulated, so these show what still flies for real.
   const unseenInSpace = {};
@@ -430,4 +459,4 @@ function status() {
   };
 }
 
-module.exports = { start, stop, enabled, noteIdle, status, _testing: { state, deps, buildSnapshot, classify, execute, onMessage, skipReason, spawn, tick } };
+module.exports = { start, stop, enabled, noteIdle, status, _testing: { offJobForFighter, state, deps, buildSnapshot, classify, execute, onMessage, skipReason, spawn, tick } };

@@ -620,6 +620,12 @@
       "overlaySha256": "b19640739a8fd469b096b5871d509fc191f3e153a2acad2fcb8fb065c15922e8",
       "subsystem": "playerbots-core"
     },
+    "server/src/services/playerbots/playerBotCorpHelpRuntime.js": {
+      "baseSha256": null,
+      "subsystem": "playerbots-core",
+      "sourceSha256": "ea90649707163e4a496a42b9bd300afccadc57426f5a3a363c0c8bac419184b4",
+      "overlaySha256": "ea90649707163e4a496a42b9bd300afccadc57426f5a3a363c0c8bac419184b4"
+    },
     "server/src/services/playerbots/playerBotCorpMailRuntime.js": {
       "baseSha256": null,
       "subsystem": "playerbots-core",
@@ -719,13 +725,13 @@
     "server/src/services/playerbots/playerBotDirectorProcessRuntime.js": {
       "baseSha256": null,
       "subsystem": "playerbots-core",
-      "sourceSha256": "7f97d6556c25aebc7550df6dc47bdca1a6e91d31c0ead39e155ac2d3fd4a0b08",
-      "overlaySha256": "7f97d6556c25aebc7550df6dc47bdca1a6e91d31c0ead39e155ac2d3fd4a0b08"
+      "sourceSha256": "fbdec580e47f7e4c1b5877bf06045a7f729a45ccf35a3297cf6ecd1787af7884",
+      "overlaySha256": "fbdec580e47f7e4c1b5877bf06045a7f729a45ccf35a3297cf6ecd1787af7884"
     },
     "server/src/services/playerbots/playerBotDirectorRuntime.js": {
       "baseSha256": null,
-      "sourceSha256": "9a17fdb0a2a8ad4a3c23fe1a98ccdadaa986fd2181e11711b437f023d7ae311f",
-      "overlaySha256": "9a17fdb0a2a8ad4a3c23fe1a98ccdadaa986fd2181e11711b437f023d7ae311f",
+      "sourceSha256": "23dbc399e6f50c1a5beec1815b8277aaebf7a0ff8da20368bb2778735afb96f2",
+      "overlaySha256": "23dbc399e6f50c1a5beec1815b8277aaebf7a0ff8da20368bb2778735afb96f2",
       "subsystem": "playerbots-core"
     },
     "server/src/services/playerbots/playerBotDoctrineMissRuntime.js": {
@@ -820,8 +826,8 @@
     },
     "server/src/services/playerbots/playerBotFleetCommandRuntime.js": {
       "baseSha256": null,
-      "sourceSha256": "c71e53e10b666836f7e74bfa02c10967cd0f874f1a96177a813551b6cbe7671f",
-      "overlaySha256": "c71e53e10b666836f7e74bfa02c10967cd0f874f1a96177a813551b6cbe7671f",
+      "sourceSha256": "d48a3dca304ce2e3ea6062535be99e5d388f28e6876752d469fd99b822f3bfc1",
+      "overlaySha256": "d48a3dca304ce2e3ea6062535be99e5d388f28e6876752d469fd99b822f3bfc1",
       "subsystem": "playerbots-core"
     },
     "server/src/services/playerbots/playerBotFleetUpRuntime.js": {
@@ -1060,8 +1066,8 @@
     },
     "server/src/services/playerbots/playerBotOperationRuntime.js": {
       "baseSha256": null,
-      "sourceSha256": "565e0deb0f0dc45a85bbb7b88818207728f1cb29621de36e95c8eb219287abc9",
-      "overlaySha256": "565e0deb0f0dc45a85bbb7b88818207728f1cb29621de36e95c8eb219287abc9",
+      "sourceSha256": "dd4fc5bcef27fc98f4f1fbdcd18f09983233355d30e38f41a88289dc897f2ae0",
+      "overlaySha256": "dd4fc5bcef27fc98f4f1fbdcd18f09983233355d30e38f41a88289dc897f2ae0",
       "subsystem": "playerbots-core"
     },
     "server/src/services/playerbots/playerBotOpsSummary.js": {
@@ -1312,8 +1318,8 @@
     },
     "server/src/services/playerbots/playerBotThreatResponseRuntime.js": {
       "baseSha256": null,
-      "sourceSha256": "8bea98d6193eaa804f12b153d891bb12c200d3bca79f8bef6aff20356380ee73",
-      "overlaySha256": "8bea98d6193eaa804f12b153d891bb12c200d3bca79f8bef6aff20356380ee73",
+      "sourceSha256": "b7e8432345ab8e5747a603a647261e3b6fe280caeb3df76078b7a648054732b1",
+      "overlaySha256": "b7e8432345ab8e5747a603a647261e3b6fe280caeb3df76078b7a648054732b1",
       "subsystem": "playerbots-core"
     },
     "server/src/services/playerbots/playerBotThreatSightingRuntime.js": {
@@ -1366,8 +1372,8 @@
     },
     "server/src/services/playerbots/playerBotWarMobilizationRuntime.js": {
       "baseSha256": null,
-      "sourceSha256": "892b3e45641d6907f9e6e6d527b24b15a04c68fc41890de5aa56c95da686196c",
-      "overlaySha256": "892b3e45641d6907f9e6e6d527b24b15a04c68fc41890de5aa56c95da686196c",
+      "sourceSha256": "ce4b1adccfda57a8c182f30711d91e5ed00234e414482a380d54413eddef2290",
+      "overlaySha256": "ce4b1adccfda57a8c182f30711d91e5ed00234e414482a380d54413eddef2290",
       "subsystem": "playerbots-core"
     },
     "server/src/services/playerbots/playerBotWildfireRuntime.js": {

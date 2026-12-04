@@ -5,6 +5,32 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **Security and piracy pilots fly combat ships only.** They are never sent
+  mining or hauling any more: not when they have no combat fit, not on a
+  combat cooldown, not after a mining refit, not as a fallback or last
+  resort. One without a working combat ship (in a mining ship, capsule or
+  unfit hull) goes to its corporation's headquarters and boards a fitted
+  combat ship from its hangar there; with none, GM assistance (when on)
+  supplies one, otherwise the corporation helps buy its doctrine ship; with
+  nothing to pay, it waits docked at headquarters. A pilot whose patrols
+  found nothing patrols the belts where its corporation's miners work, and
+  camps a gate when there are none (pirates camp gates). Mining, hauling,
+  trade and industry jobs a security or piracy pilot still holds are stopped
+  at once. Sovereignty pilots only deploy sovereignty hubs and run entosis
+  links (no mining, hauling or war drafts).
+- **Fighters shoot back at rats** whatever job they are on (travelling,
+  buying a ship, a mission), instead of only waking up or being sent home.
+- **Corp help.** Every attack on a bot, by a pilot or by rats, brings up to
+  4 of its corporation's security and piracy pilots: those in space in the
+  system fight on any job (a combat job takes the attacker as its target),
+  docked ones with a combat ship undock and go after the attacker, and idle
+  ones within 2 jumps come and patrol the victim's system.
+  `EVEJS_PLAYER_BOTS_CORP_HELP=0` turns it off.
+- **Empty guns.** A gun or launcher with nothing loaded is loaded from the
+  hold first; with nothing to load it is left alone for a minute instead of
+  being triggered dry every step (the drones fight on). The logs showed two
+  ships firing 12 empty weapons every few seconds for 8 minutes.
+
 - **Security, piracy and sovereignty pilots do their own job.** They were
   being handed station chores first: selling returned stock, hauling for
   structures, buy-order and courier runs, PI collection and colony setup.

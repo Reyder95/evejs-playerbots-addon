@@ -2302,6 +2302,13 @@ function weaponReach(bot, shipID) {
   return best;
 }
 
+const DRY_WEAPON_RETRY_MS = 60_000;
+const RELOAD_WAIT_MS = 12_000;
+const dryWeaponsUntil = new Map(); // weapon itemID -> ms
+function loadedChargeOf(bot, shipID, item) {
+  try { return Boolean(deps.fitting().getLoadedChargeByFlag(positive(bot.characterID), shipID, item.flagID)); } catch (_) { return true; }
+}
+
 let dogma = null;
 function fireWeapons(bot, attached, targetID, mode = null) {
   const target = attached && attached.scene ? attached.scene.getEntityByID(targetID) : null;
@@ -2319,11 +2326,29 @@ function fireWeapons(bot, attached, targetID, mode = null) {
   const active = entity.activeModuleEffects instanceof Map ? entity.activeModuleEffects : new Map();
   if (!dogma) dogma = new (require("../dogma/dogmaService"))();
   let firing = 0;
+  let reloadTried = false;
+  let reloading = 0;
   for (const { item, effect } of weapons) {
     const running = active.get(Number(item.itemID));
     if (running) {
       firing += 1;
       continue;
+    }
+    // Guns and launchers fire charges: an empty one is loaded from the hold
+    // first; with nothing to load it is left alone for a minute instead of
+    // being triggered dry every step (the drones fight on).
+    if (Number(dryWeaponsUntil.get(Number(item.itemID)) || 0) > Date.now()) continue;
+    if (!loadedChargeOf(bot, shipID, item)) {
+      if (!reloadTried) {
+        reloadTried = true;
+        try { reloading = Number(require("./playerBotCombatRangeRuntime").loadEmptyWeapons(bot, session, shipID)) || 0; } catch (_) { reloading = 0; }
+      }
+      if (!loadedChargeOf(bot, shipID, item)) {
+        // Loading takes a reload cycle; with nothing in the hold, a minute.
+        dryWeaponsUntil.set(Number(item.itemID), Date.now() + (reloading > 0 ? RELOAD_WAIT_MS : DRY_WEAPON_RETRY_MS));
+        if (dryWeaponsUntil.size > 20_000) dryWeaponsUntil.clear();
+        continue;
+      }
     }
     try {
       dogma.Handle_Activate([Number(item.itemID), effect, targetID, null], session);
