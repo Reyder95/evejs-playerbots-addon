@@ -510,13 +510,22 @@ async function bootWorld(options = {}) {
   // that has to be rate-limited (see the module).
   try { require("./src/services/playerbots/playerBotStructureReadThrottle").install(); } catch (_) { /* stock behaviour */ }
   // Fight-back scans, kill chat and the brain's chat listener on their own beat.
-  try { require("./src/services/playerbots/playerBotReactionLoop").install(); } catch (_) { /* reacts on director steps only */ }
+  if (process.env.EVEJS_PLAYER_BOTS_AUTOSTART !== "0") {
+    try { require("./src/services/playerbots/playerBotReactionLoop").install(); } catch (_) { /* reacts on director steps only */ }
+  }
   // Achievements are off: thousands of bots fed the catalog for nothing (see the module).
   try { require("./src/services/playerbots/playerBotAchievementsOff").install(); } catch (_) { /* stock achievements */ }
   const playerBotSpaceRuntime = require("./src/services/playerbots/playerBotSpaceRuntime");
+  const stopPlayerBotBackgroundRuntimes = () => {
+    try { require("./src/services/playerbots/playerBotReactionLoop").stop?.(); } catch (_) {}
+    try { require("./src/services/playerbots/playerBotDirectorProcessRuntime").stop?.(); } catch (_) {}
+  };
   const unregisterPlayerBotSpaceShutdown = database.registerShutdownHook(
     "playerbot-space-actors",
-    () => playerBotSpaceRuntime.shutdown(),
+    () => {
+      stopPlayerBotBackgroundRuntimes();
+      return playerBotSpaceRuntime.shutdown();
+    },
   );
   world.schedulerRuntime = productionSchedulerRuntime;
   world.walletAuthorityRuntime = productionWalletAuthorityRuntime;
@@ -534,6 +543,7 @@ async function bootWorld(options = {}) {
     unregisterPlayerBotSpaceShutdown();
     unregisterProductionSchedulerShutdown();
     unregisterProductionWalletAuthorityShutdown();
+    stopPlayerBotBackgroundRuntimes();
     await Promise.resolve(playerBotSpaceRuntime.shutdown()).catch(() => null);
     await productionSchedulerRuntime.shutdown().catch(() => null);
     await productionWalletAuthorityRuntime.shutdown().catch(() => null);
@@ -652,6 +662,7 @@ async function bootWorld(options = {}) {
     unregisterPlayerBotSpaceShutdown();
     unregisterProductionSchedulerShutdown();
     unregisterProductionWalletAuthorityShutdown();
+    stopPlayerBotBackgroundRuntimes();
     await Promise.resolve(playerBotSpaceRuntime.shutdown()).catch(() => null);
     if (playerBotAddonApiRuntime) {
       unregisterPlayerBotAddonApiShutdown();
