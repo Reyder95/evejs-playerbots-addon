@@ -1573,6 +1573,16 @@ function chooseStructureMaintenanceAssignment(bot, plan, operations, options = {
   };
 }
 
+// Combat pilots do their job: guarding mining fleets, patrols, gate camps,
+// war and sovereignty. Station chores (selling returned stock, hauling for
+// structures, buy-order and courier runs, PI, gathering, another job's lead)
+// go to the pilots whose job they are.
+const COMBAT_JOBS = new Set(["security", "piracy", "sovereignty"]);
+function isCombatJob(bot) {
+  if (String(process.env.EVEJS_PLAYER_BOTS_COMBAT_JOBS_ONLY || "1").trim() === "0") return false;
+  return Boolean(bot && COMBAT_JOBS.has(bot.specialty));
+}
+
 function chooseAssignment(bot, options = {}) {
   // The HQ steward stays at its headquarters (playerBotHqStewardRuntime).
   try { if (require("./playerBotHqStewardRuntime").isSteward(bot && bot.characterID)) return null; } catch (_) { /* no steward */ }
@@ -1583,10 +1593,11 @@ function chooseAssignment(bot, options = {}) {
   const peekDirectorCycle = (rt, id) => !rt ? null : (typeof rt.peekCycle === "function" ? rt.peekCycle(id) : (typeof rt.getCycle === "function" ? rt.getCycle(id) : null));
   const escortAssignment = chooseMiningEscortAssignment(bot);
   if (escortAssignment) return escortAssignment;
+  const combatJob = isCombatJob(bot);
   const structureRuntime = require("./playerBotStructureRuntime");
-  const coreInstallPlan = findCoreInstallPlan(structureRuntime, bot);
+  const coreInstallPlan = combatJob ? null : findCoreInstallPlan(structureRuntime, bot);
   if (coreInstallPlan) return { kind: "structure-core-install", plan: coreInstallPlan };
-  const structureMaintenancePlan = typeof structureRuntime.findStructureMaintenancePlan === "function"
+  const structureMaintenancePlan = !combatJob && typeof structureRuntime.findStructureMaintenancePlan === "function"
     ? structureRuntime.findStructureMaintenancePlan(bot)
     : null;
   const structureMaintenanceAssignment = chooseStructureMaintenanceAssignment(
@@ -1594,12 +1605,12 @@ function chooseAssignment(bot, options = {}) {
   );
   if (structureMaintenanceAssignment) return structureMaintenanceAssignment;
   const headquartersStructure = options.headquartersStructure || null;
-  const packageItem = structureRuntime.findStructurePackage(bot);
+  const packageItem = combatJob ? null : structureRuntime.findStructurePackage(bot);
   const packageFits = packageItem && structureRuntime.canCarryStructurePackage(bot, packageItem);
-  const structurePurchasePlan = typeof structureRuntime.findAutonomousPurchasePlan === "function"
+  const structurePurchasePlan = !combatJob && typeof structureRuntime.findAutonomousPurchasePlan === "function"
     ? structureRuntime.findAutonomousPurchasePlan(bot)
     : null;
-  if (options.prioritizeHeadquarters && structureRuntime.isMissingCorporationHeadquarters?.(bot)) {
+  if (options.prioritizeHeadquarters && !combatJob && structureRuntime.isMissingCorporationHeadquarters?.(bot)) {
     const logisticsUpgrade = packageItem && !packageFits && options.skipUpgrade !== true
       ? operations.nextShipUpgrade(bot, "logistics")
       : null;
@@ -1620,7 +1631,7 @@ function chooseAssignment(bot, options = {}) {
     });
     if (headquartersAssignment) return headquartersAssignment;
   }
-  const corporationBaseAssignment = options.prioritizeCorporationStructure
+  const corporationBaseAssignment = options.prioritizeCorporationStructure && !combatJob
     ? require("./playerBotStructurePriorityRuntime").chooseBaseAssignment({
       bot,
       operations,
@@ -1671,12 +1682,12 @@ function chooseAssignment(bot, options = {}) {
           operations.hasRoleShipFit(bot, "security")) return { kind: "combat", mode: "war" };
     }
   }
-  if (!options.prioritizeHeadquarters && shouldCollectLaunch(bot, operations.nextPlanetaryLaunch(bot))) {
+  if (!combatJob && !options.prioritizeHeadquarters && shouldCollectLaunch(bot, operations.nextPlanetaryLaunch(bot))) {
     return { kind: "pi-collect" };
   }
   // Keep automatic colony setup to a small cohort so most pilots remain
   // available for mining, ratting, piracy patrols, and other work.
-  if (!options.prioritizeHeadquarters && !options.skipColony && isPiWorkCohort(bot, PI_SETUP_COHORT_SIZE) &&
+  if (!combatJob && !options.prioritizeHeadquarters && !options.skipColony && isPiWorkCohort(bot, PI_SETUP_COHORT_SIZE) &&
       !require("../planet/planetRuntimeStore").listColoniesForCharacter(bot.characterID).length &&
       require("./playerBotColonyRuntime").hasColonySkill(bot)) {
     return { kind: "colony" };
@@ -1703,7 +1714,7 @@ function chooseAssignment(bot, options = {}) {
       };
     }
   }
-  const serviceProvisionPlan = typeof structureRuntime.findStructureServiceProvisionPlan === "function"
+  const serviceProvisionPlan = !combatJob && typeof structureRuntime.findStructureServiceProvisionPlan === "function"
     ? structureRuntime.findStructureServiceProvisionPlan(bot)
     : null;
   if (serviceProvisionPlan) {
@@ -1735,11 +1746,11 @@ function chooseAssignment(bot, options = {}) {
       unitsListed: lastCycle.ledger && lastCycle.ledger.unitsListed,
       unitsSold: lastCycle.ledger && lastCycle.ledger.unitsSold,
     });
-  const returnedStockStationID = emptySaleCoolingDown(lastOperation) ? null : operations.findSellableGoodsStation(bot);
+  const returnedStockStationID = combatJob || emptySaleCoolingDown(lastOperation) ? null : operations.findSellableGoodsStation(bot);
   if (returnedStockStationID && !marketCapacityRetryCoolingDown) {
     return { kind: "sell", originStationID: returnedStockStationID };
   }
-  const expiredCorporateOutput = !industryCycleNeedsManualReview(lastCycle) &&
+  const expiredCorporateOutput = !combatJob && !industryCycleNeedsManualReview(lastCycle) &&
     typeof cycleRuntime.findExpiredCorporateOutput === "function"
     ? cycleRuntime.findExpiredCorporateOutput(bot)
     : null;
@@ -1757,7 +1768,7 @@ function chooseAssignment(bot, options = {}) {
   const workOrder = workPriority.workOrder(bot);
   const primaryKind = workPriority.primaryKind(bot);
   const workContext = { operations, balance, lastCycle, structureRuntime };
-  if (workOrder[0] !== primaryKind) {
+  if (!combatJob && workOrder[0] !== primaryKind) {
     const lead = tryWorkKind(workOrder[0], bot, options, workContext);
     if (lead) return lead;
   }
@@ -1769,7 +1780,7 @@ function chooseAssignment(bot, options = {}) {
   // datacores) for a corporation's industry plan (playerBotGatheringRuntime).
   // Both are optional layers: a failure there never blocks ordinary work.
   let gathering = null;
-  try { gathering = require("./playerBotGatheringRuntime").chooseGathering(bot); } catch (_) { gathering = null; }
+  try { gathering = combatJob ? null : require("./playerBotGatheringRuntime").chooseGathering(bot); } catch (_) { gathering = null; }
   if (gathering) return { kind: "gather", plan: gathering };
   // Bot-run corporations build their production tree (playerBotIndustryChainRuntime).
   let chainWork = false;
@@ -2644,8 +2655,9 @@ async function runDirectorInternal(bots = [], options = {}) {
     if (overSystemLimit && !needsMinimumProductiveWork &&
         activeRelocations >= maxCapacityRelocations) { skipped(bot, "crowded system, all relocation slots in use"); continue; }
     const escortAssignment = humanControlled ? null : chooseMiningEscortAssignment(bot);
-    const coreInstallPlan = escortAssignment ? null : findCoreInstallPlan(structureRuntime, bot);
-    const rawStructureMaintenancePlan = escortAssignment || coreInstallPlan ? null :
+    const combatJob = !humanControlled && isCombatJob(bot);
+    const coreInstallPlan = escortAssignment || combatJob ? null : findCoreInstallPlan(structureRuntime, bot);
+    const rawStructureMaintenancePlan = escortAssignment || coreInstallPlan || combatJob ? null :
       structureRuntime.findStructureMaintenancePlan(bot);
     const structureMaintenanceAssignment = chooseStructureMaintenanceAssignment(
       bot, rawStructureMaintenancePlan, operationRuntime,
@@ -2661,7 +2673,7 @@ async function runDirectorInternal(bots = [], options = {}) {
       });
     const corporationHeadquarters = corporationHeadquartersFor(corporationID).structure;
     const headquartersOperation = peekDirectorOperation(operationRuntime, bot.characterID);
-    const headquartersWorkCanStart = headquartersStructure &&
+    const headquartersWorkCanStart = headquartersStructure && !combatJob &&
       !headquartersOperation?.pending &&
       !["combat", "sovereignty", "alliance-courier", "fleet-attack", "fleet-duty"].includes(headquartersOperation?.kind) &&
       !(headquartersOperation?.kind === "pi-collect" &&
@@ -2708,11 +2720,11 @@ async function runDirectorInternal(bots = [], options = {}) {
       !directorIndustryCycle.pending && !Number(directorIndustryCycle.jobID));
     const hasReviewCycleLock = Boolean(directorIndustryCycle &&
       String(directorIndustryCycle.status || "").toLowerCase() === "review");
-    const hasLaunch = headquartersWorkCanStart || escortAssignment || coreInstallPlan || hasReviewCycleLock
+    const hasLaunch = combatJob || headquartersWorkCanStart || escortAssignment || coreInstallPlan || hasReviewCycleLock
       ? false : shouldCollectLaunch(bot, operationRuntime.nextPlanetaryLaunch(bot));
-    const courier = headquartersWorkCanStart || escortAssignment || coreInstallPlan || hasLaunch || hasReviewCycleLock
+    const courier = combatJob || headquartersWorkCanStart || escortAssignment || coreInstallPlan || hasLaunch || hasReviewCycleLock
       ? null : require("./playerBotAllianceLogisticsRuntime").findAssignedCourier(bot);
-    let order = headquartersWorkCanStart || escortAssignment || coreInstallPlan || hasLaunch || courier
+    let order = combatJob || headquartersWorkCanStart || escortAssignment || coreInstallPlan || hasLaunch || courier
       ? null : nextPlayerOrder(state, bot);
     let assignment = escortAssignment || (coreInstallPlan
       ? { kind: "structure-core-install", plan: coreInstallPlan }
@@ -2758,7 +2770,7 @@ async function runDirectorInternal(bots = [], options = {}) {
       clearColonySetupAssignment(bot.characterID);
       queuedColonySetup = false;
     }
-    if (!assignment && !hasReviewCycleLock && !(headquartersWorkCanStart && structureRuntime.isMissingCorporationHeadquarters?.(bot)) &&
+    if (!assignment && !combatJob && !hasReviewCycleLock && !(headquartersWorkCanStart && structureRuntime.isMissingCorporationHeadquarters?.(bot)) &&
         isPiWorkCohort(bot, PI_SETUP_COHORT_SIZE) &&
         shouldResumeQueuedColonySetup(queuedColonySetup, activeColonySetups)) {
       assignment = { kind: "colony" };

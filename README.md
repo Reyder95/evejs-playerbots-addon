@@ -490,6 +490,7 @@ and so on; see [Roster and population](GUIDE.md#roster-and-population)).
 | `BRAIN_BANTER_MS` | 360000 | Brain: how often bots banter in a system where a player can read local |
 | `BRAIN_OFFSTAGE_BANTER_MS` | 1200000 | Brain: how often two pilots no player can hear have an exchange that is remembered but not posted (0: never; at least 300000) |
 | `EVEJS_PLAYER_BOTS_LIVE_BUDGET` | 0 | Working pilots kept fully live out of sight, in the busiest systems; also set on the dashboard (Settings → Live budget). 0 (default): out of sight is simulated and only a player's area is live. Grows with headroom up to Most pilots online |
+| `EVEJS_PLAYER_BOTS_COMBAT_JOBS_ONLY` | 1 | Security, piracy and sovereignty pilots only guard, patrol and fight; no sell, hauling, courier or PI chores (0: off) |
 | `EVEJS_PLAYER_BOTS_COLONY_SEARCH_HOPS` | 5 | How many jumps a pilot looks for a quiet high-sec system to set up a planetary colony (0–10) |
 | `EVEJS_PLAYER_BOTS_DIRECTOR_MAX_OLD_SPACE_MB` | 128 | Memory cap for the director's helper process |
 | `EVEJS_GAMESTORE_DIGEST_BASELINES` | 1 | Keep a short fingerprint of each saved table instead of a full copy (0: full copies) |

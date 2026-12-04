@@ -3,6 +3,16 @@
 Newest first. The Docker add-on keeps the upstream version number (0.2.152);
 the Windows launcher package adds a fourth number for its own releases.
 
+## Unreleased: combat pilots stick to their job
+
+- **Security, piracy and sovereignty pilots do their own job.** They were
+  being handed station chores first: selling returned stock, hauling for
+  structures, buy-order and courier runs, PI collection and colony setup.
+  Now they look for a mining fleet to guard, then patrol, camp gates or
+  fight, and leave the chores to miners, haulers, traders and builders.
+  A run already under way finishes first. `EVEJS_PLAYER_BOTS_COMBAT_JOBS_ONLY=0`
+  restores the old behaviour.
+
 ## Unreleased: community fixes merged (kroryan PRs #20, #41, #42, #43, #44)
 
 - **Lighter saves and memory.** The world store caches its database
