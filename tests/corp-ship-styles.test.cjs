@@ -127,17 +127,27 @@ test("a CONCORD security corporation gets real CONCORD community fits, sized int
   assert.equal(catalog.offStyle({ characterID: 8, corporationID: 1 }, "security", { hullTypeID: 642, moduleTypeIDs: [3] }), false, "no style, nothing is off-style");
 });
 
-test("weapon styles pick by the fit's weapons; no match falls back to the usual catalog", () => {
+test("weapon styles pick by the fit's weapons; a named maker is strict, a weapon only a preference", () => {
   setup();
   setupCatalog();
   styles.setStyles(98000003, "combat", ["drones"]);
   const bot = { characterID: 9, corporationID: 98000003 };
   assert.deepEqual(catalog.styledRungs(98000003, "piracy").map((rung) => rung.hullTypeID), [626]);
+  assert.ok(catalog.pick(bot, "security").styled);
+  // A maker with no fits: its pilots fly nothing else (they wait for one).
   styles.setStyles(98000004, "combat", ["edencom"]);
   assert.deepEqual(catalog.styledRungs(98000004, "security"), []);
-  const fallback = catalog.pick({ characterID: 9, corporationID: 98000004 }, "security");
-  assert.ok(fallback && !fallback.styled, "nobody is left shipless");
-  assert.ok(catalog.pick(bot, "security").styled);
+  assert.equal(catalog.pick({ characterID: 9, corporationID: 98000004 }, "security"), null);
+  assert.equal(catalog.doctrineRung({ characterID: 9, corporationID: 98000004 }, "security", 5), null);
+  // A maker and a weapon none of its fits carry: the maker's fits, any weapon.
+  styles.setStyles(98000005, "combat", ["concord", "missiles"]);
+  assert.deepEqual(catalog.styledRungs(98000005, "security").map((rung) => rung.hullTypeID), [44996, 44995, 44993]);
+  // A tier the maker lacks gives its nearest tier below, never another maker.
+  styles.setStyles(98000006, "combat", ["concord"]);
+  assert.equal(catalog.doctrineRung({ characterID: 9, corporationID: 98000006 }, "security", 4).hullTypeID, 44995);
+  assert.equal(catalog.hullAllowed({ corporationID: 98000006 }, "security", 642), false);
+  assert.equal(catalog.hullAllowed({ corporationID: 98000006 }, "security", 44996), true);
+  assert.equal(catalog.hullAllowed({ corporationID: 98000006 }, "mining", 642), true, "only security and piracy are strict");
 });
 
 test("a styled fit is remembered as styled, and off-style pilots only switch to the style", () => {
@@ -149,8 +159,74 @@ test("a styled fit is remembered as styled, and off-style pilots only switch to 
   assert.match(operations, /if \(options\.styledOnly && !rung\.styled\) continue;/);
   assert.match(operations, /doctrineStep\(bot, role, 0, true, \{ styledOnly: true, maxTier: \(Number\(catalogRung\.tier\) \|\| 1\) \+ 1 \}\)/);
   const gm = read("playerBotGmOutfitRuntime.js");
-  // Off-style fits are replaced only when a styled fit is to hand; otherwise kept.
-  assert.match(gm, /if \(current && \(!offStyle \|\| !styled\)\) \{/);
+  // Off-style fits are replaced only when a styled fit is to hand; otherwise
+  // kept. Another maker's hull is never kept or restocked.
+  assert.match(gm, /if \(current && !offMaker && \(!offStyle \|\| !styled\)\) \{/);
+  assert.match(gm, /hullAllowed\(bot, role, rung\.hullTypeID\)\) return null;/);
+  assert.match(operations, /if \(options\.ignoreStyle !== true && Number\(character\.stationID \|\| character\.structureID\) > 0 &&\s+typeof styleAllowsHull === "function" && !styleAllowsHull\(bot, role, character\.shipTypeID\)\) return false;/);
+  assert.match(operations, /\.filter\(\(\{ item \}\) => styleAllowsHull\(bot, role, item\.typeID\)\)/);
+  assert.match(operations, /return doctrineStep\(bot, role, 0, false, \{ maxTier: 5, styledOnly: true \}\);/);
   assert.match(gm, /const styled = typeof deps\.catalog\(\)\.styledPick === "function" \? deps\.catalog\(\)\.styledPick\(bot, role, \{ accept \}\) : null;/);
   assert.match(gm, /fit = styled;/);
+});
+
+// Bot corporations: their race until the brain chooses; the brain chooses
+// once and keeps it; a player's setting is never touched.
+function botCorps(ids, races = {}, ceoRaces = {}) {
+  styles._testing.deps.orders = () => ({ managedSpecialty: (id) => (ids.includes(id) ? "security" : "") });
+  styles._testing.deps.corporations = () => ({ getCorporationRecord: (id) => ({ raceID: races[id] || null, ceoID: id + 1 }) });
+  styles._testing.deps.characters = () => ({ getCharacterRecord: (id) => ({ raceID: ceoRaces[id - 1] || 0 }) });
+  styles._testing.reset();
+}
+
+test("a bot corporation flies its race until it chooses; player corporations fly anything", () => {
+  setup();
+  botCorps([98100001, 98100002], { 98100001: 1 }, { 98100002: 2 });
+  assert.deepEqual(styles.stylesFor(98100001, "security"), ["caldari"]);
+  assert.deepEqual(styles.stylesFor(98100002, "piracy"), ["minmatar"], "the CEO's race when the corporation has none");
+  assert.deepEqual(styles.stylesFor(98100001, "mining"), [], "work ships are not limited");
+  assert.deepEqual(styles.stylesFor(98199999, "security"), [], "a player corporation");
+  assert.equal(styles.sourceOf(98100001), "race");
+  assert.equal(styles.hullAllowed(98100001, "security", 638), true);
+  assert.equal(styles.hullAllowed(98100001, "security", 626), false);
+  assert.equal(styles.hullAllowed(98199999, "security", 626), true);
+  assert.ok(styles.describe(98100001).some((row) => row.source === "race"));
+});
+
+test("the brain picks a bot corporation's style once and keeps it, unless it keeps losing ships", () => {
+  setup();
+  botCorps([98100003, 98100004], { 98100003: 8 });
+  let losses = { lost: 0, kills: 0 };
+  styles._testing.deps.economy = () => ({ corpTotals: () => losses });
+  assert.equal(styles.brainMayChoose(98100003), true);
+  assert.equal(styles.applyBrainStyle(98100003, ["gila", "concord"]).success, false, "only buyable empire makers");
+  assert.equal(styles.applyBrainStyle(98100003, ["Gallente", "drones"]).success, true);
+  assert.deepEqual(styles.stylesFor(98100003, "security"), ["gallente", "drones"]);
+  assert.equal(styles.sourceOf(98100003), "brain");
+  assert.equal(styles.applyBrainStyle(98100003, ["amarr"]).success, false, "kept");
+  losses = { lost: 12, kills: 3 };
+  assert.equal(styles.applyBrainStyle(98100003, ["amarr"]).success, true, "losing badly: it may switch");
+  assert.deepEqual(styles.stylesFor(98100003, "security"), ["amarr"]);
+  // A user's setting stands.
+  styles.setStyles(98100004, "combat", ["concord"]);
+  assert.equal(styles.brainMayChoose(98100004), false);
+  assert.equal(styles.applyBrainStyle(98100004, ["caldari"]).success, false);
+  assert.deepEqual(styles.stylesFor(98100004, "security"), ["concord"]);
+  // Player corporations: never the brain's.
+  assert.equal(styles.applyBrainStyle(98199998, ["caldari"]).success, false);
+  // Clearing a brain pick lets it choose again.
+  styles.clearStyles(98100003, "combat");
+  assert.equal(styles.sourceOf(98100003), "race");
+});
+
+test("the brain bridge reports styles and applies only allowed picks", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const bridge = fs.readFileSync(path.join(__dirname, root, "playerBotBrainBridge.js"), "utf8");
+  assert.match(bridge, /command\.type === "corp-ship-style"/);
+  assert.match(bridge, /applyBrainStyle\(positive\(command\.corporationID\)/);
+  assert.match(bridge, /canChoose: styles\.brainMayChoose\(row\.corporationID\)/);
+  const brain = fs.readFileSync(path.join(__dirname, "../addons/playerbots/brain/index.js"), "utf8");
+  assert.match(brain, /known\.shipStyle\.canChoose === true/);
+  assert.match(brain, /type: "corp-ship-style"/);
 });

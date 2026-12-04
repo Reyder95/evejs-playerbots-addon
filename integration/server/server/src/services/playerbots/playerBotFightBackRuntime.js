@@ -545,6 +545,7 @@ module.exports = {
   advanceHunt,
   gunSupport,
   engage,
+  nearHome,
   noteLoss,
   respond,
   scanIntruders,

@@ -5,6 +5,34 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **Corporation ship makers are strict.** When a corporation's ship style
+  names hull makers (CONCORD, Caldari, a pirate faction...), its security and
+  piracy pilots fly only those makers' hulls. No more falling back to another
+  maker's doctrine ship, ladder hull, hangar ship or GM outfit; a tier the
+  makers lack gives their nearest tier below. A pilot docked in another
+  maker's hull is not fit for combat: it goes to headquarters and switches
+  (hangar ship of the style, GM outfit, or the corporation helps buy one),
+  or waits there. In space it still fights with what it has. A style naming
+  only weapons stays a preference. Sovereignty (entosis), mining and hauling
+  pilots are not limited.
+- **Bot corporations choose their ship style.** Player corporations set
+  theirs on the dashboard or in chat, and keep it. A bot corporation without
+  one flies its race's hulls (the corporation's race, else its CEO's) until
+  the brain's hourly corporation review picks a style for it (1 or 2 of
+  Amarr, Caldari, Gallente, Minmatar, navy, plus at most one weapon). The
+  pick is kept; the brain may change it only when the corporation keeps
+  losing ships (10 or more losses over 3 days, more than twice its kills).
+  It never overwrites a user's setting. The dashboard shows who chose each
+  style.
+- **Security and piracy pilots shoot first.** In space, idle or on a combat
+  job, they lock and fire on war targets and criminal or suspect pilots
+  anywhere, on corporations marked hostile in low and null security, and on
+  rats in their corporation's space (within 5 jumps of home or its claims).
+  A combat job takes the target as its defensive target and resumes its
+  work after. Jobs that already hunt these (war, gate camps, nullsec fights
+  for players; ratting for rats) keep picking their own. Intruders in
+  claimed nullsec are hunted as before. `EVEJS_PLAYER_BOTS_PROACTIVE=0`
+  turns it off.
 - **Security and piracy pilots fly combat ships only.** They are never sent
   mining or hauling any more: not when they have no combat fit, not on a
   combat cooldown, not after a mining refit, not as a fallback or last

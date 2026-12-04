@@ -556,7 +556,18 @@ function buildSnapshot() {
     try { hostile = require("./playerBotGrievanceRuntime").hasActiveHostiles(row.corporationID); } catch (_) { hostile = false; }
     let name = "";
     try { name = String((require("../corporation/corporationState").getCorporationRecord(row.corporationID) || {}).corporationName || ""); } catch (_) { name = ""; }
-    return { ...row, hostile, ...(name ? { name } : {}) };
+    // A bot corporation's combat ship style, and whether the brain may
+    // choose it now (once; again only when the corporation keeps losing
+    // ships; never over a player's setting).
+    let shipStyle = null;
+    try {
+      const styles = require("./playerBotCorpShipStylesRuntime");
+      if (styles.isBotCorporation(row.corporationID)) {
+        shipStyle = { styles: styles.stylesFor(row.corporationID, "security"), source: styles.sourceOf(row.corporationID, "combat"),
+          canChoose: styles.brainMayChoose(row.corporationID), losses: styles.recentLosses(row.corporationID) };
+      }
+    } catch (_) { shipStyle = null; }
+    return { ...row, hostile, ...(name ? { name } : {}), ...(shipStyle ? { shipStyle } : {}) };
   });
   const players = [];
   for (const session of require("../chat/sessionRegistry").getSessions()) {
@@ -638,6 +649,16 @@ function applyCommands(commands) {
     }
     if (command && command.type === "corp-industry" && Array.isArray(command.build)) {
       try { require("./playerBotIndustryChainRuntime").brainQueue(positive(command.corporationID), command.build); } catch (_) { /* refused */ }
+      state.stats.commands += 1;
+      continue;
+    }
+    if (command && command.type === "corp-ship-style" && Array.isArray(command.styles)) {
+      try {
+        const result = require("./playerBotCorpShipStylesRuntime").applyBrainStyle(positive(command.corporationID), command.styles.map(String).slice(0, 3));
+        if (result && result.success && !result.unchanged) {
+          require("../../utils/logger").info(`[PlayerBots] Brain set corporation ${positive(command.corporationID)} ship style: ${command.styles.map(String).slice(0, 3).join(" ")}.`);
+        }
+      } catch (_) { /* refused */ }
       state.stats.commands += 1;
       continue;
     }

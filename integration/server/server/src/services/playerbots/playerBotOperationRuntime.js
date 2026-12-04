@@ -2789,9 +2789,21 @@ function jobSizeStep(bot, role) {
   return best ? best.rung : null;
 }
 
+// Whether a fighter may fly a hull under its corporation's ship style (the
+// makers it names; any maker when it names none).
+function styleAllowsHull(bot, role, typeID) {
+  if (role !== "security" && role !== "piracy") return true;
+  try { return require("./playerBotFitCatalogRuntime").hullAllowed(bot, role, typeID) !== false; } catch (_) { return true; }
+}
+
 function nextShipUpgrade(bot, role = "mining", options = {}) {
   const character = getCharacterRecord(bot.characterID) || {};
   const currentHull = Number(character.shipTypeID) || 0;
+  // A fighter in another maker's hull buys its corporation's style: the
+  // biggest styled fit it can fly and afford. It never restocks the old one.
+  if ((role === "security" || role === "piracy") && currentHull && typeof styleAllowsHull === "function" && !styleAllowsHull(bot, role, currentHull)) {
+    return doctrineStep(bot, role, 0, false, { maxTier: 5, styledOnly: true });
+  }
   // A community fit from GM outfitting is kept: it is restocked, never traded
   // down for a ladder hull.
   let catalogRung = null;
@@ -2827,9 +2839,9 @@ function nextShipUpgrade(bot, role = "mining", options = {}) {
     return canUseRung(bot, catalogRung) ? { ...catalogRung, replenishOnly: true } : null;
   }
   const roleRungs = roleLadder(role, bot);
-  const ladder = typeof fitDoctrines === "function" && fitDoctrines()
+  const ladder = (typeof fitDoctrines === "function" && fitDoctrines()
     ? fitDoctrines().selectPilotLadder(roleRungs, bot, role, currentHull)
-    : roleRungs;
+    : roleRungs).filter((rung) => typeof styleAllowsHull !== "function" || styleAllowsHull(bot, role, rung.hullTypeID));
   let currentIndex = ladder.findIndex((rung) => rung.hullTypeID === currentHull);
   // Combat pilots move onto the doctrine at a tier above their ladder hull.
   if (combatRole && options.skipDoctrine !== true) {
@@ -3150,6 +3162,10 @@ function hasRoleShipFit(bot, role, options = {}) {
   // A fleet command ship (Orca, Rorqual) is a mining ship for every purpose.
   if (role === "mining" && hasRoleShipFit(bot, "mining-command", options)) return true;
   const character = getCharacterRecord(bot && bot.characterID) || {};
+  // Docked, a fighter in a hull its corporation's style does not name is not
+  // fit: it rearms into the style. In space it fights with what it has.
+  if (options.ignoreStyle !== true && Number(character.stationID || character.structureID) > 0 &&
+      typeof styleAllowsHull === "function" && !styleAllowsHull(bot, role, character.shipTypeID)) return false;
   const candidateRungs = (typeof matchingRoleRungs === "function"
     ? matchingRoleRungs(bot, role, character.shipTypeID)
     : (SHIP_LADDER[role] || []).map(resolveShipLadderRung).filter((entry) => entry && Number(entry.hullTypeID) === Number(character.shipTypeID)))
@@ -3440,6 +3456,7 @@ function boardHangarCombatShip(bot, role, stationID) {
     .filter((item) => Number((registry.resolveItemByTypeID(Number(item.typeID)) || {}).categoryID) === 6)
     .map((item) => ({ item, size: jobHull.hullSize(item.typeID) }))
     .filter(({ size }) => size > 0)
+    .filter(({ item }) => styleAllowsHull(bot, role, item.typeID))
     .filter(({ item }) => itemStore.listCharacterItems(bot.characterID, { locationID: Number(item.itemID) })
       .some((part) => Number(part.flagID) >= 27 && Number(part.flagID) <= 34))
     .sort((a, b) => b.size - a.size || Number(b.item.itemID) - Number(a.item.itemID))

@@ -162,7 +162,9 @@ function plan(bot, options = {}) {
       // one; with none to hand, the pilot keeps (and restocks) what it flies.
       const offStyle = Boolean(current && typeof deps.catalog().offStyle === "function" && deps.catalog().offStyle(bot, role, current));
       const styled = typeof deps.catalog().styledPick === "function" ? deps.catalog().styledPick(bot, role, { accept }) : null;
-      if (current && (!offStyle || !styled)) {
+      // A hull of a maker the corporation does not fly is never restocked.
+      const offMaker = Boolean(current && typeof deps.catalog().hullAllowed === "function" && !deps.catalog().hullAllowed(bot, role, current.hullTypeID));
+      if (current && !offMaker && (!offStyle || !styled)) {
         // Already in one: restock what is missing straight into the hangar
         // (faction and officer parts are often not on the market).
         if (deps.operations().hasRoleShipFit(bot, role, { allowPartialDrones: true })) return null;
@@ -186,6 +188,10 @@ function plan(bot, options = {}) {
   }
   const rung = targetRung(bot, role);
   if (!rung || positive(character.shipTypeID) === positive(rung.hullTypeID)) return null;
+  // Ladder hulls follow the corporation's makers too.
+  try {
+    if (typeof deps.catalog().hullAllowed === "function" && !deps.catalog().hullAllowed(bot, role, rung.hullTypeID)) return null;
+  } catch (_) { /* no style */ }
   // Already flying something as good on the same ladder: leave it.
   const ladder = deps.operations().roleLadder(role, bot) || [];
   const currentIndex = ladder.findIndex((entry) => positive(entry.hullTypeID) === positive(character.shipTypeID));

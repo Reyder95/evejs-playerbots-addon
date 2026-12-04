@@ -190,8 +190,10 @@ function pick(bot, role, options = {}) {
   const classes = CLASSES[role];
   if (!bot || !classes) return null;
   // The corporation's ship style first; the usual classes when none fits.
+  // Fighters of a corporation that names hull makers fly nothing else.
   const styled = styledPick(bot, role, { accept });
   if (styled) return styled;
+  if (strictMakers(bot, role).length) return null;
   const catalog = index();
   const roll = hash(`${bot.characterID}:catalog-class`) % 100;
   // Weighted toward the front of the list: half the first class, a quarter
@@ -458,6 +460,15 @@ function doctrineRung(bot, role, tier, canUse = null) {
   // The corporation's ship style comes first: its real fits at this tier.
   const styled = styledPick(bot, role, { tier, canUse });
   if (styled) return styled;
+  // Hull makers named: only their fits, the nearest tier below when this
+  // tier has none; never another maker's doctrine ship.
+  if (strictMakers(bot, role).length) {
+    for (let lower = tier - 1; lower >= 1; lower -= 1) {
+      const rung = styledPick(bot, role, { tier: lower, canUse });
+      if (rung) return rung;
+    }
+    return null;
+  }
   const table = doctrine(role);
   const row = table[Math.max(0, Math.min(table.length - 1, tier - 1))] || {};
   const family = familyFor(bot, role);
@@ -492,8 +503,10 @@ const STYLE_TIERS = {
   trade: { Hauler: 1, "Deep Space Transport": 2, "Blockade Runner": 2, Freighter: 3, "Jump Freighter": 4 },
 };
 const STYLE_FITS_PER_HULL = 4;
-const STYLE_FITS_MAX = 80;
-const STYLE_PLANS_MAX = 240;
+// Bounded per tier, so a whole race's frigates never crowd out its
+// battleships.
+const STYLE_FITS_PER_TIER = 24;
+const STYLE_PLANS_PER_TIER = 72;
 const styleCache = new Map(); // `${signature}|${role}` -> [rung]
 
 function shipStyles() {
@@ -506,7 +519,9 @@ function styleTiersFor(role) {
 }
 
 // Every catalog fit of the corporation's style for a role, biggest tier
-// first, best scored first. Empty when the corporation has no style.
+// first, best scored first. Empty when the corporation has no style. When no
+// fit has both the named makers and weapons, the makers' fits with any
+// weapon.
 function styledRungs(corporationID, role) {
   const styles = shipStyles();
   const tiers = styleTiersFor(role);
@@ -515,33 +530,57 @@ function styledRungs(corporationID, role) {
   if (!list.length) return [];
   const key = `${list.slice().sort().join("+")}|${role}`;
   if (styleCache.has(key)) return styleCache.get(key);
+  let found = styleSearch(styles, tiers, list, role);
+  const makers = list.filter((style) => styles.MAKERS[style]);
+  if (!found.length && makers.length && makers.length < list.length) found = styleSearch(styles, tiers, makers, role);
+  styleCache.set(key, found);
+  if (styleCache.size > 200) styleCache.delete(styleCache.keys().next().value);
+  return found;
+}
+
+function styleSearch(styles, tiers, list, role) {
   const catalog = index();
   const found = [];
   const perHull = new Map();
+  const perTier = new Map();
+  const plannedPerTier = new Map();
+  const makers = list.filter((style) => styles.MAKERS[style]);
   const fitRole = role === "logistics" ? "trade" : role === "sovereignty" ? "security" : role;
   // Fit plans are built on the game thread: a style naming only a weapon
   // system matches many hulls, so the search is bounded.
-  let planned = 0;
   for (const [group, tier] of Object.entries(tiers)) {
     for (const entry of catalog.get(group) || []) {
-      if (found.length >= STYLE_FITS_MAX || planned >= STYLE_PLANS_MAX) break;
+      if ((perTier.get(tier) || 0) >= STYLE_FITS_PER_TIER || (plannedPerTier.get(tier) || 0) >= STYLE_PLANS_PER_TIER) break;
       if ((perHull.get(entry.shipTypeID) || 0) >= STYLE_FITS_PER_HULL) continue;
-      if (!styles.hullMatches(list.filter((style) => styles.MAKERS[style]), entry.shipTypeID)) continue;
-      planned += 1;
+      if (!styles.hullMatches(makers, entry.shipTypeID)) continue;
+      plannedPerTier.set(tier, (plannedPerTier.get(tier) || 0) + 1);
       const rung = rungFor(entry.index, tier, fitRole);
       if (!rung) continue;
       if (role === "logistics" && !rung.moduleTypeIDs.some(isRemoteRepair)) continue;
       const family = role === "logistics" ? "logistics" : WORK_ROLES.has(fitRole) ? "work" : weaponFamily(rung);
       if (!styles.fitMatches(list, rung, family)) continue;
       perHull.set(entry.shipTypeID, (perHull.get(entry.shipTypeID) || 0) + 1);
+      perTier.set(tier, (perTier.get(tier) || 0) + 1);
       found.push(Object.freeze({ ...rung, doctrine: role === "logistics" ? "logistics" : role, family, styled: true, score: entry.score,
         tier, maxSiteDifficulty: tier, name: `${rung.name.split(" (")[0]} (corporation style, T${tier}, ${family})` }));
     }
   }
   found.sort((a, b) => b.tier - a.tier || b.score - a.score);
-  styleCache.set(key, found);
-  if (styleCache.size > 200) styleCache.delete(styleCache.keys().next().value);
   return found;
+}
+
+// The hull makers a fighter's corporation names for its role ([] = any).
+function strictMakers(bot, role) {
+  const styles = shipStyles();
+  if (!styles || !bot || typeof styles.makersFor !== "function") return [];
+  try { return styles.makersFor(positive(bot.corporationID), role); } catch (_) { return []; }
+}
+
+// Whether a fighter may fly this hull under its corporation's style.
+function hullAllowed(bot, role, typeID) {
+  const makers = strictMakers(bot, role);
+  if (!makers.length) return true;
+  try { return shipStyles().hullMatches(makers, positive(typeID)); } catch (_) { return true; }
 }
 
 // The corporation-style fit for a pilot: options.tier keeps one tier,
@@ -635,6 +674,8 @@ module.exports = {
   styledRungs,
   styledPick,
   offStyle,
+  strictMakers,
+  hullAllowed,
   CLASSES,
   DOCTRINE_TIERS,
   doctrine,

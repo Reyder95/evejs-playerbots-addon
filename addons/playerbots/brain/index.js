@@ -543,6 +543,10 @@ async function chooseJobs(snapshot) {
 // three standing orders (orders set on the dashboard are locked and kept),
 // a war and whether its capitals join fights. Balance over focus: every
 // corporation keeps every job staffed; orders only weigh the mix.
+// Ship styles the brain may pick for a bot corporation's combat pilots
+// (playerBotCorpShipStylesRuntime BRAIN_MAKERS and WEAPONS).
+const SHIP_MAKERS = ["amarr", "caldari", "gallente", "minmatar", "navy"];
+const SHIP_WEAPONS = ["drones", "missiles", "projectiles", "hybrids", "lasers"];
 const ORDER_IDS = ["expand", "industry", "economy", "trade", "planetary", "defend", "raid", "fleet", "stations"];
 const CORP_REVIEW_MS = 60 * 60_000;
 async function corpStrategy(snapshot) {
@@ -566,8 +570,9 @@ async function corpStrategy(snapshot) {
       "You may also declare war on a rival corporation (warOn: its id, from this list or the players' corporations) when it competes for space or trade or keeps killing your pilots, and say whether your capital ships should join fights near players (capitals: true or false). Leave them out when unsure.",
       "Corporations: " + JSON.stringify(batch),
       "Player corporations nearby: " + JSON.stringify([...new Set((snapshot.players || []).map((p) => p.corporationID))].slice(0, 30)),
+      `Ship style: shipStyle shows what a corporation's combat pilots fly (styles), who chose it (source: race is a stand-in, brain is yours, user is a player's) and canChoose. Only when canChoose is true, choose one (shipStyle: 1 or 2 makers from ${SHIP_MAKERS.join(", ")}, plus at most one weapon from ${SHIP_WEAPONS.join(", ")}) that suits the corporation's race, members and fights; it is kept, so choose for the long run. A corporation that keeps losing ships may switch. Otherwise leave shipStyle out.`,
       "Industry pass: each corporation's industry shows what it has queued, what it still needs (needs: ships and modules its own pilots fly) and a priced shortlist of products. Queue up to 2 items to build (build: typeID and quantity, with a short why): what it needs first; when it needs nothing, the best products from its shortlist. Only typeIDs from its needs or products. Leave build empty when its queue already covers it.",
-      'Answer JSON only: {"corporations":[{"id":123,"priorities":["economy","security"],"orders":["industry","defend"],"build":[{"typeID":587,"quantity":5,"why":"replacement frigates"}],"warOn":456,"capitals":false}]}',
+      'Answer JSON only: {"corporations":[{"id":123,"priorities":["economy","security"],"orders":["industry","defend"],"build":[{"typeID":587,"quantity":5,"why":"replacement frigates"}],"shipStyle":["caldari","missiles"],"warOn":456,"capitals":false}]}',
     ].join("\n"), 800);
     for (const corp of (answer && answer.corporations) || []) {
       if (Number(corp.warOn) > 0) {
@@ -579,6 +584,13 @@ async function corpStrategy(snapshot) {
       }
       // Builds only from the corporation's own needs and shortlist.
       const known = batch.find((row) => Number(row.corporationID) === Number(corp.id));
+      // A ship style only where the server says the corporation may choose.
+      const style = (Array.isArray(corp.shipStyle) ? corp.shipStyle : []).map((id) => String(id).toLowerCase())
+        .filter((id) => SHIP_MAKERS.includes(id) || SHIP_WEAPONS.includes(id)).slice(0, 3);
+      if (known && known.shipStyle && known.shipStyle.canChoose === true && style.some((id) => SHIP_MAKERS.includes(id))) {
+        state.pending.push({ type: "corp-ship-style", corporationID: Number(corp.id), styles: style });
+        remember(state.recentDecisions, { type: "corp-ship-style", corporationID: Number(corp.id), priorityIDs: style });
+      }
       const allowed = new Set([...((known && known.industry && known.industry.needs) || []), ...((known && known.industry && known.industry.products) || [])].map((row) => Number(row.typeID)));
       const build = (Array.isArray(corp.build) ? corp.build : [])
         .filter((row) => row && allowed.has(Number(row.typeID)))

@@ -180,5 +180,18 @@ function overview() {
   return { days: days.map((day) => ({ day, ...all.days[day].total })), today: today.total, corporations: topCorps };
 }
 
-module.exports = { overview, recordAmmo, recordFight, recordFuel, recordIssue, recordKill, recordLoss, replaceLoss,
+// One corporation's ships lost and kills over its last `days` days.
+function corpTotals(corporationID, days = 3) {
+  const all = load();
+  const key = String(positive(corporationID));
+  let lost = 0;
+  let kills = 0;
+  for (const day of Object.keys(all.days).sort().slice(-days)) {
+    const row = (all.days[day].corps || {})[key];
+    if (row) { lost += Number(row.shipsLost) || 0; kills += Number(row.kills) || 0; }
+  }
+  return { lost, kills };
+}
+
+module.exports = { corpTotals, overview, recordAmmo, recordFight, recordFuel, recordIssue, recordKill, recordLoss, replaceLoss,
   _testing: { load, reset() { data = { days: {} }; }, blank } };

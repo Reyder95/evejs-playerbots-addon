@@ -20,6 +20,8 @@ function beat() {
   const now = Date.now();
   try { require("./playerBotBrainBridge").start(); } catch (error) { state.lastError = `bridge: ${error.message}`; }
   try { require("./playerBotFightBackRuntime").scanIntruders(now); } catch (error) { state.lastError = `scan: ${error.message}`; }
+  // Security and piracy pilots shoot lawful targets and home rats on sight.
+  try { require("./playerBotProactiveEngageRuntime").sweep(now); } catch (error) { state.lastError = `proactive: ${error.message}`; }
   try { require("./playerBotBrainBridge").pollKillmails(now); } catch (error) { state.lastError = `killmails: ${error.message}`; }
   if (state.ticks % 15 === 0) {
     try { require("./playerBotGangRuntime").maintain(now); } catch (error) { state.lastError = `gangs: ${error.message}`; }
