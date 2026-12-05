@@ -16,6 +16,28 @@ the Windows launcher package adds a fourth number for its own releases.
   up to 10 minutes as it falls behind. Bots in a player's corporation no
   longer keep a session for that alone. `EVEJS_PLAYER_BOTS_DOCKED_DATA=0`
   brings back the old rule.
+- **Docked data pilots in guest lists.** A station's or structure's guest
+  list shows docked data pilots too (a find-and-replace edit to
+  `services/_shared/guestLists.js`), and players docked there are told when
+  one arrives or leaves.
+- **Fights out of sight destroy ships.** Bot corporations at war that meet
+  where no player can see still fight on paper (fit DPS against hit
+  points), and now the loser's ship is destroyed for real: about half of
+  each stack it carried drops into the killer's hangar where it is docked,
+  the rest is gone, and the killmail lists both. Losses to rats on a
+  simulated mining, mission or PI trip keep the old rule (the pilot pays for
+  a replacement and flies on). `EVEJS_PLAYER_BOTS_PAPER_LOSS_REAL=0` brings
+  back the old rule for fights too.
+- **Autoscale** (step 2). The working cap follows what players would feel
+  and whether bot jobs run on time: event loop p95 over 100 ms or steps
+  starting over 60 s late cuts it to 90% of what is working; both well
+  inside lets it grow 10% (every 30 s). When work stays over the cap, pilots
+  take turns: the one longest at its job stops, as a player logs off, and
+  rests 30 minutes; the longest-idle come back first. Pilots near a player,
+  on fleet duty, controlled by or recently talking with a player are never
+  cut. `EVEJS_PLAYER_BOTS_AUTOSCALE_LAG_MS`,
+  `EVEJS_PLAYER_BOTS_AUTOSCALE_LATENESS_MS`, `EVEJS_PLAYER_BOTS_AUTOSCALE=0`.
+  The perf record shows the cap's reason, resting pilots and cuts.
 - **EveJS performance add-on.** The fixes to stock EveJS files now live in
   their own add-on (a separate repository, `evejs-performance`) that the
   installer installs with Playerbots, carried in the package under

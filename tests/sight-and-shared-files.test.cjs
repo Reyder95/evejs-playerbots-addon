@@ -75,7 +75,7 @@ for relative, record in manifest["files"].items():
         continue
     composed = (repo / "integration/server" / relative).read_bytes().decode()
     bots = json.loads((repo / "integration" / record["patch"]).read_text())["edits"] if record.get("patch") else []
-    mine = perf_patches[relative]["edits"]
+    mine = perf_patches.get(relative, {"edits": []})["edits"]
     stock, _ = ep.remove_edits(composed, bots + mine)
     assert ep.sha256_text(stock) == record["baseSha256"], relative
     one = ep.apply_edits(ep.apply_edits(stock, bots)[0], mine)[0]
@@ -89,4 +89,51 @@ print(checked)
   const result = spawnSync("python3", ["-c", script], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   assert.ok(Number(result.stdout.trim()) >= 3, result.stdout);
+});
+
+test("a ship lost in a fight with another pilot drops about half its stacks, the same way every time", () => {
+  const sim = require(path.join(repo, "integration/server/server/src/services/playerbots/playerBotSimJobRuntime.js"));
+  assert.equal(sim.dropCount(990001, 1), sim.dropCount(990001, 1));
+  let dropped = 0;
+  for (let itemID = 1_000_000; itemID < 1_000_400; itemID += 1) dropped += sim.dropCount(itemID, 1);
+  assert.ok(dropped > 140 && dropped < 260, String(dropped));
+  const stack = sim.dropCount(1_234_567, 1_000);
+  assert.ok(stack > 300 && stack < 700, String(stack));
+  assert.equal(sim.realLosses(), true);
+});
+
+// Autoscale: the working cap follows player lag and job lateness; pilots
+// over the cap take turns, the longest at work first.
+const planner = require(path.join(repo, "integration/server/server/src/services/playerbots/playerBotDirectorPlanner.js"));
+
+function capAfter(snapshot, ticks = 6) {
+  const p = planner.createPlanner({ random: () => 0 });
+  for (let i = 0; i < ticks; i += 1) p.plan({ now: 1_000 + i * 5_000, tickSeconds: 5, idle: [], ...snapshot });
+  return p.status().cap;
+}
+
+test("the working cap falls when players would feel lag or jobs start late, and grows when both are well inside", () => {
+  const auto = { enabled: true, lagMs: 100, latenessMs: 60_000 };
+  const base = { maxOnline: 25_000, capFloor: 200, working: 1_000, autoscale: auto };
+  assert.equal(capAfter({ ...base, load: { eventLoopP95Ms: 30 }, latenessMs: 120_000 }), 900, "late jobs cut below what is working");
+  assert.equal(capAfter({ ...base, load: { eventLoopP95Ms: 300 }, latenessMs: 0 }), 900, "lag cuts too");
+  assert.equal(capAfter({ ...base, load: { eventLoopP95Ms: 30 }, latenessMs: 1_000 }), 25_000, "both inside: no cut");
+  assert.equal(capAfter({ ...base, autoscale: { ...auto, enabled: false }, load: { eventLoopP95Ms: 300 }, latenessMs: 120_000 }), 25_000,
+    "off: the old lag-only cap (500 ms) does not move");
+});
+
+test("over the cap, the pilots longest at their jobs stop first and rest; pilots near players or working with them are kept", () => {
+  const director = require(path.join(repo, "integration/server/server/src/services/playerbots/playerBotDirectorProcessRuntime.js"));
+  const { pickCuts, resetCuts, isResting } = director._testing;
+  resetCuts();
+  const entries = Array.from({ length: 30 }, (_, i) => ({ characterID: i + 1, kind: i === 0 ? "fleet-duty" : "upgrade", source: "operation",
+    work: { createdAt: new Date(1_700_000_000_000 + i * 60_000).toISOString() } }));
+  const options = { cap: 20, humanControlled: new Set([2]), protectedIDs: new Set([3]), now: 1_800_000_000_000 };
+  assert.deepEqual(pickCuts(entries, options), []);
+  assert.deepEqual(pickCuts(entries, options), []);
+  const cut = pickCuts(entries, options).map((row) => row.id);
+  assert.deepEqual(cut, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+  assert.equal(isResting(4, options.now + 60_000), true);
+  assert.equal(isResting(4, options.now + 31 * 60_000), false);
+  resetCuts();
 });

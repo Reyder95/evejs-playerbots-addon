@@ -595,6 +595,87 @@ function syncListedPresence(bots) {
   for (const [roomName, ids] of next) listedByRoom.set(roomName, ids);
 }
 
+// Docked data pilots in station and structure guest lists. EveJS asks
+// dockedDataGuests when a player docks (the guest list it sends); players
+// already docked there are told of arrivals and departures from here.
+const DOCKED_GUEST_INDEX_MS = 5_000;
+let dockedGuestIndex = null; // { at, byLocation: Map("station:id" -> [guest]) }
+function guestOf(id, record) {
+  return {
+    characterID: id,
+    corporationID: normalizePositiveID(record.corporationID),
+    allianceID: normalizePositiveID(record.allianceID) || null,
+    warFactionID: normalizePositiveID(record.warFactionID) || null,
+  };
+}
+function buildDockedGuestIndex(bots) {
+  const byLocation = new Map();
+  for (const bot of bots) {
+    const id = normalizePositiveID(bot && bot.characterID);
+    if (!id || registeredActors.has(id)) continue;
+    const record = readCharacterRecord(id) || {};
+    const stationID = normalizePositiveID(record.stationID);
+    const structureID = normalizePositiveID(record.structureID);
+    const key = structureID ? `structure:${structureID}` : stationID ? `station:${stationID}` : "";
+    if (!key) continue;
+    if (!byLocation.has(key)) byLocation.set(key, []);
+    byLocation.get(key).push(guestOf(id, record));
+  }
+  return byLocation;
+}
+function dockedDataGuests(kind, locationID) {
+  if (!started || !directorProcessOwnsWork() || !sight().enabled()) return [];
+  const now = Date.now();
+  if (!dockedGuestIndex || now - dockedGuestIndex.at > DOCKED_GUEST_INDEX_MS) {
+    let bots = [];
+    try { bots = typeof playerBots.getPlanningRoster === "function" ? playerBots.getPlanningRoster() : playerBots.listBots(); } catch (_) { bots = []; }
+    dockedGuestIndex = { at: now, byLocation: buildDockedGuestIndex(bots) };
+  }
+  return (dockedGuestIndex.byLocation.get(`${kind}:${normalizePositiveID(locationID)}`) || [])
+    .filter((guest) => !registeredActors.has(guest.characterID));
+}
+
+const listedGuestsByLocation = new Map(); // "station:id" -> Map(characterID -> guest)
+function syncListedGuests(bots) {
+  let guestLists;
+  try { guestLists = require("../_shared/guestLists"); } catch (_) { return; }
+  if (typeof guestLists.addListedGuestProvider !== "function") return;
+  const watchedLocations = new Set();
+  if (directorProcessOwnsWork() && sight().enabled()) {
+    const capacity = require("./playerBotCapacityRuntime");
+    for (const session of require("../chat/sessionRegistry").getSessions()) {
+      if (!session || session._playerBotActor === true || capacity.isPlayerBotSession(session)) continue;
+      const structureID = normalizePositiveID(session.structureid || session.structureID);
+      const stationID = normalizePositiveID(session.stationid || session.stationID);
+      if (structureID) watchedLocations.add(`structure:${structureID}`);
+      else if (stationID) watchedLocations.add(`station:${stationID}`);
+    }
+  }
+  const index = watchedLocations.size ? buildDockedGuestIndex(bots) : new Map();
+  dockedGuestIndex = { at: Date.now(), byLocation: index };
+  const next = new Map();
+  for (const key of watchedLocations) next.set(key, new Map((index.get(key) || []).map((guest) => [guest.characterID, guest])));
+  const notify = (key, guest, joined) => {
+    const [kind, raw] = key.split(":");
+    const id = normalizePositiveID(raw);
+    try {
+      if (kind === "station") (joined ? guestLists.broadcastStationGuestJoined : guestLists.broadcastStationGuestLeft)(guest, id);
+      else (joined ? guestLists.broadcastStructureGuestJoined : guestLists.broadcastStructureGuestLeft)(guest, id);
+    } catch (_) { /* next pass */ }
+  };
+  for (const [key, before] of listedGuestsByLocation) {
+    const now = next.get(key);
+    if (!now) continue; // nobody watching any more: their lists are gone with them
+    for (const [id, guest] of before) if (!now.has(id) && !registeredActors.has(id)) notify(key, guest, false);
+  }
+  for (const [key, now] of next) {
+    const before = listedGuestsByLocation.get(key) || new Map();
+    for (const [id, guest] of now) if (!before.has(id)) notify(key, guest, true);
+  }
+  listedGuestsByLocation.clear();
+  for (const [key, value] of next) listedGuestsByLocation.set(key, value);
+}
+
 function listedLocalPilots(roomName) {
   return [...(listedByRoom.get(String(roomName || "")) || [])];
 }
@@ -1087,6 +1168,7 @@ function reconcileActorConnections(options = {}) {
     syncLocalPresence();
     syncScopedChannelPresence();
     syncListedPresence(bots);
+    syncListedGuests(bots);
     return {
       selected: plan.selectedCount,
       connected: getConnectedBotCharacterIDs().size,
@@ -2239,6 +2321,7 @@ function start() {
   arrivalTimer = setInterval(checkArrivals, ARRIVAL_CHECK_MS);
   if (typeof arrivalTimer.unref === "function") arrivalTimer.unref();
   try { require("./playerBotProfilerRuntime").startWatch(); } catch (_) { /* profiling is optional */ }
+  try { require("../_shared/guestLists").addListedGuestProvider(dockedDataGuests); } catch (_) { /* guest lists show sessions only */ }
   try { require("./playerBotPerfLogRuntime").start(); } catch (_) { /* the record is optional */ }
   try { require("./playerBotCorpMixRuntime").start(); } catch (_) { /* corporations stay as they are */ }
   try { require("./playerBotHqStewardRuntime").start(); } catch (_) { /* no HQ stewards */ }
@@ -2343,6 +2426,7 @@ function releaseActor(characterID) {
 
 module.exports = {
   listedLocalPilots,
+  dockedDataGuests,
   makeReal,
   isShownOnline,
   releaseAdmission,

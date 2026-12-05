@@ -50,6 +50,7 @@ function createPlanner(options = {}) {
   const inFlight = new Map(); // id -> plannedAt
   const history = []; // { at, outcome, kind, reason }
   let cap = null;
+  let lastScale = null;
   let lastSnapshot = null;
   let lastPlan = { at: 0, size: 0, perTick: 0 };
   let ticks = 0;
@@ -72,8 +73,22 @@ function createPlanner(options = {}) {
     const lagHigh = positive(snapshot.lagLimitMs) || LAG_HIGH_MS;
     const lagLow = Math.round(lagHigh * 0.4);
     const floor = Math.min(maxOnline, positive(snapshot.capFloor) || MIN_CAP);
+    const auto = snapshot.autoscale && snapshot.autoscale.enabled ? snapshot.autoscale : null;
     if (ticks % CAP_EVERY === 0) {
-      if (load.pauseLowPriorityWork === true || lag > lagHigh) {
+      if (auto) {
+        // As many pilots as the server keeps up with (Indra, 2026-12-05):
+        // players feel no lag (event loop p95 under autoscale.lagMs) and bot
+        // jobs start on time (lateness under autoscale.latenessMs). Either
+        // one failing cuts the cap below what is working now; both well
+        // inside lets it grow.
+        const lateness = Number(snapshot.latenessMs) || 0;
+        const over = load.pauseLowPriorityWork === true || lag > auto.lagMs || lateness > auto.latenessMs;
+        const under = lag < auto.lagMs * 0.5 && lateness < auto.latenessMs * 0.25;
+        const working = positive(snapshot.working);
+        if (over) cap = Math.max(floor, Math.floor(Math.min(cap, working || cap) * 0.9));
+        else if (under) cap = Math.ceil(cap * 1.1) + 20;
+        lastScale = { at: Number(snapshot.now) || Date.now(), lag, lateness, over, under };
+      } else if (load.pauseLowPriorityWork === true || lag > lagHigh) {
         cap = Math.max(floor, Math.floor(cap * 0.9));
       } else if (lag < lagLow) {
         cap = Math.ceil(cap * 1.1) + 20;
@@ -262,6 +277,7 @@ function createPlanner(options = {}) {
     return {
       ticks,
       cap,
+      scale: lastScale,
       perTick: lastPlan.perTick || 0,
       readyIdle: lastPlan.ready || 0,
       headroom: lastPlan.headroom || 0,

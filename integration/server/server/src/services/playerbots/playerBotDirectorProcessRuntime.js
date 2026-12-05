@@ -46,6 +46,67 @@ function positive(value) {
   return number > 0 ? number : 0;
 }
 
+// Autoscale (Indra, 2026-12-05): as many pilots work as the server keeps up
+// with: player lag (event loop p95) under EVEJS_PLAYER_BOTS_AUTOSCALE_LAG_MS
+// (100) and bot jobs starting within EVEJS_PLAYER_BOTS_AUTOSCALE_LATENESS_MS
+// (60 s) of when they are due. The planner moves the working cap; when work
+// stays over the cap, pilots take turns: the one that has been at its job
+// longest stops (as a player logs off) and rests for REST_MS, and the
+// longest-idle pilots come back first when there is room again. Pilots a
+// player can see, or works with, are never cut. EVEJS_PLAYER_BOTS_AUTOSCALE=0
+// turns it off (the old lag-only cap).
+const REST_MS = 30 * 60_000;
+const CUT_PER_TICK = 10;
+const CUT_AFTER_TICKS = 3;
+const resting = new Map(); // characterID -> until (ms)
+let overCapTicks = 0;
+function autoscale() {
+  const env = process.env;
+  const number = (name, fallback) => {
+    const value = Number(env[name]);
+    return Number.isFinite(value) && value > 0 ? value : fallback;
+  };
+  return {
+    enabled: String(env.EVEJS_PLAYER_BOTS_AUTOSCALE || "1").trim() !== "0",
+    lagMs: number("EVEJS_PLAYER_BOTS_AUTOSCALE_LAG_MS", 100),
+    latenessMs: number("EVEJS_PLAYER_BOTS_AUTOSCALE_LATENESS_MS", 60_000),
+  };
+}
+function isResting(id, now = Date.now()) {
+  const until = Number(resting.get(id)) || 0;
+  if (until && until <= now) resting.delete(id);
+  return until > now;
+}
+// Who stops when work is over the cap: the longest at their job first.
+function pickCuts(entries, { cap, humanControlled, protectedIDs, now }) {
+  const working = new Set(entries.map((entry) => positive(entry.characterID)));
+  if (!cap || working.size <= cap * 1.05) { overCapTicks = 0; return []; }
+  overCapTicks += 1;
+  if (overCapTicks < CUT_AFTER_TICKS) return [];
+  const started = (entry) => {
+    const at = Date.parse(String(entry.work && (entry.work.createdAt || entry.work.startedAt) || ""));
+    return Number.isFinite(at) ? at : now;
+  };
+  const candidates = entries.filter((entry) => {
+    const id = positive(entry.characterID);
+    if (!id || humanControlled.has(id) || protectedIDs.has(id)) return false;
+    const work = entry.work || {};
+    // An installed build or a fleet duty finishes first.
+    if (entry.source === "cycle" && positive(work.jobID)) return false;
+    if (["fleet-duty", "fleet-follow", "fleet-attack"].includes(String(entry.kind))) return false;
+    return !nearPlayer(id);
+  }).sort((a, b) => started(a) - started(b));
+  const count = Math.min(CUT_PER_TICK, working.size - cap, candidates.length);
+  const out = [];
+  for (const entry of candidates.slice(0, Math.max(0, count))) {
+    const id = positive(entry.characterID);
+    resting.set(id, now + REST_MS);
+    out.push({ id, source: entry.source, cut: true });
+  }
+  if (resting.size > 30_000) resting.delete(resting.keys().next().value);
+  return out;
+}
+
 function settings() {
   try { return deps.config().getSettings(); } catch (_) { return {}; }
 }
@@ -140,6 +201,7 @@ function buildSnapshot(now = Date.now()) {
   try { humanControlled = deps.capacity().getHumanControlledBotIDs(bots); } catch (_) { humanControlled = new Set(); }
   const idle = [];
   let offHours = 0;
+  let restingCount = 0;
   const inHours = (id) => {
     try { const curve = require("./playerBotOnlineCurveRuntime"); return !curve.enabled() || curve.inPlayHours(id); } catch (_) { return true; }
   };
@@ -166,6 +228,7 @@ function buildSnapshot(now = Date.now()) {
     // Pilots keep human hours (playerBotOnlineCurveRuntime): outside its
     // play hours an idle pilot starts nothing new, unless a player is near.
     if (!near && !inHours(id)) { offHours += 1; continue; }
+    if (!near && isResting(id, now)) { restingCount += 1; continue; }
     idle.push({ id, specialty, corporationID: positive(bot.corporationID), ...(near ? { near: true } : {}) });
   }
   const kinds = {};
@@ -191,6 +254,17 @@ function buildSnapshot(now = Date.now()) {
     }
   }
   for (const id of holding.keys()) if (!seen.has(id)) holding.delete(id);
+  // Over the autoscale cap for long enough: pilots take turns (pickCuts).
+  const scale = autoscale();
+  let cuts = [];
+  if (scale.enabled) {
+    let protectedIDs = new Set();
+    try { protectedIDs = new Set(require("./playerBotSightRuntime").pinnedIDs()); } catch (_) { protectedIDs = new Set(); }
+    try { for (const id of require("./playerBotFleetCommandRuntime").enrolledIDs()) protectedIDs.add(positive(id)); } catch (_) { /* no fleet duty */ }
+    cuts = pickCuts(entries.filter((entry) => !release.some((row) => row.id === positive(entry.characterID))),
+      { cap: positive(state.worker && state.worker.cap), humanControlled, protectedIDs, now });
+    release.push(...cuts);
+  }
   // Security and piracy pilots fly combat jobs only, sovereignty pilots
   // sovereignty work only: a mining, hauling, trade or industry job they still
   // hold (from before) is stopped at once, so the director gives them their
@@ -248,12 +322,14 @@ function buildSnapshot(now = Date.now()) {
     working: working.size,
     online: (() => { try { return deps.space().getConnectedBotCharacterIDs().size; } catch (_) { return 0; } })(),
     lastBatchMs: state.lastBatch ? Number(state.lastBatch.ms) || 0 : 0,
+    latenessMs: (() => { try { return Number(require("./playerBotAutonomyRuntime").stepLatenessMs()) || 0; } catch (_) { return 0; } })(),
+    autoscale: scale,
     idle: autowork ? idle : [],
     rosterBySpecialty,
     workingBySpecialty,
     rosterByCorp,
     workingByCorp,
-    _summary: { roster: bots.length, idle: idle.length, offHours, working: working.size, simulated, sleeping, kinds, autowork,
+    _summary: { roster: bots.length, idle: idle.length, offHours, resting: restingCount, cutNow: cuts.length, working: working.size, simulated, sleeping, kinds, autowork,
       stages: Object.fromEntries(Object.entries(stages).sort((a, b) => b[1] - a[1]).slice(0, 20)),
       unseenTotal, unseenInSpace: Object.fromEntries(Object.entries(unseenInSpace).sort((a, b) => b[1] - a[1]).slice(0, 10)),
       holding: seen.size, holdReasons: Object.fromEntries(Object.entries(holdReasons).sort((a, b) => b[1] - a[1]).slice(0, 8)) },
@@ -344,7 +420,9 @@ function nearPlayer(characterID) {
   }
   if (!nearCache.systems.size) return false;
   try {
-    const record = require("../character/characterState").getCharacterRecord(characterID) || {};
+    const chars = require("../character/characterState");
+    const read = chars.peekCharacterRecord || chars.getCharacterRecord;
+    const record = read(characterID) || {};
     return nearCache.systems.has(positive(record.solarSystemID));
   } catch (_) { return false; }
 }
@@ -473,4 +551,4 @@ function status() {
   };
 }
 
-module.exports = { start, stop, enabled, noteIdle, status, _testing: { offJobForFighter, state, deps, buildSnapshot, classify, execute, onMessage, skipReason, spawn, tick } };
+module.exports = { start, stop, enabled, noteIdle, status, _testing: { offJobForFighter, pickCuts, resting, autoscale, isResting, resetCuts: () => { overCapTicks = 0; resting.clear(); }, state, deps, buildSnapshot, classify, execute, onMessage, skipReason, spawn, tick } };
