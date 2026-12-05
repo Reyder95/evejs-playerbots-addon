@@ -124,7 +124,8 @@ function extras() {
       lastBatch: status.lastBatch, lastMinute: delta,
       roster: snapshot.roster, idle: snapshot.idle, workingAll: snapshot.working, simulated: snapshot.simulated,
       unseenTotal: snapshot.unseenTotal, unseenInSpace: snapshot.unseenInSpace,
-      holding: snapshot.holding, holdReasons: snapshot.holdReasons, kinds: snapshot.kinds, released: snapshot.released,
+      holding: snapshot.holding, holdReasons: snapshot.holdReasons, kinds: snapshot.kinds, stages: snapshot.stages,
+      offHours: snapshot.offHours, released: snapshot.released,
     };
   });
   // What fills the heap: V8 spaces, loaded solar-system scenes and their
@@ -159,7 +160,14 @@ function extras() {
   }, {});
   let liveBudget = null;
   try { liveBudget = require("./playerBotLiveBudgetRuntime").stats(); } catch (_) { liveBudget = null; }
-  return { sessions, work: split, liveBudget, director, memory, heap, profile };
+  // Chat and the brain: why bots did or did not speak.
+  const chat = safe(() => {
+    const brain = require("./playerBotBrainBridge").status();
+    return { brain: { enabled: brain.enabled, online: brain.online, paused: brain.paused, listening: brain.listening, lastError: brain.lastError,
+      sent: brain.sent, lines: brain.lines, errors: brain.errors, heard: brain.heard, rawLocal: brain.rawLocal, replies: brain.replies,
+      named: brain.named, noBots: brain.noBots, throttled: brain.throttled, queued: brain.queued }, ...require("./playerBotChatRuntime").chatStats() };
+  }, null);
+  return { sessions, work: split, liveBudget, director, memory, heap, profile, chat };
 }
 
 function fileFor(date = new Date()) {

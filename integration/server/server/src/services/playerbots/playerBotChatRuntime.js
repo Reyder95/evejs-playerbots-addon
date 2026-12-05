@@ -165,9 +165,19 @@ function canned(kind, values, seed) {
 // channel (options.corp, or options.corpOnly for corp chat alone).
 // The last bot lines and their outcome, for /playerbots test diag.
 const recent = [];
+// Every outcome counted since start (said, said but nobody's client got it,
+// and each reason a line was not said), for the perf record.
+const outcomes = new Map();
 function remember(entry) {
   recent.push({ at: Date.now(), ...entry });
   if (recent.length > 40) recent.shift();
+  const key = entry.ok ? (Number(entry.heardBy) > 0 ? "said" : "said, no client got it") : String(entry.error || "failed").slice(0, 80);
+  outcomes.set(key, (outcomes.get(key) || 0) + 1);
+  if (outcomes.size > 64) outcomes.delete(outcomes.keys().next().value);
+}
+function chatStats() {
+  return { outcomes: Object.fromEntries(outcomes), last: recent.slice(-5).map((row) => ({ at: new Date(row.at).toISOString(), kind: row.kind, ok: row.ok,
+    heardBy: row.heardBy || 0, error: row.error || undefined })) };
 }
 
 // Players read chat over the XMPP chat server. A player's own message is
@@ -510,5 +520,6 @@ module.exports = {
   say,
   speak,
   deliverToRoom,
+  chatStats,
   _testing: { canned, context, fill, said, deps, recent, sayNow, speak, trimSalute, cries, audience, lastSalute, resetAudience() { audienceCache = null; } },
 };

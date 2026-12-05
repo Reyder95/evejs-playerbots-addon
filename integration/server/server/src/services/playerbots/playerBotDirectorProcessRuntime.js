@@ -221,9 +221,14 @@ function buildSnapshot(now = Date.now()) {
       unseenTotal += 1;
     }
   } catch (_) { /* counted next tick */ }
+  // Kind and stage, so the perf record shows where working pilots sit
+  // (e.g. a thousand upgrades all waiting at the same stage).
+  const stages = {};
   for (const entry of entries) {
     kinds[entry.kind] = (kinds[entry.kind] || 0) + 1;
     if (String(entry.stage || "").startsWith("sim-")) simulated += 1;
+    const stageKey = `${entry.kind}/${entry.stage || "?"}/${(entry.work && entry.work.status) || "?"}`;
+    stages[stageKey] = (stages[stageKey] || 0) + 1;
   }
   let sleeping = 0;
   try { sleeping = deps.space().splitWork().sleeping.size; } catch (_) { sleeping = 0; }
@@ -249,6 +254,7 @@ function buildSnapshot(now = Date.now()) {
     rosterByCorp,
     workingByCorp,
     _summary: { roster: bots.length, idle: idle.length, offHours, working: working.size, simulated, sleeping, kinds, autowork,
+      stages: Object.fromEntries(Object.entries(stages).sort((a, b) => b[1] - a[1]).slice(0, 20)),
       unseenTotal, unseenInSpace: Object.fromEntries(Object.entries(unseenInSpace).sort((a, b) => b[1] - a[1]).slice(0, 10)),
       holding: seen.size, holdReasons: Object.fromEntries(Object.entries(holdReasons).sort((a, b) => b[1] - a[1]).slice(0, 8)) },
     _release: release,

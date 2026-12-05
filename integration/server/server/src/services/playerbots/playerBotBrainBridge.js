@@ -484,9 +484,11 @@ function enqueue(event) {
 }
 
 // A line of chat for a bot; resolves to null when the brain cannot answer in time.
-// A player who talks to a bot expects an answer in seconds: replies wait at
-// most REPLY_WAIT_MS for the model, then the bot uses its own line.
-const REPLY_WAIT_MS = () => Math.max(250, Number(process.env.EVEJS_PLAYER_BOTS_BRAIN_REPLY_WAIT_MS) || 10_000);
+// A player who talks to a bot expects an answer soon: replies wait at most
+// REPLY_WAIT_MS for the model. 10 s was shorter than one queued request on a
+// 24B model (the brain itself gives a line 8 s, then retries once), so
+// replies to players were dropped whenever the GPU was busy.
+const REPLY_WAIT_MS = () => Math.max(250, Number(process.env.EVEJS_PLAYER_BOTS_BRAIN_REPLY_WAIT_MS) || 25_000);
 const REPLY_KINDS = new Set(["reply", "mention", "pm", "corp-reply", "fleet-reply", "interpret"]);
 function corpVoice(corporationID) {
   try { return require("./playerBotCorpVoiceRuntime").voiceFor(corporationID); } catch (_) { return ""; }

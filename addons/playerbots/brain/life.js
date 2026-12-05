@@ -17,7 +17,8 @@
 // headline for the Galactic News channel.
 //
 // Player chat always comes first: the loop waits whenever a chat line is
-// being written, and stops when its time is up for this snapshot.
+// being written, and stops when its time is up for this snapshot or when the
+// brain's burst of background thinking ends (index.js burstWindow).
 
 const BATCH = 4;
 const BUDGET_MS = Number(process.env.BRAIN_LIFE_BUDGET_MS) || 25_000;
@@ -117,9 +118,9 @@ function createLife({ askJSON, chatIdle, memory, prompts, filter, clean, state, 
   }
 
   // One pass per snapshot, within the time budget.
-  async function run(snapshot) {
+  async function run(snapshot, until = Infinity) {
     const started = Date.now();
-    const deadline = started + BUDGET_MS;
+    const deadline = Math.min(started + BUDGET_MS, until);
     await headlines(deadline);
     await lives(snapshot, deadline);
     stats.lastRunMs = Date.now() - started;

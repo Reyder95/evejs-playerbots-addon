@@ -5,6 +5,30 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **Load (2026-12-05 live profiles).** Four hot spots from the server's own
+  CPU profiles, about 45% of a busy minute after a recall:
+  - a playerbot gets no Local member lists (it has no chat client), so a
+    bot moving system no longer lists the whole room for every bot in it
+    (`_secondary/chat/chatRuntime.js`, now carried as an overlay);
+  - the chat server remembers which character a client is for 2 s instead
+    of searching every session for every client on every move;
+  - corporation role masks read titles in place instead of copying the
+    whole corporation (`corporationRuntimeState.js`, now an overlay);
+  - looking a pilot up by name no longer rebuilds the roster directory
+    after every character write (a recall did that once per pilot).
+- **The brain works in bursts.** Pilots' lives, news, off-duty talk, corp
+  reviews and job picks run 2 minutes out of every 15
+  (`BRAIN_BURST_MS`, `BRAIN_BURST_EVERY_MS`; 0 thinks all the time), and
+  not while a player is talking. Chat lines, gang calls in a fight and bot
+  talk in a player's local are answered at any time.
+- **Chat replies had too little time.** A reply to a player waited 10 s, less
+  than one queued request on a 24B model, so bots stayed quiet whenever
+  the GPU was busy. It now waits 25 s, and the brain retries a line once
+  when it timed out.
+- **The perf record says more.** Each line now has the brain's counters,
+  why bot lines were or were not said, working pilots by job and stage, and
+  how many idle pilots are outside their play hours.
+
 - **A living universe** (docs/living-universe.md, from the maintainer's
   brief: "feel alive, not hard-coded").
   - *Pilots have lives.* Each pilot has traits (risk, social, greed,

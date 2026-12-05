@@ -599,7 +599,33 @@ function parseCharacterId(value) {
   return numeric;
 }
 
+// Which character a chat client belongs to, remembered for a moment. Loops
+// over the connected clients ask this for every client on every local move,
+// and each answer searched all sessions: with thousands of playerbot sessions
+// moving between systems that was a large share of the server's time. A
+// client's character does not change while it stays connected under the same
+// user name; the answer is still checked again after CLIENT_CHARACTER_ID_MS.
+const CLIENT_CHARACTER_ID_MS = 2_000;
+const clientCharacterIdCache = new WeakMap();
 function getClientCharacterId(client, session = null) {
+  if (session || !client || typeof client !== "object") {
+    return resolveClientCharacterId(client, session);
+  }
+  const now = Date.now();
+  const cached = clientCharacterIdCache.get(client);
+  if (cached && cached.userName === client.userName && now - cached.at < CLIENT_CHARACTER_ID_MS && now >= cached.at) {
+    return cached.value;
+  }
+  const value = resolveClientCharacterId(client, null);
+  if (value) {
+    clientCharacterIdCache.set(client, { value, userName: client.userName, at: now });
+  } else {
+    clientCharacterIdCache.delete(client);
+  }
+  return value;
+}
+
+function resolveClientCharacterId(client, session = null) {
   const matchedSession = session || findSessionForClient(client);
   if (
     matchedSession &&

@@ -50,6 +50,10 @@ const LOCAL_OLLAMA_URL = "http://playerbots-ollama:11434";
 const SETTINGS_FILE = process.env.BRAIN_SETTINGS_FILE || path.join(path.dirname(process.env.BRAIN_MEMORY_FILE || "/data/brain-memory.json"), "brain-settings.json");
 const ENV_URL = String(process.env.BRAIN_OLLAMA_URL || process.env.OLLAMA_URL || "").replace(/\/+$/, "");
 const cfg = {};
+function envNumber(name, fallback) {
+  const raw = process.env[name];
+  return raw !== undefined && raw !== "" && Number.isFinite(Number(raw)) ? Number(raw) : fallback;
+}
 function defaults() {
   const remote = Boolean(ENV_URL) && ENV_URL !== LOCAL_OLLAMA_URL;
   const provider = providers.PROVIDERS.includes(String(process.env.BRAIN_PROVIDER || "").toLowerCase())
@@ -79,11 +83,19 @@ function defaults() {
     // Empty: the brain never pauses for another model (Indra, 2026-12-04).
     pauseWhenLoaded: String(process.env.BRAIN_PAUSE_WHEN_LOADED || ""),
     concurrency: Math.max(1, Number(process.env.BRAIN_CONCURRENCY) || 2),
+    // Background thinking (pilots' lives, news, off-duty talk, corporation
+    // reviews, job picks) runs in bursts: burstMs out of every burstEveryMs,
+    // so the GPU rests in between. Chat lines are always answered, and pilots
+    // a player can see still talk and fight between bursts.
+    // burstEveryMs 0 thinks all the time (the old behaviour).
+    burstEveryMs: envNumber("BRAIN_BURST_EVERY_MS", 15 * 60_000),
+    burstMs: envNumber("BRAIN_BURST_MS", 2 * 60_000),
     pullModel: process.env.BRAIN_PULL_MODEL !== "0",
   };
 }
 const SETTING_LIMITS = {
   lineTimeoutMs: [1_000, 120_000], decisionTimeoutMs: [5_000, 600_000], jobDecisionMs: [30_000, 3_600_000], concurrency: [1, 16],
+  burstEveryMs: [0, 86_400_000], burstMs: [0, 3_600_000],
 };
 const KEY_MASK = "********";
 const ANTHROPIC_DEFAULT_MODEL = "claude-haiku-5-5";
@@ -388,18 +400,25 @@ async function writeLine(event) {
     }
   }
   if (response === undefined || response === "") {
-    try {
-      response = await complete({
-        model,
-        system,
-        prompt: promptText,
-        maxTokens: 64,
-        temperature: 0.95,
-        timeoutMs: cfg.lineTimeoutMs,
-      });
-    } catch (error) {
-      noteFailure("chat line", model, error);
-      return "";
+    // A line that timed out was usually queued behind a longer request on a
+    // model that answers one at a time: try once more, with room to spare,
+    // while the server is still waiting for it.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        response = await complete({
+          model,
+          system,
+          prompt: promptText,
+          maxTokens: 64,
+          temperature: 0.95,
+          timeoutMs: attempt ? Math.max(cfg.lineTimeoutMs, 12_000) : cfg.lineTimeoutMs,
+        });
+        break;
+      } catch (error) {
+        const kind = noteFailure("chat line", model, error);
+        if (attempt || kind !== "tooSlow") return "";
+        state.lineRetries = (state.lineRetries || 0) + 1;
+      }
     }
   }
   const text = clean(response);
@@ -820,10 +839,44 @@ async function growGuides(snapshot) {
   }
 }
 
+// The current burst of background thinking: { on, endsAt, nextAt }.
+function burstWindow(now = Date.now()) {
+  const every = Number(cfg.burstEveryMs) || 0;
+  const length = Number(cfg.burstMs) || 0;
+  if (every <= 0 || length >= every) return { on: true, endsAt: Infinity, nextAt: now };
+  const into = now % every;
+  const start = now - into;
+  return into < length
+    ? { on: true, endsAt: start + length, nextAt: now }
+    : { on: false, endsAt: start + length, nextAt: start + every };
+}
+
+// A player spoke in local in the last two minutes: they are answered first,
+// and the long background prompts wait for the next pass.
+const TALKING_MS = 120_000;
+function playersTalking(snapshot) {
+  return (snapshot.players || []).some((p) => p.lastSpokeAgoMs != null &&
+    Number.isFinite(Number(p.lastSpokeAgoMs)) && Number(p.lastSpokeAgoMs) < TALKING_MS);
+}
+
 async function think(snapshot) {
   if (state.thinking || isPaused() || !state.modelReady || !snapshot) return;
   state.thinking = true;
   try {
+    // Fights and what players can see happen between bursts too: gang
+    // calls (only while a gang is fighting) and the odd exchange between
+    // bots in a player's local.
+    await chatIdle();
+    await gangCalls(snapshot);
+    if ((snapshot.players || []).length) {
+      await chatIdle();
+      await banter(snapshot);
+    }
+    const burst = burstWindow();
+    state.burst = { on: burst.on, nextAt: Number.isFinite(burst.nextAt) ? new Date(burst.nextAt).toISOString() : null };
+    if (!burst.on || playersTalking(snapshot)) return;
+    state.bursts = (state.bursts || 0) + (state.lastBurstEndsAt === burst.endsAt ? 0 : 1);
+    state.lastBurstEndsAt = burst.endsAt;
     if (Date.now() - state.lastJobsAt >= cfg.jobDecisionMs) {
       state.lastJobsAt = Date.now();
       await chatIdle();
@@ -836,16 +889,12 @@ async function think(snapshot) {
       await corpStrategy(snapshot);
     }
     await chatIdle();
-    await gangCalls(snapshot);
-    await chatIdle();
-    await banter(snapshot);
-    await chatIdle();
     await offstageBanter(snapshot);
     await chatIdle();
     await growGuides(snapshot);
-    // The pilots' own lives fill the rest of the GPU's time (life.js).
+    // The pilots' own lives fill the rest of the burst (life.js).
     await chatIdle();
-    await life.run(snapshot);
+    if (Date.now() < burst.endsAt) await life.run(snapshot, burst.endsAt);
   } catch (error) {
     noteFailure("decision", activeModel(), error);
   } finally {
@@ -910,6 +959,7 @@ function overview() {
     grudges: memory.topGrudges(20),
     guides: memory.guides().slice(0, 50), guidesGrown: state.guidesGrown, voices: state.voices.size,
     life: life ? life.stats : null,
+    burst: { ...(state.burst || {}), everyMs: cfg.burstEveryMs, lengthMs: cfg.burstMs, bursts: state.bursts || 0 },
   };
 }
 
@@ -1088,5 +1138,5 @@ if (require.main === module) {
   setInterval(checkPause, 30_000).unref();
 }
 
-module.exports = { prompt, clean, decide, handleEvents, checkPause, chooseJobs, corpStrategy, banter, offstageBanter, exchange, growGuides, playerFacts, overview, learn, memoryFor, state, target, complete,
+module.exports = { prompt, clean, decide, handleEvents, checkPause, chooseJobs, corpStrategy, banter, offstageBanter, exchange, growGuides, playerFacts, overview, learn, memoryFor, state, target, complete, burstWindow, think,
   settings: { cfg, normalizeSettings, defaults, publicSettings, saveSettings, loadSettings, testServer, LOCAL_OLLAMA_URL } };
