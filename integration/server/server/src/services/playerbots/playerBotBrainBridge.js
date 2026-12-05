@@ -298,6 +298,8 @@ function onChannelMessage(event) {
   const otherID = positive(match[1]) === authorID ? positive(match[2]) : positive(match[1]);
   const bot = bots.getBotByCharacterID(otherID);
   if (!bot) return;
+  // A pilot a player talks to in private is real for a while, wherever it is.
+  try { require("./playerBotSightRuntime").pin(bot.characterID); } catch (_) { /* stays data */ }
   if (Date.now() - Number(state.lastPmByRoom.get(roomName) || 0) < PM_EVERY_MS) return;
   state.lastPmByRoom.set(roomName, Date.now());
   if (state.lastPmByRoom.size > 5_000) state.lastPmByRoom.delete(state.lastPmByRoom.keys().next().value);
@@ -882,6 +884,7 @@ function applyCommands(commands) {
         }
       } else if (command.type === "trade-deal") {
         // A player asked this pilot's corporation for a trade deal.
+        try { require("./playerBotSightRuntime").pin(bot.characterID); } catch (_) { /* stays data */ }
         const result = require("./playerBotTradeDealsRuntime").openFromChat(bot, positive(command.playerCharacterID));
         const chat = require("./playerBotChatRuntime");
         chat._testing.said.delete(positive(bot.characterID));

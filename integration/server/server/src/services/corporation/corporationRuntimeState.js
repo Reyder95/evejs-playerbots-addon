@@ -1746,10 +1746,10 @@ function parseKnownRoleMask(value, allowedMask) {
 }
 
 function getAssignedMemberTitles(corporationID, memberState) {
-  // Read in place (EveJS Playerbots add-on): the titles are only read for
-  // their role masks, and copying the whole corporation runtime (every member,
-  // office and contact) for each of a pilot's role scopes was the largest
-  // single cost of building sessions for thousands of corporation members.
+  // Read in place (evejs-performance): the titles are only read for their
+  // role masks, and copying the whole corporation runtime (every member,
+  // office and contact) for each of a member's role scopes was the largest
+  // single cost of building sessions for large corporations.
   const runtimeTable = ensureRuntimeInitialized();
   const runtime = (runtimeTable && runtimeTable.corporations &&
     runtimeTable.corporations[String(corporationID)]) || {};

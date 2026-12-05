@@ -885,9 +885,16 @@ async function handleIndustryCycleJob(job = {}) {
     connectionSpace.releaseAdmission(characterID);
     // A nap keeps the step's own time (it runs when the scheduler gets to
     // it); a sleep moves the step to its wake time.
-    const dueAtMs = sleep.napOnly
+    let dueAtMs = sleep.napOnly
       ? Date.now() + delayMs + staggerMs
       : require("./playerBotDormancyRuntime").nextStepAtMs(sleep, Date.now(), delayMs) + staggerMs;
+    // A data pilot (asleep, out of sight) steps in coarse time: 1 min apart
+    // while the server keeps up, up to 10 min as it falls behind
+    // (playerBotSightRuntime.dataStepMs).
+    try {
+      const sight = require("./playerBotSightRuntime");
+      if (sight.enabled()) dueAtMs = Math.max(dueAtMs, Date.now() + sight.dataStepMs() + staggerMs);
+    } catch (_) { /* its own time */ }
     await scheduleIndustryCycleStep(characterID, dueAtMs);
     return { processed: true, delayMs: dueAtMs - Date.now(), sleeping: true };
   }

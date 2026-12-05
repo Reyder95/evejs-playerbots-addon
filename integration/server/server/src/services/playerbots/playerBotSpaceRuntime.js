@@ -541,6 +541,64 @@ function syncLocalPresence() {
   }
 }
 
+// Docked data pilots in a player's system (playerBotSightRuntime) are listed
+// in that system's Local like any docked pilot, without a session: players
+// in the room are told when one arrives or leaves, and a player joining the
+// room gets them with the rest (xmppStubServer asks listedLocalPilots).
+// Delayed and suppressed Local (null-sec style, wormholes) lists nobody.
+const listedByRoom = new Map(); // roomName -> Set(characterID)
+function syncListedPresence(bots) {
+  let rules;
+  let xmpp;
+  try {
+    rules = require("../chat/channelRules");
+    xmpp = require("../chat/xmppStubServer");
+  } catch (_) {
+    return;
+  }
+  const next = new Map();
+  if (directorProcessOwnsWork() && sight().enabled()) {
+    const area = sight().playerArea();
+    if (area.own.size) {
+      for (const bot of bots) {
+        const id = normalizePositiveID(bot && bot.characterID);
+        if (!id || registeredActors.has(id)) continue;
+        const record = readCharacterRecord(id) || {};
+        if (!normalizePositiveID(record.stationID || record.structureID)) continue;
+        const systemID = normalizePositiveID(record.solarSystemID);
+        if (!area.own.has(systemID)) continue;
+        const roomName = rules.getLocalChatRoomNameForSolarSystemID(systemID);
+        if (!roomName || rules.isDelayedLocalChatRoomName(roomName) || rules.isSuppressedLocalChatRoomName(roomName)) continue;
+        if (!next.has(roomName)) next.set(roomName, new Set());
+        next.get(roomName).add(id);
+      }
+    }
+  }
+  for (const [roomName, before] of listedByRoom) {
+    const now = next.get(roomName) || new Set();
+    for (const id of before) {
+      // A pilot that is now registered is announced by syncLocalPresence.
+      if (!now.has(id) && !registeredActors.has(id)) {
+        try { xmpp.broadcastPlayerBotLocalPresence(roomName, id, false); } catch (_) { /* next pass */ }
+      }
+    }
+  }
+  for (const [roomName, now] of next) {
+    const before = listedByRoom.get(roomName) || new Set();
+    for (const id of now) {
+      if (!before.has(id)) {
+        try { xmpp.broadcastPlayerBotLocalPresence(roomName, id, true); } catch (_) { /* next pass */ }
+      }
+    }
+  }
+  listedByRoom.clear();
+  for (const [roomName, ids] of next) listedByRoom.set(roomName, ids);
+}
+
+function listedLocalPilots(roomName) {
+  return [...(listedByRoom.get(String(roomName || "")) || [])];
+}
+
 function syncScopedChannelPresence() {
   let xmpp;
   try {
@@ -829,29 +887,36 @@ function buildConnectionPlan(bots = playerBots.listBots(), options = {}) {
     fleetDutyBots = require("./playerBotFleetCommandRuntime").enrolledIDs();
   } catch (_) { /* fleet duty unavailable */ }
   const priorityOnly = directorProcessOwnsWork();
+  // Docked pilots are data (playerBotSightRuntime): they step without a
+  // registered session, and only pilots in space near a player, or ones a
+  // player is dealing with, hold one.
+  const dataRule = priorityOnly && sight().enabled();
   // With the director process, only work that needs a session now keeps a
   // pilot online; work sleeping between steps does not.
-  const work = priorityOnly ? splitWork().live
+  let work = priorityOnly ? splitWork().live
     : (options.activeWork instanceof Set ? options.activeWork : activeWorkCharacterIDs());
+  if (dataRule) work = new Set([...work].filter((id) => !sight().isDockedPilot(id) || sight().isPinned(id)));
   const priorityGroups = [
     capacity.getHumanControlledBotIDs(bots),
     // Bots spawned by /playerbots test must stay online to reach the tester.
     (() => { try { return require("./playerBotTestCommands").pendingIDs(); } catch (_) { return []; } })(),
     // Bots working for a human fleet commander stay online with that FC.
     fleetDutyBots,
-    humanCorpBots,
+    dataRule ? sight().pinnedIDs() : humanCorpBots,
     [...work],
   ];
   if (Array.isArray(options.priorityGroups)) priorityGroups.push(...options.priorityGroups);
   if (priorityOnly) {
-    // Pilots the director process just gave a job, until it shows as work.
+    // Pilots the director process just gave a job, until it shows as work
+    // (docked ones are data and step without a session).
     const now = Date.now();
     for (const [id, at] of admittedForWork) if (now - at > ADMITTED_TTL_MS) admittedForWork.delete(id);
-    priorityGroups.splice(1, 0, [...admittedForWork.keys()]);
+    const admitted = [...admittedForWork.keys()].filter((id) => !dataRule || !sight().isDockedPilot(id));
+    priorityGroups.splice(1, 0, admitted);
     // Pilots where a player can see them stay online: those in a player's
-    // own system before the live work, the 1-3 jump ring after it.
-    const near = playerAreaBots(bots);
-    priorityGroups.splice(priorityGroups.indexOf(humanCorpBots) + 1, 0, near.own);
+    // own system before the live work, the ring around it after it.
+    const near = playerAreaBots(bots, dataRule);
+    priorityGroups.splice(5, 0, near.own);
     priorityGroups.push(near.ring);
     lastRingIDs = new Set(near.ring);
   }
@@ -882,12 +947,25 @@ function ringConnectBudget() {
 }
 
 // Bots docked or flying in a player's own system, and in the 1-3 jump ring
-// around players.
-function playerAreaBots(bots) {
-  let watched = new Set();
-  try { watched = require("./playerBotQuietTravelRuntime").watchedSystems(); } catch (_) { watched = new Set(); }
+// around players. Under the data rule: only bots in space, in a player's
+// system or one jump away (docked bots there are listed in Local instead).
+function playerAreaBots(bots, dataRule = false) {
   const own = [];
   const ring = [];
+  if (dataRule) {
+    const area = sight().playerArea();
+    if (!area.near.size) return { own, ring };
+    for (const bot of bots) {
+      const record = readCharacterRecord(bot.characterID) || {};
+      if (normalizePositiveID(record.stationID || record.structureID)) continue;
+      const systemID = normalizePositiveID(record.solarSystemID);
+      if (!area.near.has(systemID)) continue;
+      (area.own.has(systemID) ? own : ring).push(Number(bot.characterID));
+    }
+    return { own, ring };
+  }
+  let watched = new Set();
+  try { watched = require("./playerBotQuietTravelRuntime").watchedSystems(); } catch (_) { watched = new Set(); }
   if (!watched.size) return { own, ring };
   const playerSystems = playerSystemIDs();
   for (const bot of bots) {
@@ -896,6 +974,18 @@ function playerAreaBots(bots) {
     (playerSystems.has(systemID) ? own : ring).push(Number(bot.characterID));
   }
   return { own, ring };
+}
+
+let sightRef = null;
+function sight() { return sightRef || (sightRef = require("./playerBotSightRuntime")); }
+
+// A data pilot about to fly where it is needed becomes real: it is wanted
+// online and registered now, not at the next reconcile.
+function makeReal(characterID, session) {
+  const id = normalizePositiveID(characterID);
+  if (!id || !started) return false;
+  desiredConnectedCharacterIDs.add(id);
+  return registerPresence(session, id);
 }
 
 function playerSystemIDs() {
@@ -996,6 +1086,7 @@ function reconcileActorConnections(options = {}) {
   const finish = () => {
     syncLocalPresence();
     syncScopedChannelPresence();
+    syncListedPresence(bots);
     return {
       selected: plan.selectedCount,
       connected: getConnectedBotCharacterIDs().size,
@@ -1131,6 +1222,8 @@ function undock(bot, options = {}) {
   }
   const shipID = normalizePositiveID(session.shipID);
   if (!shipID) return { success: false, message: `${bot.characterName} has no active ship.` };
+  // A docked (data) pilot undocking becomes a real pilot first.
+  makeReal(bot.characterID, session);
   try {
     const ShipService = require("../ship/shipService");
     new ShipService().Handle_Undock([shipID, false], session, {});
@@ -2249,6 +2342,8 @@ function releaseActor(characterID) {
 }
 
 module.exports = {
+  listedLocalPilots,
+  makeReal,
   isShownOnline,
   releaseAdmission,
   releaseBotSkillCaches,

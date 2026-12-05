@@ -6,6 +6,10 @@ services:
       timeout: 20s
     environment:
       EVEJS_SERVER_MAX_OLD_SPACE_MB: ${EVEJS_SERVER_MAX_OLD_SPACE_MB:-8192}
+      # EveJS performance (installed with Playerbots): how much of the PC the
+      # server may use, and Node's worker pool for file and crypto work.
+      EVEJS_PERF_MACHINE_SHARE: ${EVEJS_PERF_MACHINE_SHARE:-half}
+      UV_THREADPOOL_SIZE: ${UV_THREADPOOL_SIZE:-4}
       # A large world (thousands of pilots) can take longer than 30 s to recover
       # its save journal at startup; a short lease then expires and it crashes.
       EVEJS_PERSISTENCE_OWNER_LEASE_MS: ${EVEJS_PERSISTENCE_OWNER_LEASE_MS:-900000}

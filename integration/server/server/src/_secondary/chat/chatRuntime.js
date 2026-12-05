@@ -1590,28 +1590,24 @@ function leaveLocalLsc(session, options = {}) {
 // full-list replacement (the same payload the client loads on entry), so it does
 // not depend on the solar-targeted leave delta being applied, nor on waiting for
 // the periodic reconciler.
-// Playerbots (EveJS Playerbots add-on) have no chat client: a membership list
-// pushed to one is read by nobody. Each push lists the whole room (a search of
-// every session), so pushing to every bot in a busy system on every move was
-// quadratic in the number of bots.
-function isPlayerBotActorSession(session) {
-  return Boolean(session && session._playerBotActor === true);
-}
-
 function repushLocalMembershipForRoom(roomName, excludeCharacterID = 0) {
   if (!roomName || isDelayedLocalChatRoomName(roomName)) {
     return;
   }
   const normalizedExclude = normalizePositiveInteger(excludeCharacterID, 0);
+  // Every observer in the room gets the same list: build it once
+  // (evejs-performance), not once per observer.
+  let payload = null;
   for (const observer of getLocalSessionsForRoom(roomName)) {
-    if (isPlayerBotActorSession(observer)) {
-      continue;
-    }
     if (normalizedExclude && getSelectedCharacterID(observer) === normalizedExclude) {
       continue;
     }
+    if (!payload) {
+      payload = getLocalGatewayMembershipPayload(observer, { excludeCharacterID: normalizedExclude });
+    }
     publishLocalMembershipListForSession(observer, {
       excludeCharacterID: normalizedExclude,
+      payload,
     });
   }
 }
@@ -1724,15 +1720,18 @@ function unregisterSession(session) {
   }
 }
 
+// Playerbots (EveJS Playerbots add-on) have no chat client: a Local member
+// list pushed to one is read by nobody, and building it searches every
+// session.
 function publishLocalMembershipListForSession(session, options = {}) {
-  if (isPlayerBotActorSession(session)) {
+  if (session && session._playerBotActor === true) {
     return {
       roomName: getLocalChatRoomNameForSession(session),
       solarSystemID: getCurrentSolarSystemID(session),
       members: [],
     };
   }
-  const payload = getLocalGatewayMembershipPayload(session, options);
+  const payload = options.payload || getLocalGatewayMembershipPayload(session, options);
   runtimeEmitter.emit("local-membership-list", {
     targetCharacterID: getCharacterID(session),
     roomName: payload.roomName,

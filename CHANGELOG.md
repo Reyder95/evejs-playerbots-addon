@@ -5,6 +5,29 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **Data pilots** (step 1 of the performance plan, docs/performance-options.md).
+  A pilot is real (a registered session, a ship in space) only in space in a
+  player's system or one jump away, or for 30 minutes after a player talked
+  to it in private or opened a trade with it. Every docked pilot is data,
+  even in a player's system: it works its job without a session, is still
+  listed in that system's Local, and can still answer chat. A docked pilot
+  that undocks where a player can see becomes real first. Pilots asleep
+  between steps out of sight step 1 minute apart while the server keeps up,
+  up to 10 minutes as it falls behind. Bots in a player's corporation no
+  longer keep a session for that alone. `EVEJS_PLAYER_BOTS_DOCKED_DATA=0`
+  brings back the old rule.
+- **EveJS performance add-on.** The fixes to stock EveJS files now live in
+  their own add-on (a separate repository, `evejs-performance`) that the
+  installer installs with Playerbots, carried in the package under
+  `vendor/`. Files both add-ons change (`xmppStubServer.js`,
+  `chatRuntime.js`) are no longer replaced whole: each add-on applies its own
+  find-and-replace edits (`integration/patches`, `evejs_patch.py`), so they
+  install in either order. An earlier whole-file install is first put back
+  to stock from its backup. The installer asks how much of the PC EveJS may
+  use (`--share half|all`, default half): the server heap and Node's worker
+  pool, written to `.env` unless set there by hand. The native package still
+  installs whole files, with both add-ons' edits in them.
+
 - **Load (2026-12-05 live profiles).** Four hot spots from the server's own
   CPU profiles, about 45% of a busy minute after a recall:
   - a playerbot gets no Local member lists (it has no chat client), so a

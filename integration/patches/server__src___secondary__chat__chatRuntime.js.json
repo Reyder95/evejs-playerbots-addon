@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "path": "server/src/_secondary/chat/chatRuntime.js",
+  "stockSha256": "bdd7fa1e0df190ce10717c901fad767b7f527beaa4a6dce0e48ec6856d335ffd",
+  "edits": [
+    {
+      "id": "playerbots-no-member-list-for-bots",
+      "find": "function publishLocalMembershipListForSession(session, options = {}) {\n",
+      "replace": "// Playerbots (EveJS Playerbots add-on) have no chat client: a Local member\n// list pushed to one is read by nobody, and building it searches every\n// session.\nfunction publishLocalMembershipListForSession(session, options = {}) {\n  if (session && session._playerBotActor === true) {\n    return {\n      roomName: getLocalChatRoomNameForSession(session),\n      solarSystemID: getCurrentSolarSystemID(session),\n      members: [],\n    };\n  }\n"
+    }
+  ]
+}

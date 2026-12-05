@@ -75,11 +75,16 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
 
 test("asked questions, the Docker route installs, asks before replacing files, and starts in order", () => {
   const t = setup();
-  // folder, Docker, replace the (missing-stock) files, start now
-  const result = t.install([], `${t.evejs}\n1\ny\ny\n`);
+  // folder, Docker, replace the (missing-stock) files, half of this PC, start now
+  const result = t.install([], `${t.evejs}\n1\ny\n1\ny\n`);
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.match(result.stdout, /How do you run EveJS\?/);
   assert.match(result.stdout, /Replace them\?/);
+  assert.match(result.stdout, /How much of this PC may EveJS use\?/);
+  // EveJS performance is installed with it, at half of this PC.
+  const env = fs.readFileSync(path.join(t.evejs, ".env"), "utf8");
+  assert.match(env, /^EVEJS_PERF_MACHINE_SHARE=half$/m);
+  assert.ok(fs.existsSync(path.join(t.evejs, ".evejs-performance-state.json")));
   const calls = t.calls();
   const build = calls.findIndex((line) => / build init$/.test(line));
   const bots = calls.findIndex((line) => / up -d --no-deps --force-recreate playerbots-addon$/.test(line));

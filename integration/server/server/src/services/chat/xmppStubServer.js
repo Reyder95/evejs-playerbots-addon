@@ -599,12 +599,11 @@ function parseCharacterId(value) {
   return numeric;
 }
 
-// Which character a chat client belongs to, remembered for a moment. Loops
-// over the connected clients ask this for every client on every local move,
-// and each answer searched all sessions: with thousands of playerbot sessions
-// moving between systems that was a large share of the server's time. A
-// client's character does not change while it stays connected under the same
-// user name; the answer is still checked again after CLIENT_CHARACTER_ID_MS.
+// Which character a chat client belongs to, remembered for a moment
+// (evejs-performance). Loops over the connected clients ask this for every
+// client on every Local move, and each answer searched all sessions. A
+// client's character does not change while it stays connected under the
+// same user name; the answer is checked again after CLIENT_CHARACTER_ID_MS.
 const CLIENT_CHARACTER_ID_MS = 2_000;
 const clientCharacterIdCache = new WeakMap();
 function getClientCharacterId(client, session = null) {
@@ -1515,11 +1514,19 @@ function buildRoomPresenceXml(roomJid, charId, recipient, options = {}) {
 }
 
 function getPlayerBotCharacterIDsForLocalRoom(roomName) {
-  return chatRuntime
+  const ids = chatRuntime
     .getVisibleLocalSessions(roomName)
     .filter((session) => session && session._playerBotActor === true)
     .map((session) => getCharacterIDForSession(session))
     .filter((characterID) => characterID > 0);
+  // Docked playerbots with no session (data pilots) are listed too.
+  try {
+    const listed = require("../playerbots/playerBotSpaceRuntime").listedLocalPilots(roomName);
+    if (listed.length) return [...new Set([...ids, ...listed])];
+  } catch {
+    // Without the playerbot runtime only sessions are listed.
+  }
+  return ids;
 }
 
 function getPlayerBotScopedRoomNames(session) {

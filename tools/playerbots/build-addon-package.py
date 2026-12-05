@@ -27,7 +27,20 @@ ADDON_SOURCE = REPO / "addons" / "playerbots"
 OVERLAY = REPO / "integration" / "server"
 MANIFEST = REPO / "integration" / "manifest.json"
 # Package-level tools: placed at the package root, not inside addons/playerbots.
-INSTALLER_FILES = {"install.sh", "install.py", "rollback.py", "verify.py"}
+INSTALLER_FILES = {"install.sh", "install.py", "rollback.py", "verify.py", "evejs_patch.py"}
+PATCHES = REPO / "integration" / "patches"
+# The EveJS performance add-on (its own repository) is installed with
+# Playerbots; the package carries a copy in vendor/evejs-performance.
+import os  # noqa: E402
+PERFORMANCE = Path(os.environ.get("EVEJS_PERFORMANCE_SOURCE") or REPO.parent / "evejs-performance")
+PERFORMANCE_FILES = ("install.py", "evejs_patch.py", "manifest.json", "README.md", "CHANGELOG.md")
+
+
+def performance_paths() -> set[str]:
+    folder = PERFORMANCE / "patches"
+    if not folder.is_dir():
+        return set()
+    return {json.loads(path.read_text(encoding="utf-8"))["path"] for path in folder.glob("*.json")}
 # Documents shipped at the package root.
 DOCS = ("README.md", "GUIDE.md", "CHANGELOG.md", "PLAYERBOTS_ROADMAP.md", "LICENSE", "THIRD_PARTY_NOTICES.md")
 # Keep in step with addons/playerbots/verify.py.
@@ -76,9 +89,19 @@ def refresh_manifest(compat_root: Path | None) -> dict:
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     files = manifest["files"]
     on_disk = sorted(path.relative_to(OVERLAY).as_posix() for path in OVERLAY.rglob("*") if path.is_file())
+    shared_with_performance = performance_paths()
     for relative in on_disk:
         record = files.setdefault(relative, {"baseSha256": None, "subsystem": subsystem_for(relative)})
         record["sourceSha256"] = record["overlaySha256"] = sha256(OVERLAY / relative)
+        # Shared files are patched in place (install.py); the whole file here
+        # is stock with both add-ons' edits, for the native package.
+        patch = PATCHES / (relative.replace("/", "__") + ".json")
+        record.pop("patch", None)
+        record.pop("owner", None)
+        if patch.is_file():
+            record["patch"] = patch.relative_to(REPO / "integration").as_posix()
+        elif relative in shared_with_performance:
+            record["owner"] = "evejs-performance"
         if compat_root is not None:
             stock = compat_root / relative
             record["baseSha256"] = sha256(stock) if stock.is_file() else None
@@ -123,9 +146,18 @@ def main() -> int:
         for relative in manifest["files"]:
             copy_file(OVERLAY / relative, stage / "integration/server" / relative)
         copy_file(MANIFEST, stage / "integration/manifest.json")
+        for path in sorted(PATCHES.glob("*.json")):
+            copy_file(path, stage / "integration/patches" / path.name)
+        if (PERFORMANCE / "install.py").is_file():
+            for name in PERFORMANCE_FILES:
+                copy_file(PERFORMANCE / name, stage / "vendor/evejs-performance" / name)
+            for path in sorted((PERFORMANCE / "patches").glob("*.json")):
+                copy_file(path, stage / "vendor/evejs-performance/patches" / path.name)
+        else:
+            print(f"Note: EveJS performance not found at {PERFORMANCE}; the package will install without it.")
         for path in addon_files():
             copy_file(path, stage / "addons/playerbots" / path.relative_to(ADDON_SOURCE))
-        for name in ("install.py", "rollback.py", "verify.py"):
+        for name in ("install.py", "rollback.py", "verify.py", "evejs_patch.py"):
             copy_file(ADDON_SOURCE / name, stage / name)
         copy_file(ADDON_SOURCE / "compose.override.yaml", stage / "compose.override.yaml")
         package_manifest = json.dumps({
