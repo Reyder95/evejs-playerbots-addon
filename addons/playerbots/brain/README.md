@@ -84,7 +84,7 @@ remote mode).
 | `BRAIN_MEMORY_FILE` | `/data/brain-memory.json` | Grudges, conversations, personalities and corp intel (volume `playerbots-brain-memory`) |
 | `BRAIN_BLOCKLIST_FILE` | empty | Extra patterns, one per line, for the line filter |
 | `BRAIN_KEEP_ALIVE` | `10m` | How long the model stays in VRAM after the last request |
-| `BRAIN_PAUSE_WHEN_LOADED` | `gemma4` | Comma list of models that make the bots go quiet when loaded |
+| `BRAIN_PAUSE_WHEN_LOADED` | (empty) | Comma list of models that make the bots go quiet when loaded (`gemma4` is ignored: the old default) |
 | `BRAIN_LINE_TIMEOUT_MS` | `8000` | Longest the brain waits for one chat line |
 
 The brain runs **one model** for chat and decisions, so the GPU never swaps between two. With a separate chat model set, it starts with the smaller of the two (by size on disk, nothing is loaded to compare) and switches only when **Test connection** measures the other one as faster. To pick one yourself, set the same model for both.

@@ -103,7 +103,22 @@ function context(bot, extra = {}) {
     allied,
     specialty: bot.specialty,
     job: extra.operationKind || null,
+    ...self(bot, playerID),
   };
+}
+
+// The pilot's nature, mood, loyalty and what it feels about the player it is
+// talking to (playerBotLifeRuntime).
+function self(bot, playerID) {
+  try {
+    const life = require("./playerBotLifeRuntime");
+    const mine = life.selfOf(bot);
+    const regard = playerID ? life.regard(bot, playerID) : 0;
+    return {
+      nature: mine.nature, loyalty: mine.loyalty, ...(mine.mood ? { mood: mine.mood, lastThought: mine.thought } : {}),
+      ...(playerID ? { feeling: regard >= 0.5 ? "a friend" : regard >= 0.15 ? "you like them" : regard <= -0.5 ? "an enemy you hold a grudge against" : regard <= -0.15 ? "you dislike them" : "no strong feeling" } : {}),
+    };
+  } catch (_) { return {}; }
 }
 
 // What the pilot is flying and doing, its wallet, and what its corporation

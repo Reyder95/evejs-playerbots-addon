@@ -728,6 +728,13 @@ function createDashboardServer(options = {}) {
       }
       return proxyMutation(response, "/v1/dashboard/recall", "POST", {});
     }
+    if (url.pathname === "/api/story") {
+      if (request.method !== "GET") {
+        send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: "GET" });
+        return;
+      }
+      return proxyApi(response, "/v1/dashboard/story");
+    }
     if (url.pathname === "/api/reputation") {
       if (request.method !== "GET") {
         send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: "GET" });

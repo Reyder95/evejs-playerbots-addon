@@ -23,6 +23,7 @@ const deps = {
   bots: lazy("./playerBotRuntime"),
   corporations: lazy("../corporation/corporationState"),
   deals: lazy("./playerBotTradeDealsRuntime"),
+  life: lazy("./playerBotLifeRuntime"),
 };
 const STYLE_MS = 6 * 60 * 60_000;
 const styles = new Map(); // characterID -> { style, until }
@@ -98,8 +99,9 @@ function changeFit(bot, style = "") {
 }
 
 // Who may bring a bot into a fleet: its own corporation, its alliance and
-// its corporation's trade-deal partners, and other bots (the fleets bots
-// form among themselves). Anyone else's invitation is turned down.
+// its corporation's trade-deal partners, other bots (the fleets bots form
+// among themselves), and any player it counts as a friend. Anyone else's
+// invitation is turned down.
 function mayAcceptInvite(bot, inviterCharacterID) {
   const inviterID = positive(inviterCharacterID);
   if (!bot || !inviterID) return false;
@@ -113,6 +115,8 @@ function mayAcceptInvite(bot, inviterCharacterID) {
   const inviter = read(inviterID);
   const botCorp = positive(botRecord.corporationID || bot.corporationID);
   const inviterCorp = positive(inviter.corporationID);
+  // A friend is welcome from anywhere (playerBotLifeRuntime relations).
+  try { if (deps.life().isFriend(bot, inviterID)) return true; } catch (_) { /* no history */ }
   if (!botCorp || !inviterCorp) return false;
   if (botCorp === inviterCorp) return true;
   const allianceOf = (id) => { try { return positive((deps.corporations().getCorporationRecord(id) || {}).allianceID); } catch (_) { return 0; } };

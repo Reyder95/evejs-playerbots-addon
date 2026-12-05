@@ -5,6 +5,45 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **A living universe** (docs/living-universe.md, from the maintainer's
+  brief: "feel alive, not hard-coded").
+  - *Pilots have lives.* Each pilot has traits (risk, social, greed,
+    loyalty, cunning) born from it and drifting with what happens: a loss
+    makes it more careful or more cunning, never a caution loop. Loyalty
+    follows its corporation's fortunes (0.95 in a real player's corp).
+    Pilots remember players: big things forever, small talk fades, and
+    corp-mates' opinions spread as gossip. Traits change how they fly: bold
+    pilots pick fights, careful miners leave earlier, fickle pilots ignore
+    help calls.
+  - *The brain lives with them.* A continuous life loop keeps the GPU busy:
+    each snapshot, pilots near players and a slice of the roster get a mood,
+    a private thought, trait shifts, new feelings and at most one act: say
+    something, post a real WTS/WTB/recruitment ad, reach out to a player
+    (local or EVE mail), ask for help, offer paid work, apply to a player's
+    corp, hold a grudge (its corp marks the player's hostile), quit, change
+    career (rare), retire (rookies replace them). Player chat still goes
+    first. The pause for `gemma4` is gone.
+  - *Players and pilots.* Recruitment ads in local bring a slow trickle of
+    pilots (corp-less first, never from player corps, member limit applies);
+    "WTB x" brings a trader who lists it at your station; a pilot can be
+    talked into joining your corp; hired work pays when it ends with you
+    alongside. Friends take your orders and invites from outside their
+    corp; enemies refuse; your own corp-mates obey but resent it.
+  - *The story.* Everything notable goes into one log: the dashboard's new
+    Story page, a "Galactic News" chat channel (brain-written headlines),
+    EVE mail to the players a story involves, and each bot corp's news
+    bulletin.
+  - *Events nobody started.* Pirate incursions (piracy corps surge into a
+    nearby low/null region for days), market shocks (shortages and gluts
+    traders react to), wealth and ruin, failing corps absorbed by bigger
+    friendly ones, failing CEOs replaced, coalitions that drag members into
+    each other's wars (the brain forms and breaks them).
+  - *Hours.* Pilots live in time zones (server, European, Asian) and only
+    start new work in their own play hours unless a player is near; more
+    come online while players are on. Bot chatter scales with how many are
+    in local and now covers the news.
+  - *Performance.* The fit-skill check is cached per pilot and fit until its
+    skills change (it made ~5 GB of garbage an hour).
 - **Ship stock at headquarters.** A bot corporation keeps one combat ship
   for every 3 security and piracy pilots at its headquarters: its ship
   style's best fit at tier 3 and at tier 2, with modules, drones and ammo.

@@ -76,7 +76,8 @@ function defaults() {
     // The model leaves the GPU after this long without requests.
     keepAlive: process.env.BRAIN_KEEP_ALIVE || "10m",
     // Models that, when loaded on the shared GPU, make the bots go quiet.
-    pauseWhenLoaded: String(process.env.BRAIN_PAUSE_WHEN_LOADED || "gemma4"),
+    // Empty: the brain never pauses for another model (Indra, 2026-12-04).
+    pauseWhenLoaded: String(process.env.BRAIN_PAUSE_WHEN_LOADED || ""),
     concurrency: Math.max(1, Number(process.env.BRAIN_CONCURRENCY) || 2),
     pullModel: process.env.BRAIN_PULL_MODEL !== "0",
   };
@@ -102,6 +103,8 @@ function normalizeSettings(input, base) {
   return finishSettings(out, base);
 }
 function finishSettings(out, base) {
+  // The old default paused the brain whenever gemma4 was loaded; it is gone.
+  if (String(out.pauseWhenLoaded || "").trim().toLowerCase() === "gemma4") out.pauseWhenLoaded = "";
   if (!out.model) out.model = base.model || "qwen2.5:14b";
   out.provider = providers.PROVIDERS.includes(out.provider) ? out.provider : "ollama";
   // An Ollama tag means nothing to the Claude API: its fastest model instead.
@@ -310,9 +313,13 @@ const GAME_TOOLS = Object.freeze([
     parameters: { type: "object", properties: {}, required: [] } },
   { name: "go_home", description: "Stop what you are doing and dock at home, when the player tells you to go home or dock up.",
     parameters: { type: "object", properties: {}, required: [] } },
+  { name: "join_corp", description: "Leave your corporation and join the player's, ONLY when they asked you to join them and you have truly been won over (by how they treated you, their offer, or because your corporation is failing). Never just to be polite.",
+    parameters: { type: "object", properties: {}, required: [] } },
+  { name: "accept_work", description: "The player has agreed to the job you offered them (escort, mining or mercenary work): start it.",
+    parameters: { type: "object", properties: {}, required: [] } },
 ]);
 const TOOL_KINDS = new Set(["reply", "mention", "pm", "corp-reply", "fleet-reply"]);
-const ASKS_FOR_ACTION = /\b(fleet|join|follow|with me|on me|x up|where|location|position|link|fit|refit|fitting|swap|ship|dock|go home|head home|return|come|trade deal|trade route|trade with|deal|wts|wtb|buy|buying|sell|selling|price|contract)\b/i;
+const ASKS_FOR_ACTION = /\b(fleet|join|follow|with me|on me|x up|where|location|position|link|fit|refit|fitting|swap|ship|dock|go home|head home|return|come|trade deal|trade route|trade with|deal|wts|wtb|buy|buying|sell|selling|price|contract|corp|quit|leave|recruit|hire|job|work|deal|ok|okay|sure|yes|accept|in)\b/i;
 
 // Chat comes first: decisions (job picks, corporation reviews, banter) wait
 // while a chat line is being written, so a player's answer never queues
@@ -334,6 +341,8 @@ function toolCommands(event, calls) {
     else if (call.name === "share_location") commands.push({ type: "share-location", characterID, room: c.room || "" });
     else if (call.name === "change_fit") commands.push({ type: "change-fit", characterID, style: String((call.arguments || {}).style || "").slice(0, 40) });
     else if (call.name === "go_home") commands.push({ type: "go-home", characterID });
+    else if (call.name === "join_corp" && playerCharacterID) commands.push({ type: "join-corp", characterID, playerID: playerCharacterID });
+    else if (call.name === "accept_work" && playerCharacterID) commands.push({ type: "accept-work", characterID, playerID: playerCharacterID });
   }
   return commands;
 }
@@ -463,6 +472,10 @@ function learn(events) {
     }
     if (event.type === "sighting" && event.corporationID && event.report) {
       memory.corpLog(event.corporationID, `Intel in chat: "${String(event.report).slice(0, 100)}".`);
+    }
+    if (event.type === "story") {
+      life.noteStory(event);
+      for (const id of event.corporationIDs || []) memory.corpLog(id, String(event.text || "").slice(0, 200));
     }
     if (event.type === "corp-voice" && event.corporationID) rememberVoice(event.corporationID, event.voice);
     if (event.type === "corp-guide-forget" && event.corporationID) {
@@ -594,12 +607,22 @@ async function corpStrategy(snapshot) {
       "Player corporations nearby: " + JSON.stringify([...new Set((snapshot.players || []).map((p) => p.corporationID))].slice(0, 30)),
       `Ship style: shipStyle shows what a corporation's combat pilots fly (styles), who chose it (source: race is a stand-in, brain is yours, user is a player's) and canChoose. Only when canChoose is true, choose one (shipStyle: 1 or 2 makers from ${SHIP_MAKERS.join(", ")}, plus at most one weapon from ${SHIP_WEAPONS.join(", ")}) that suits the corporation's race, members and fights; it is kept, so choose for the long run. A corporation that keeps losing ships may switch. Otherwise leave shipStyle out.`,
       "Industry pass: each corporation's industry shows what it has queued, what it still needs (needs: ships and modules its own pilots fly) and a priced shortlist of products. Queue up to 2 items to build (build: typeID and quantity, with a short why): what it needs first; when it needs nothing, the best products from its shortlist. Only typeIDs from its needs or products. Leave build empty when its queue already covers it.",
-      'Answer JSON only: {"corporations":[{"id":123,"priorities":["economy","security"],"orders":["industry","defend"],"build":[{"typeID":587,"quantity":5,"why":"replacement frigates"}],"shipStyle":["caldari","missiles"],"warOn":456,"capitals":false}]}',
+      "Politics (rare, for a reason): the universe right now: " + JSON.stringify(snapshot.story ? { coalitions: snapshot.story.coalitions, incursions: snapshot.story.incursions, recent: (snapshot.story.recent || []).slice(0, 5).map((row) => row.text) } : {}) +
+        ". A corporation may band together with friendly corporations from this list against common enemies (coalitionWith: their ids, coalitionName: a name), walk out of its coalition when it is betrayed or its allies are useless (leaveCoalition: true), or replace a failing CEO (replaceCeo: true, why). Leave these out unless the corporation's situation calls for them.",
+      'Answer JSON only: {"corporations":[{"id":123,"priorities":["economy","security"],"orders":["industry","defend"],"build":[{"typeID":587,"quantity":5,"why":"replacement frigates"}],"shipStyle":["caldari","missiles"],"warOn":456,"capitals":false,"coalitionWith":[789],"coalitionName":"Northern Pact"}]}',
     ].join("\n"), 800);
     for (const corp of (answer && answer.corporations) || []) {
       if (Number(corp.warOn) > 0) {
         state.pending.push({ type: "declare-war", corporationID: Number(corp.id), targetCorporationID: Number(corp.warOn) });
         remember(state.recentDecisions, { type: "declare-war", corporationID: Number(corp.id), priorityIDs: [`war on ${corp.warOn}`] });
+      }
+      // Politics: coalitions with other corporations reviewed here, CEO changes.
+      const reviewed = new Set(corporations.map((row) => Number(row.corporationID)));
+      const partners = (Array.isArray(corp.coalitionWith) ? corp.coalitionWith : []).map(Number).filter((id) => reviewed.has(id) && id !== Number(corp.id)).slice(0, 4);
+      if (partners.length || corp.leaveCoalition === true || corp.replaceCeo === true) {
+        state.pending.push({ type: "corp-politics", corporationID: Number(corp.id), ...(partners.length ? { coalitionWith: partners, coalitionName: String(corp.coalitionName || "").slice(0, 40) } : {}),
+          ...(corp.leaveCoalition === true ? { leaveCoalition: true } : {}), ...(corp.replaceCeo === true ? { replaceCeo: true, why: String(corp.why || "").slice(0, 60) } : {}) });
+        remember(state.recentDecisions, { type: "corp-politics", corporationID: Number(corp.id), priorityIDs: partners.length ? partners.map(String) : [corp.leaveCoalition ? "leave coalition" : "new CEO"] });
       }
       if (typeof corp.capitals === "boolean") {
         state.pending.push({ type: "capital-commit", corporationID: Number(corp.id), commit: corp.capitals });
@@ -674,7 +697,9 @@ function banterGuard() {
 async function exchange(a, b, options = {}) {
   const guard = banterGuard();
   const player = options.player || null;
-  const topic = player ? "" : guard.topic({ ship: a.ship, job: a.job ? a.job.kind : "" });
+  // Now and then they talk about what is happening in the universe.
+  const news = (state.lastSnapshot && state.lastSnapshot.story && state.lastSnapshot.story.recent) || [];
+  const topic = player ? "" : (news.length && Math.random() < 0.35 ? `the news: ${news[Math.floor(Math.random() * Math.min(5, news.length))].text}` : guard.topic({ ship: a.ship, job: a.job ? a.job.kind : "" }));
   const answer = await askJSON(prompts.banterPrompt(a, b, {
     past: memory.conversation(a.characterID, b.characterID), player, voice: guideFor(a.corporationID).voice,
     topic, facts: banterRules.FACTS, said: guard.recent(8), offstage: options.offstage === true,
@@ -705,7 +730,9 @@ async function banter(snapshot) {
     bySystem.get(bot.systemID).push(bot);
   }
   for (const [systemID, bots] of bySystem) {
-    if (bots.length < 2 || Date.now() - Number(state.lastBanterBySystem.get(systemID) || 0) < BANTER_MS) continue;
+    // Chatter scales with the pilots in local: a busy system talks more.
+    const every = BANTER_MS * Math.max(0.25, Math.min(2, 4 / Math.max(1, bots.length)));
+    if (bots.length < 2 || Date.now() - Number(state.lastBanterBySystem.get(systemID) || 0) < every) continue;
     const here = (snapshot.players || []).filter((p) => p.systemID === systemID);
     // A player who is talking gets answered, not talked over.
     // (null: that player has not spoken here at all.)
@@ -816,6 +843,9 @@ async function think(snapshot) {
     await offstageBanter(snapshot);
     await chatIdle();
     await growGuides(snapshot);
+    // The pilots' own lives fill the rest of the GPU's time (life.js).
+    await chatIdle();
+    await life.run(snapshot);
   } catch (error) {
     noteFailure("decision", activeModel(), error);
   } finally {
@@ -879,6 +909,7 @@ function overview() {
     recentDecisions: state.recentDecisions.slice(-25).reverse(),
     grudges: memory.topGrudges(20),
     guides: memory.guides().slice(0, 50), guidesGrown: state.guidesGrown, voices: state.voices.size,
+    life: life ? life.stats : null,
   };
 }
 
@@ -1042,6 +1073,10 @@ const server = http.createServer((request, response) => {
   }
   return send(404, { error: "not found" });
 });
+
+// The life loop (life.js); created here, where its helpers live.
+var life = require("./life").createLife({ askJSON: (...args) => askJSON(...args), chatIdle: (...args) => chatIdle(...args), memory, prompts, filter,
+  clean: (text) => clean(text), state, remember, isPaused: () => isPaused() });
 
 if (require.main === module) {
   server.listen(PORT, "0.0.0.0", () => console.log(`[brain] listening on ${PORT}, model ${cfg.model} on ${isOllama() ? `${cfg.mode} Ollama` : cfg.provider}`));

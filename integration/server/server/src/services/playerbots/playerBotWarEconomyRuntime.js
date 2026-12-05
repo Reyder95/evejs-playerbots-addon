@@ -87,12 +87,33 @@ function recordLoss(victimCharacterID, shipTypeID, killerCharacterID, totalValue
   const killerCorp = corpOf(killerCharacterID);
   if (killerCorp) { add(killerCorp, "kills", 1); add(killerCorp, "iskDestroyed", lost); }
   replaceLoss(victimCharacterID, corporationID, shipTypeID, value, refundCap);
+  lifeEvents(victimCharacterID, killerCharacterID, lost);
+}
+
+// A loss and a kill change the pilots (playerBotLifeRuntime): the loser grows
+// careful or cunning, the winner bolder; a player who killed a pilot is
+// remembered (a big thing), and a big loss makes the story.
+function lifeEvents(victimCharacterID, killerCharacterID, lost) {
+  try {
+    const life = require("./playerBotLifeRuntime");
+    const bots = require("./playerBotRuntime");
+    const victimBot = bots.getBotByCharacterID(positive(victimCharacterID));
+    const killerBot = bots.getBotByCharacterID(positive(killerCharacterID));
+    if (victimBot) life.onLoss(victimBot.characterID);
+    if (killerBot) life.onWin(killerBot.characterID);
+    if (victimBot && positive(killerCharacterID) && !killerBot) life.relate(victimBot.characterID, positive(killerCharacterID), -0.5, true);
+    if (lost >= 500_000_000) {
+      require("./playerBotStoryRuntime").record({ kind: "kill", text: `A ${Math.round(lost / 1e6)}M ISK ship went down: ${victimBot ? victimBot.characterName : "a pilot"} lost it${killerBot ? ` to ${killerBot.characterName}` : ""}.`,
+        characterIDs: [positive(victimCharacterID), positive(killerCharacterID)], corporationIDs: [corpOf(victimCharacterID), corpOf(killerCharacterID)].filter(Boolean), importance: lost >= 2_000_000_000 ? 3 : 2 });
+    }
+  } catch (_) { /* life is a bonus */ }
 }
 
 function recordKill(killerCharacterID, shipTypeID) {
   const corporationID = corpOf(killerCharacterID);
   add(corporationID, "kills", 1);
   add(corporationID, "iskDestroyed", price(shipTypeID));
+  try { if (require("./playerBotRuntime").getBotByCharacterID(positive(killerCharacterID))) require("./playerBotLifeRuntime").onWin(positive(killerCharacterID)); } catch (_) { /* life is a bonus */ }
 }
 
 // `refundCap`: what a simulated loss actually charged the pilot (never

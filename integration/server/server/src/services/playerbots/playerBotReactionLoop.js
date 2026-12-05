@@ -26,6 +26,11 @@ function beat() {
   if (state.ticks % 2 === 0) {
     try { require("./playerBotFleetOrdersRuntime").tick(now); } catch (error) { state.lastError = `fleet orders: ${error.message}`; }
   }
+  // The universe's story and events, and paid work coming due.
+  if (state.ticks % 15 === 7) {
+    try { require("./playerBotStoryRuntime").tick(now); } catch (error) { state.lastError = `story: ${error.message}`; }
+    try { require("./playerBotSocialRuntime").tickJobs(now); } catch (error) { state.lastError = `jobs: ${error.message}`; }
+  }
   // Defense fleets for bot structures' reinforcement timers.
   if (state.ticks % 15 === 0) {
     try { require("./playerBotStructureDefenseRuntime").tickTimers(now); } catch (error) { state.lastError = `timers: ${error.message}`; }

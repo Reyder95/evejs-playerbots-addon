@@ -32,6 +32,7 @@ const deps = {
   fightBack: lazy("./playerBotFightBackRuntime"),
   combat: lazy("./playerBotCombatRuntime"),
   policy: lazy("./playerBotCombatPolicy"),
+  life: lazy("./playerBotLifeRuntime"),
 };
 
 const state = { cursor: 0, engaged: 0, lastBeatAt: 0, lastTarget: new Map() }; // characterID -> { targetID, at }
@@ -105,7 +106,10 @@ function chooseTarget(bot, attached, operation) {
       if (context) {
         const lawful = pilots.filter((other) => { try { return policy.isEligibleGateCampTarget(other, context); } catch (_) { return false; } })
           .sort((a, b) => distance(entity, a) - distance(entity, b));
-        if (lawful.length) return { entity: lawful[0], kind: "player" };
+        // Bold pilots take the fight; careful ones often let it pass.
+        let bold = 1;
+        try { bold = 0.35 + 0.65 * deps.life().traits(bot.characterID).risk; } catch (_) { bold = 1; }
+        if (lawful.length && Math.random() < bold) return { entity: lawful[0], kind: "player" };
       }
     }
   }

@@ -66,7 +66,11 @@ const STAPLES = Object.freeze([
 function demand() {
   const fittings = deps.operations().listShipLadderItemDemand()
     .map(({ typeID, perFit }) => ({ typeID: positive(typeID), target: Math.max(1, Number(perFit) || 1) * FITS_TO_STOCK }));
-  return [...fittings, ...STAPLES.map(([typeID, target]) => ({ typeID, target }))];
+  // A market shock (playerBotStoryRuntime): traders stock up on a scarce
+  // staple and hold off a glutted one.
+  let factor = () => 1;
+  try { const story = require("./playerBotStoryRuntime"); factor = (typeID) => story.demandFactor(typeID); } catch (_) { /* no story */ }
+  return [...fittings, ...STAPLES.map(([typeID, target]) => ({ typeID, target: Math.round(target * factor(typeID)) }))];
 }
 
 // Where an item is cheapest away from the trader's own hub: another empire

@@ -1,7 +1,7 @@
 "use strict";
 
-// Who looks online when idle: a real server's population rises and falls
-// through the day. A bot with no work and no session is shown online during
+// Who looks online when idle, and who starts new work: a real server's
+// population rises and falls through the day. A bot with no work and no session is shown online during
 // its own play hours, with no session and no cost to the server; working
 // bots are always online.
 //
@@ -73,13 +73,42 @@ function localClock(nowMs = Date.now()) {
   return clock;
 }
 
+// Each pilot lives in a time zone of its own: about half play the server's
+// evenings, a third European hours, the rest Asian and Oceanic hours (hours
+// ahead of the server's clock), each with its own shift of up to
+// SHIFT_HOURS around that.
+const ZONES = Object.freeze([[0.5, 0], [0.8, 8], [1, 16]]);
+function zoneOffset(id) {
+  const roll = unit(id, 2);
+  return (ZONES.find(([upTo]) => roll < upTo) || ZONES[0])[1];
+}
+
+// More pilots come online while players are on (up to PLAYER_BOOST more of
+// the roster), as a server's population follows its players.
+const PLAYER_BOOST = 0.15;
+let players = { at: 0, count: 0 };
+function playersOnline(nowMs) {
+  if (nowMs - players.at < 60_000) return players.count;
+  let count = 0;
+  try {
+    const bots = require("./playerBotRuntime");
+    for (const session of require("../chat/sessionRegistry").getSessions() || []) {
+      const id = Math.trunc(Number(session && (session.characterID || session.charid)) || 0);
+      if (id && !session._playerBotActor && !bots.getBotByCharacterID(id)) count += 1;
+    }
+  } catch (_) { count = 0; }
+  players = { at: nowMs, count };
+  return count;
+}
+
 // Whether an idle bot is in its play hours now.
 function inPlayHours(characterID, nowMs = Date.now()) {
   const id = Math.trunc(Number(characterID) || 0);
   if (!id || !enabled()) return false;
   const { hour, day, bounds: range } = localClock(nowMs);
-  const shift = (unit(id, 1) * 2 - 1) * SHIFT_HOURS;
-  return unit(id, day + 1000) < shareAt(hour - shift, range);
+  const shift = (unit(id, 1) * 2 - 1) * SHIFT_HOURS - zoneOffset(id);
+  const boost = playersOnline(nowMs) > 0 ? PLAYER_BOOST : 0;
+  return unit(id, day + 1000) < Math.min(1, shareAt(hour - shift, range) + boost);
 }
 
-module.exports = { inPlayHours, shareAt, enabled, _testing: { unit, localClock, reset: () => { clock = null; } } };
+module.exports = { inPlayHours, shareAt, enabled, zoneOffset, _testing: { unit, localClock, zoneOffset, reset: () => { clock = null; players = { at: 0, count: 0 }; } } };

@@ -139,6 +139,10 @@ function buildSnapshot(now = Date.now()) {
   let humanControlled = new Set();
   try { humanControlled = deps.capacity().getHumanControlledBotIDs(bots); } catch (_) { humanControlled = new Set(); }
   const idle = [];
+  let offHours = 0;
+  const inHours = (id) => {
+    try { const curve = require("./playerBotOnlineCurveRuntime"); return !curve.enabled() || curve.inPlayHours(id); } catch (_) { return true; }
+  };
   const rosterBySpecialty = {};
   const workingBySpecialty = {};
   // Corporations too: work is spread so each corp has a like share of its
@@ -158,7 +162,11 @@ function buildSnapshot(now = Date.now()) {
       continue;
     }
     if (bot.status === "paused" || bot.autonomyPaused === true || humanControlled.has(id)) continue;
-    idle.push({ id, specialty, corporationID: positive(bot.corporationID), ...(nearPlayer(id) ? { near: true } : {}) });
+    const near = nearPlayer(id);
+    // Pilots keep human hours (playerBotOnlineCurveRuntime): outside its
+    // play hours an idle pilot starts nothing new, unless a player is near.
+    if (!near && !inHours(id)) { offHours += 1; continue; }
+    idle.push({ id, specialty, corporationID: positive(bot.corporationID), ...(near ? { near: true } : {}) });
   }
   const kinds = {};
   let simulated = 0;
@@ -240,7 +248,7 @@ function buildSnapshot(now = Date.now()) {
     workingBySpecialty,
     rosterByCorp,
     workingByCorp,
-    _summary: { roster: bots.length, idle: idle.length, working: working.size, simulated, sleeping, kinds, autowork,
+    _summary: { roster: bots.length, idle: idle.length, offHours, working: working.size, simulated, sleeping, kinds, autowork,
       unseenTotal, unseenInSpace: Object.fromEntries(Object.entries(unseenInSpace).sort((a, b) => b[1] - a[1]).slice(0, 10)),
       holding: seen.size, holdReasons: Object.fromEntries(Object.entries(holdReasons).sort((a, b) => b[1] - a[1]).slice(0, 8)) },
     _release: release,

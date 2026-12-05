@@ -32,6 +32,7 @@ const deps = {
   config: lazy("./playerBotLocalDefenseConfig"),
   logger: lazy("../../utils/logger"),
   policy: lazy("./playerBotCombatPolicy"),
+  life: lazy("./playerBotLifeRuntime"),
   crimewatch: lazy("../security/crimewatchState"),
   wars: lazy("../corporation/warRuntimeState"),
   now: () => Date.now(),
@@ -73,6 +74,11 @@ function jumpsBetween(fromSystemID, toSystemID) {
 
 // May this responder shoot the attacker without CONCORD coming for it?
 // Rats, low and null security, criminals and suspects, and war targets.
+// Loyal pilots answer; fickle ones sometimes do not (playerBotLifeRuntime).
+function answers(bot) {
+  try { return Math.random() < 0.35 + 0.65 * deps.life().loyalty(bot); } catch (_) { return true; }
+}
+
 function lawful(responder, attacker, scene) {
   try {
     const policy = deps.policy();
@@ -156,12 +162,12 @@ function request(victim, attacker, scene, options = {}) {
   }
   for (const bot of inSpace) {
     if (left <= 0) break;
-    if (!armed(bot) || !lawful(bot, attacker, scene)) continue;
+    if (!armed(bot) || !lawful(bot, attacker, scene) || !answers(bot)) continue;
     if (engageSoon(bot, attackerID)) { sent.inSpace.push(positive(bot.characterID)); left -= 1; }
   }
   for (const bot of docked) {
     if (left <= 0) break;
-    if (activeOperation(bot.characterID) || !armed(bot) || !lawful(bot, attacker, scene)) continue;
+    if (activeOperation(bot.characterID) || !armed(bot) || !lawful(bot, attacker, scene) || !answers(bot)) continue;
     try {
       const out = deps.space().undock(bot, { allowOverCapacityDeparture: true });
       if (!out || out.success === false) continue;

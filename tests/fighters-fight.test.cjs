@@ -138,6 +138,7 @@ function loadHelp(roster, records, extra = {}) {
     policy: () => ({ isPirateNpc: (entity) => !entity.session, resolveEntityCharacterID: (entity) => Number(entity.characterID) || 0 }),
     crimewatch: () => ({ isCharacterCriminal: (id) => (extra.criminals || []).includes(id), isCharacterSuspect: () => false }),
     wars: () => ({ areCharactersLegalWarOpponents: () => false }),
+    life: () => ({ loyalty: () => 1 }),
     ...(extra.deps || {}),
   });
   return { help, calls };

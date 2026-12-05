@@ -17,6 +17,8 @@
 //   "stop" / "hold" / "stand down"  drop attack and follow orders
 //   "dock" / "dock up" / "go home"  leave the field and dock
 //
+// Bots of other corporations who count the FC a friend obey as well; a
+// corp-mate who resents the FC obeys but its loyalty pays for it.
 // Several in one line ("undock and follow") run in order. Anything else
 // that reads like an order goes to the brain, which answers with the same
 // actions (keywords first, the brain for the rest). Follow and escort are
@@ -167,7 +169,12 @@ function command(authorID) {
     const record = readCharacter(memberID);
     const botCorp = positive(record.corporationID || bot.corporationID);
     const botAlliance = positive(record.allianceID);
-    if (botCorp === corporationID || (allianceID && botAlliance === allianceID)) bots.push(bot);
+    const own = botCorp === corporationID || Boolean(allianceID && botAlliance === allianceID);
+    // Own corp and alliance obey (grudgingly if they resent the FC); a
+    // friend from outside obeys too; an enemy from outside does not.
+    let verdict = { allowed: own };
+    try { verdict = require("./playerBotSocialRuntime").mayCommand(bot, id, { sameCorpOrAlliance: own }); } catch (_) { verdict = { allowed: own }; }
+    if (verdict.allowed) bots.push(bot);
   }
   return { fleet, bots, commanderID: id, session: deps.sessions().findSessionByCharacterID(id) };
 }

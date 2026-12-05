@@ -104,6 +104,9 @@ function chatPrompt(event, memory) {
     TONE[relationKind] || TONE.neutral,
     c.preferredName ? `${c.attacker} likes to be called ${c.preferredName}; call them that.` : "",
     c.job ? `You were busy with: ${c.job}.` : "",
+    c.nature ? `You are ${c.nature}${c.mood ? `, feeling ${c.mood}` : ""}.${c.lastThought ? ` On your mind: ${c.lastThought}` : ""}` : "",
+    c.feeling && c.attacker ? `How you feel about ${c.attacker}: ${c.feeling}.` : "",
+    Number.isFinite(Number(c.loyalty)) ? `Your loyalty to your corporation: ${Number(c.loyalty) >= 0.7 ? "strong" : Number(c.loyalty) >= 0.4 ? "middling" : "weak, you could be talked into leaving"}.` : "",
     c.ship || c.where ? `You fly a ${c.ship || "ship"}${c.where ? `, ${c.where}` : ""}.` : "",
     c.wallet ? `Your wallet: ${c.wallet}.` : "",
     c.orders ? `Your corporation's standing orders: ${c.orders}.` : "",
@@ -185,4 +188,46 @@ function orderPrompt(heard) {
   ].join("\n");
 }
 
-module.exports = { orderPrompt, BASE_SYSTEM, KIND, TONE, banterPrompt, chatPrompt, guidePrompt, personaPrompt, systemPrompt, standards, fill };
+// The life loop: a few pilots' inner lives at once. Answered as JSON.
+function lifePrompt(pilots, universe) {
+  const world = universe ? {
+    news: (universe.recent || []).slice(0, 5).map((row) => row.text),
+    incursions: (universe.incursions || []).length, shocks: (universe.shocks || []).map((row) => `${row.kind} of ${row.name}`),
+  } : {};
+  const rows = pilots.map((p) => ({
+    id: p.characterID, name: p.name, job: p.specialty, corporation: p.corpKind === "npc" ? "none (corp-less)" : p.corpKind === "player" ? "a player's corporation" : "a bot corporation",
+    nature: p.nature, traits: p.traits, loyalty: p.loyalty, mood: p.mood || "", lastThought: p.thought || "", wallet: p.wallet, ship: p.ship || "", doing: p.job ? p.job.kind : "nothing",
+    playersHear: p.heard === true, feelings: (p.feelings || []).map((row) => ({ playerID: row.playerID, name: row.name || "a pilot", score: row.score, online: row.online })),
+    canAdvertise: p.can || {}, lately: p.corpEvents || [],
+  }));
+  return [
+    "You are the inner life of pilots in an EVE Online universe. For each pilot below, decide how they feel and whether they do anything, true to their nature, mood and what happened to them.",
+    "Most pilots simply carry on (intent none). Each pilot is consistent with itself but may surprise you sometimes.",
+    "For each: mood (1-3 words), thought (one private sentence), traits (small shifts -0.05..0.05 of risk, social, greed, loyalty, cunning, only when something warrants it: a loss makes a pilot more careful OR more cunning and better prepared, never just afraid), feelings (new scores -1..1 for players listed in its feelings, only when they change; big: true for things it will never forget), and intent: at most one of",
+    "  say {text}: a line in local (only when playersHear), about its life, the news, a player it knows, or EVE culture",
+    "  ad {ad: wts|wtb|recruit, text}: only what canAdvertise lists",
+    "  seek {playerID, text}: reach out to a player it likes (help, a deal, a warning)",
+    "  ask_help {playerID, text}: when it is in trouble",
+    "  offer_work {playerID, work: escort|mining|mercenary, pay, text}: hire a player it trusts",
+    "  apply {playerID, text}: a corp-less pilot asks a player it likes for a place",
+    "  grudge {playerID, text}: a player it hates (score -0.5 or less): its corporation will hunt them",
+    "  quit {why}: leave its corporation (only when its loyalty is low and things are bad)",
+    "  career {specialty: mining|industry|trade|security|piracy|planetary, why}: rare, only after big events",
+    "  retire {why}: very rare, only a pilot who has truly had enough",
+    "Lines are short EVE Online chat, in character, never mention being a bot or AI, no slurs.",
+    "The universe: " + JSON.stringify(world),
+    "Pilots: " + JSON.stringify(rows),
+    'Answer JSON only: {"pilots":[{"id":1,"mood":"restless","thought":"...","traits":{"cunning":0.02},"feelings":[{"playerID":9,"score":0.4}],"intent":{"kind":"none"}}]}',
+  ].join("\n");
+}
+
+// News headlines for the Galactic News channel. Answered as JSON.
+function newsPrompt(stories) {
+  return [
+    "You write the Galactic News, an in-character news wire for an EVE Online universe. For each story, one headline sentence with a little colour, at most 30 words. Do not invent facts beyond the story.",
+    "Stories: " + JSON.stringify(stories.map((row) => ({ storyID: row.storyID, story: row.text }))),
+    'Answer JSON only: {"headlines":[{"storyID":1,"text":"..."}]}',
+  ].join("\n");
+}
+
+module.exports = { lifePrompt, newsPrompt, orderPrompt, BASE_SYSTEM, KIND, TONE, banterPrompt, chatPrompt, guidePrompt, personaPrompt, systemPrompt, standards, fill };

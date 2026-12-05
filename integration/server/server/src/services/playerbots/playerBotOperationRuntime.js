@@ -2550,10 +2550,30 @@ function listShipLadderItemDemand() {
   return [...demand].map(([typeID, perFit]) => ({ typeID, perFit }));
 }
 
+// Asked for every candidate fit of every pilot the director weighs: the
+// answer is kept per fit and pilot until the pilot's skills change (the
+// skill map is versioned), which was 5 GB of garbage an hour.
+const rungUseCache = new WeakMap(); // rung -> Map(characterID -> { map, ok })
 function canUseRung(bot, rung) {
+  const id = Number(bot && bot.characterID) || 0;
+  let map = null;
+  try {
+    const skillState = require("../skills/skillState");
+    map = skillState.getCachedCharacterSkillMap ? skillState.getCachedCharacterSkillMap(id) : null;
+  } catch (_) { map = null; }
+  const perRung = map && rung && typeof rung === "object" ? rungUseCache.get(rung) : null;
+  const hit = perRung && perRung.get(id);
+  if (hit && hit.map === map) return hit.ok;
   const ammoIDs = typeof fitDoctrines === "function" && fitDoctrines() ? fitDoctrines().ammunitionTypeIDs(rung) : [];
-  return [rung.hullTypeID, ...(rung.moduleTypeIDs || []), ...(rung.droneTypeIDs || []), ...(rung.fighterTypeIDs || []), ...ammoIDs]
+  const ok = [rung.hullTypeID, ...(rung.moduleTypeIDs || []), ...(rung.droneTypeIDs || []), ...(rung.fighterTypeIDs || []), ...ammoIDs]
     .every((typeID) => hasSkills(bot, requiredSkillsForType(typeID)));
+  if (map && rung && typeof rung === "object") {
+    let rows = perRung;
+    if (!rows) { rows = new Map(); rungUseCache.set(rung, rows); }
+    if (rows.size > 8_000) rows.clear();
+    rows.set(id, { map, ok });
+  }
+  return ok;
 }
 
 function hasSkills(bot, requiredSkills = []) {

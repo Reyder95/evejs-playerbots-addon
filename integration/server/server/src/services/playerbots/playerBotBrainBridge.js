@@ -188,6 +188,8 @@ function onLocalMessage(event) {
   state.lastPlayerChatBySystem.set(systemID, Date.now());
   if (state.lastPlayerChatBySystem.size > 2_000) state.lastPlayerChatBySystem.delete(state.lastPlayerChatBySystem.keys().next().value);
   notePlayerName(authorID, event.message, authorName);
+  // Recruitment ads and WTB posts (playerBotSocialRuntime).
+  try { require("./playerBotSocialRuntime").onPlayerChat({ authorCharacterID: authorID, message: event.message, systemID }); } catch (_) { /* chat carries on */ }
   // Intel and threats ("reds in X", "coming for your Astrahus").
   try {
     require("./playerBotChatIntelRuntime").onPlayerMessage({ authorCharacterID: authorID, message: event.message, channel: "local", systemID,
@@ -300,6 +302,9 @@ function onChannelMessage(event) {
   state.lastPmByRoom.set(roomName, Date.now());
   if (state.lastPmByRoom.size > 5_000) state.lastPmByRoom.delete(state.lastPmByRoom.keys().next().value);
   try { require("./playerBotChatIntelRuntime").onPlayerMessage({ authorCharacterID: authorID, message: entry.message, channel: "pm", corporationIDs: [positive(bot.corporationID)] }); } catch (_) { /* intel is a bonus */ }
+  // Talking builds an acquaintance (playerBotLifeRuntime); the brain's life
+  // loop reads what it becomes.
+  try { require("./playerBotLifeRuntime").relate(bot.characterID, authorID, 0.02); } catch (_) { /* life is a bonus */ }
   require("./playerBotChatRuntime").onPrivateMessage(bot, { authorCharacterID: authorID, message: entry.message, roomName }).catch(() => {});
 }
 
@@ -317,6 +322,7 @@ function answerInRoom(roomName, authorID, message, belongs, kind, pool = null) {
   if (Date.now() - Number(state.lastPmByRoom.get(`${roomName}:${named.characterID}`) || 0) < ROOM_REPLY_EVERY_MS) return false;
   state.lastPmByRoom.set(`${roomName}:${named.characterID}`, Date.now());
   notePlayerName(authorID, message);
+  try { require("./playerBotLifeRuntime").relate(named.characterID, authorID, 0.02); } catch (_) { /* life is a bonus */ }
   require("./playerBotChatRuntime").onRoomMessage(named, { authorCharacterID: authorID, message, roomName, kind }).catch(() => {});
   return true;
 }
@@ -632,7 +638,9 @@ function buildSnapshot() {
           canChoose: styles.brainMayChoose(row.corporationID), losses: styles.recentLosses(row.corporationID) };
       }
     } catch (_) { shipStyle = null; }
-    return { ...row, hostile, ...(name ? { name } : {}), ...(shipStyle ? { shipStyle } : {}) };
+    let coalition = null;
+    try { const found = require("./playerBotStoryRuntime").coalitionOf(row.corporationID); coalition = found ? found.name : null; } catch (_) { coalition = null; }
+    return { ...row, hostile, ...(name ? { name } : {}), ...(shipStyle ? { shipStyle } : {}), ...(coalition ? { coalition } : {}) };
   });
   const players = [];
   for (const session of require("../chat/sessionRegistry").getSessions()) {
@@ -672,7 +680,61 @@ function buildSnapshot() {
       if (view) industry[row.corporationID] = view;
     }
   } catch (_) { industry = {}; }
-  return { at: Date.now(), bots: out, offstage, players, corporations, gangs, capitals, voices, orders, industry };
+  // The life loop's pilots: everyone near a player first, then a slice of
+  // the roster in turn, each with its own self, feelings and situation
+  // (docs/living-universe.md).
+  let lives = [];
+  try { lives = lifeSlice(out, players); } catch (_) { lives = []; }
+  let story = null;
+  try { story = require("./playerBotStoryRuntime").brief(10); } catch (_) { story = null; }
+  return { at: Date.now(), bots: out, offstage, players, corporations, gangs, capitals, voices, orders, industry, lives, story };
+}
+
+const LIVES_PER_SNAPSHOT = 24;
+let lifeCursor = 0;
+function lifeSlice(sample, players) {
+  const bots = require("./playerBotRuntime");
+  const life = require("./playerBotLifeRuntime");
+  const roster = typeof bots.getPlanningRoster === "function" ? bots.getPlanningRoster() : bots.listBots();
+  const playerSystems = new Set(players.map((player) => positive(player.systemID)));
+  const picked = new Map();
+  for (const row of sample) {
+    if (picked.size >= LIVES_PER_SNAPSHOT / 2) break;
+    if (playerSystems.has(positive(row.systemID))) picked.set(positive(row.characterID), row);
+  }
+  for (let step = 0; step < roster.length && picked.size < LIVES_PER_SNAPSHOT; step += 1) {
+    const bot = roster[(lifeCursor + step) % roster.length];
+    if (bot && bot.status !== "paused" && !picked.has(positive(bot.characterID))) picked.set(positive(bot.characterID), null);
+    if (step === roster.length - 1 || picked.size >= LIVES_PER_SNAPSHOT) lifeCursor = (lifeCursor + step + 1) % Math.max(1, roster.length);
+  }
+  const names = new Map(players.map((player) => [positive(player.characterID), player.name]));
+  const out = [];
+  for (const [characterID, row] of picked) {
+    const bot = bots.getBotByCharacterID(characterID);
+    if (!bot) continue;
+    const record = readSharedRecord(characterID);
+    const systemID = positive(record.solarSystemID);
+    let facts = {};
+    try { facts = require("./playerBotSocialRuntime").adFacts(bot); } catch (_) { facts = {}; }
+    const operation = row ? row.job : (() => { try { const op = require("./playerBotOperationRuntime").peekOperation(characterID); return op ? { kind: op.kind, stage: op.stage } : null; } catch (_) { return null; } })();
+    out.push({
+      characterID, name: bot.characterName, corporationID: positive(record.corporationID || bot.corporationID), specialty: bot.specialty, systemID,
+      corpKind: life.corporationKind(positive(record.corporationID)),
+      ship: row ? row.ship : null, job: operation, wallet: walletBand(bot), heard: playerSystems.has(systemID),
+      ...life.selfOf(bot),
+      feelings: life.feelingsOf(characterID, 4).map((entry) => ({ ...entry, name: names.get(entry.playerID) || "" , online: names.has(entry.playerID) })),
+      can: { wts: (facts.wts || []).slice(0, 3), wtb: (facts.wtb || []).slice(0, 3), recruit: facts.recruit === true },
+    });
+  }
+  return out;
+}
+
+function readSharedRecord(characterID) {
+  try {
+    const characters = require("../character/characterState");
+    const read = characters.peekCharacterRecord || characters.readSharedCharacterRecord || characters.getCharacterRecord;
+    return read(positive(characterID)) || {};
+  } catch (_) { return {}; }
 }
 
 // Calls the brain made for gangs and capitals near players (2 minutes).
@@ -723,6 +785,36 @@ function applyCommands(commands) {
         if (result && result.success && !result.unchanged) {
           require("../../utils/logger").info(`[PlayerBots] Brain set corporation ${positive(command.corporationID)} ship style: ${command.styles.map(String).slice(0, 3).join(" ")}.`);
         }
+      } catch (_) { /* refused */ }
+      state.stats.commands += 1;
+      continue;
+    }
+    // The life loop (docs/living-universe.md).
+    if (command && command.type === "life") {
+      try { require("./playerBotLifeRuntime").applyLife(command).catch(() => {}); } catch (_) { /* refused */ }
+      state.stats.commands += 1;
+      continue;
+    }
+    if (command && command.type === "news") {
+      try { require("./playerBotStoryRuntime").noteHeadline(positive(command.storyID), String(command.text || "")); } catch (_) { /* plain text then */ }
+      state.stats.commands += 1;
+      continue;
+    }
+    if (command && command.type === "corp-politics") {
+      try { require("./playerBotStoryRuntime").applyPolitics(command); } catch (_) { /* refused */ }
+      state.stats.commands += 1;
+      continue;
+    }
+    if (command && command.type === "regard") {
+      try { require("./playerBotLifeRuntime").setRegard(positive(command.characterID), positive(command.playerID), Number(command.score) || 0, command.big === true); } catch (_) { /* refused */ }
+      state.stats.commands += 1;
+      continue;
+    }
+    if (command && (command.type === "join-corp" || command.type === "accept-work")) {
+      try {
+        const bot = require("./playerBotRuntime").getBotByCharacterID(positive(command.characterID));
+        const social = require("./playerBotSocialRuntime");
+        if (bot) (command.type === "join-corp" ? social.joinPlayerCorp : social.acceptWork)(bot, positive(command.playerID));
       } catch (_) { /* refused */ }
       state.stats.commands += 1;
       continue;

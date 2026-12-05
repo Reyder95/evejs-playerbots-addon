@@ -427,6 +427,15 @@ function runCommand(body = {}) {
   };
 }
 
+// A pilot's grudge (playerBotSocialRuntime): its corporation marks the
+// player's corporation hostile, as the dashboard would.
+function markHostile(corporationID, targetCorporationID) {
+  const current = load().pairs[pairKey(positive(corporationID), positive(targetCorporationID))];
+  if (current && current.manual === "clear") return false;
+  const result = runCommand({ corporationID, targetCorporationID, action: "hostile" });
+  return Boolean(result && result.success);
+}
+
 // Rival wars: bot corporations also declare war freely on rivals (territory
 // neighbours, trade competitors, corps that cost them ships), at most 2 open
 // wars per corporation, each paid from the war treasury as usual.
@@ -497,6 +506,7 @@ function atWar(corporationID, otherCorporationID) {
 
 module.exports = {
   hostilesOf,
+  markHostile,
   atWar,
   chooseRivals,
   markRivalWar,

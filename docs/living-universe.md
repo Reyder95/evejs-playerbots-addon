@@ -102,3 +102,32 @@ a dashboard timeline, and chat.
 ## Delivery
 
 All at once.
+
+## Built (2026-12-04)
+
+- Server: `playerBotLifeRuntime` (traits, loyalty, relations, mood, quit,
+  career, retire), `playerBotSocialRuntime` (life intents, ads, recruiting,
+  WTB, work, grudges, `mayCommand`), `playerBotStoryRuntime` (log, news
+  channel, mail, bulletins, incursions, shocks, wealth, absorption, CEO
+  change, coalitions). Hooks: brain bridge (snapshot `lives` + `story`;
+  commands `life`, `news`, `corp-politics`, `regard`, `join-corp`,
+  `accept-work`), reaction loop (story tick, jobs), war economy (loss/win
+  → life), corp help (loyalty), proactive engage (risk), miner defense
+  (risk), fleet invites and orders (relations), online curve (time zones,
+  player boost) and the director (off-hours pilots start nothing new),
+  trade runs (market shocks), pirate downtime (incursions).
+- Brain: `life.js` (life loop + headlines), prompts `lifePrompt`,
+  `newsPrompt`, chat context (nature, mood, loyalty, feeling), tools
+  `join_corp` and `accept_work`, corp politics in the corporation review,
+  banter scaled by local and covering the news. No pause for gemma4.
+- Dashboard: Story page.
+- Model: one model for everything on the 24 GB TITAN RTX. Kept
+  `mistral-small3.2` (24B, fits with room for context, good at JSON and
+  chat); the 27B chat model in `.env` would swap with the decision model
+  on a single 24 GB card. The LAN Ollama was not reachable from the build
+  environment, so this was not benchmarked.
+
+Not built (no game support found): bounties, player-to-player private
+convo invitations from bots (they use local or EVE mail), moving corp
+hangar assets when a corp is absorbed (pilots and money move).
+

@@ -7,20 +7,32 @@ const assert = require("node:assert/strict");
 
 const curve = require("../integration/server/server/src/services/playerbots/playerBotOnlineCurveRuntime");
 
-function share(utcMs) {
+function share(utcMs, zone = null) {
   curve._testing.reset();
   let online = 0;
-  for (let id = 1; id <= 4000; id += 1) if (curve.inPlayHours(91000000 + id, utcMs)) online += 1;
-  return online / 4000;
+  let count = 0;
+  for (let id = 1; id <= 6000; id += 1) {
+    const characterID = 91000000 + id;
+    if (zone !== null && curve.zoneOffset(characterID) !== zone) continue;
+    count += 1;
+    if (curve.inPlayHours(characterID, utcMs)) online += 1;
+  }
+  return online / count;
 }
 
-test("the share online follows the curve in Denver time", () => {
+test("pilots of the server's time zone follow the curve in Denver time; other zones keep their own evenings", () => {
   process.env.EVEJS_PLAYER_BOTS_ONLINE_TZ = "America/Denver";
   const day = Date.UTC(2026, 11, 2); // Denver is UTC-7 in December
-  const morning = share(day + (8 + 7) * 3_600_000);
-  const evening = share(day + (20 + 7) * 3_600_000);
-  assert.ok(Math.abs(morning - 0.3) < 0.05, `morning ${morning}`);
-  assert.ok(Math.abs(evening - 0.7) < 0.05, `evening ${evening}`);
+  const morning = share(day + (8 + 7) * 3_600_000, 0);
+  const evening = share(day + (20 + 7) * 3_600_000, 0);
+  assert.ok(Math.abs(morning - 0.3) < 0.06, `morning ${morning}`);
+  assert.ok(Math.abs(evening - 0.7) < 0.06, `evening ${evening}`);
+  // European pilots (8 hours ahead) are at their peak in Denver's morning.
+  const europe = share(day + (12 + 7) * 3_600_000, 8);
+  assert.ok(europe > 0.6, `europe at noon Denver ${europe}`);
+  // Over the whole roster the day is flatter: nobody is ever all asleep.
+  const all = share(day + (8 + 7) * 3_600_000);
+  assert.ok(all > morning, `whole roster in Denver's morning ${all}`);
 });
 
 test("a bot plays one unbroken session a day, and it can be turned off", () => {

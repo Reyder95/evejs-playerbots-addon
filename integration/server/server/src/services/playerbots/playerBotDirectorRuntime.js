@@ -1661,6 +1661,13 @@ function chooseDowntimeAssignment(bot, operations) {
     if (patrol) return { kind: "combat", mode: "security", patrolSystemID: patrol.systemID, patrolStationID: patrol.stationID };
     return { kind: "combat", mode: "gate-camp" };
   }
+  // A pirate incursion its corporation is part of comes first
+  // (playerBotStoryRuntime): roam the region it surged into.
+  try {
+    const target = require("./playerBotStoryRuntime").incursionSystemFor(bot.corporationID);
+    const station = target ? ((require("../../space/worldData").getStationsForSystem(target) || [])[0] || {}) : {};
+    if (target && Number(station.stationID) > 0) return { kind: "combat", mode: "piracy", patrolSystemID: target, patrolStationID: Number(station.stationID) };
+  } catch (_) { /* no incursion */ }
   // Pirates rotate every two hours, spread by pilot: camp a gate, roam for
   // haulers and miners (rats when there are none), or rat for ISK when the
   // ship is fit for it.

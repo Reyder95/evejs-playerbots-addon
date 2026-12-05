@@ -81,6 +81,11 @@ async function handleIncomingThreat(payload, dependencies = {}) {
   // The corporation's security and piracy pilots answer every attack on a
   // corp mate, by pilots or by rats (playerBotCorpHelpRuntime).
   try { (dependencies.corpHelp || require("./playerBotCorpHelpRuntime")).request(bot, attacker, payload.scene); } catch (_) { /* help is best effort */ }
+  // A player who opens fire on a pilot is remembered (playerBotLifeRuntime).
+  try {
+    const shooter = positiveID(attacker && attacker.session && (attacker.session.characterID || attacker.session.charid));
+    if (shooter && !dependencies.corpHelp) require("./playerBotLifeRuntime").relate(bot.characterID, shooter, -0.15);
+  } catch (_) { /* life is a bonus */ }
   // A miner, shot by a rat or a pilot, fights with its combat drones and
   // calls for help; it leaves only when its tank runs low or it has nothing
   // to fight with (playerBotMinerDefenseRuntime).

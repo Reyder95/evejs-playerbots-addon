@@ -23,6 +23,7 @@ function world({ visible, operation = null, home = true, lawful = () => false })
   deps.fightBack = () => ({ nearHome: () => home, engage: (_bot, id) => { engaged.push(id); return { engaged: true }; } });
   deps.combat = () => ({ getCombatContext: () => ({}) });
   deps.policy = () => ({ isPirateNpc: (e) => e.rat === true, isEligibleGateCampTarget: (e) => lawful(e) });
+  deps.life = () => ({ traits: () => ({ risk: 1 }) });
   proactive._testing.reset();
   return { engaged, defended };
 }

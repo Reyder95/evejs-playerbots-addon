@@ -455,6 +455,17 @@ function createPlayerBotAddonApiRuntime(options = {}) {
       sendJson(response, result.success ? 200 : 400, result);
       return;
     }
+    if (request.method === "GET" && url.pathname === "/v1/dashboard/story") {
+      // The living universe (docs/living-universe.md): the story so far and
+      // what the pilots are up to.
+      const story = require("./playerBotStoryRuntime");
+      let life = null;
+      let social = null;
+      try { life = require("./playerBotLifeRuntime").status(); } catch (_) { life = null; }
+      try { social = require("./playerBotSocialRuntime").status(); } catch (_) { social = null; }
+      sendJson(response, 200, { ...story.brief(0), log: story.recent(200), status: story.status(), life, social });
+      return;
+    }
     if (request.method === "GET" && url.pathname === "/v1/dashboard/reputation") {
       sendJson(response, 200, grievances.getOverview());
       return;
