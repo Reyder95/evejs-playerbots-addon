@@ -75,6 +75,7 @@ const deps = {
   corpRuntime: lazy("../corporation/corporationRuntimeState"),
   corpWallet: lazy("../corporation/corpWalletState"),
   hangars: lazy("./playerBotCorpHangarRuntime"),
+  engineering: lazy("./playerBotEngineeringRuntime"),
   deposit: lazy("./playerBotCorpDepositRuntime"),
   character: lazy("../character/characterState"),
   operations: lazy("./playerBotOperationRuntime"),
@@ -226,7 +227,7 @@ function queueAdd(corporationID, item, quantity, options = {}) {
   // on top of it (done when the hangar holds that much more).
   let baseline = 0;
   try {
-    const hub = headquarters(id);
+    const hub = hubFor(id);
     const officeID = hub ? officeLocationID(id, hub) : 0;
     baseline = officeID ? Number(corpStock(id, officeID)[String(typeID)] || 0) : 0;
   } catch (_) { baseline = 0; }
@@ -480,6 +481,26 @@ function headquarters(corporationID) {
   }
 }
 
+// Where a corporation's industry works (Indra, 2026-12-06): a bot-run
+// corporation builds at its own engineering complex nearest headquarters
+// (none yet: nowhere, and it builds one); a player corporation's queue is
+// built at its headquarters as before.
+function hubFor(corporationID) {
+  const corp = positive(corporationID);
+  if (!corp) return 0;
+  if (!isBotRun(corp)) return headquarters(corp);
+  try {
+    const complex = deps.engineering().complexFor(corp);
+    if (!complex) return 0;
+    // The office there could not be opened lately: build at headquarters
+    // meanwhile instead of holding every builder (tried again in an hour).
+    const failedAt = Number(memory.officeFailedAt && memory.officeFailedAt.get(corp)) || 0;
+    if (failedAt && Date.now() - failedAt < OFFICE_RETRY_MS && !officeLocationID(corp, complex.structureID)) return headquarters(corp);
+    return positive(complex.structureID);
+  } catch (_) { return 0; }
+}
+const OFFICE_RETRY_MS = 60 * 60_000;
+
 function officeLocationID(corporationID, stationID) {
   const offices = deps.corpRuntime().getCorporationOffices(positive(corporationID)) || [];
   const list = Array.isArray(offices) ? offices : Object.values(offices);
@@ -650,13 +671,20 @@ function planCorporation(corporationID, options = {}) {
   // Corporations without a headquarters office are rechecked every 10 minutes.
   if (!options.force && Number(memory.noPlan.get(corp) || 0) > Date.now()) return null;
   const botRun = isBotRun(corp);
-  const hubStationID = botRun || queueOnlyCorp(corp) ? headquarters(corp) : 0;
+  const hubStationID = botRun || queueOnlyCorp(corp) ? hubFor(corp) : 0;
   const officeID = hubStationID ? officeLocationID(corp, hubStationID) : 0;
+  // The engineering complex has no corporation office yet: a builder goes
+  // there and opens it (playerBotCorpHangarRuntime.ensureOffice).
+  if (botRun && hubStationID && !officeID) {
+    return { corporationID: corp, hubStationID, officeID: 0, needsOffice: true, targets: [], jobs: [], plannedAt: new Date().toISOString() };
+  }
   if (!hubStationID || !officeID) {
     memory.noPlan.set(corp, Date.now() + IDLE_REPLAN_MS);
     return null;
   }
   const previous = getPlan(corp);
+  // Moved to a new hub (the engineering complex came online): plan afresh there.
+  if (previous && positive(previous.hubStationID) !== hubStationID) options = { ...options, force: true };
   if (memory.replanSoon && memory.replanSoon.has(corp)) {
     memory.replanSoon.delete(corp);
     options = { ...options, force: true };
@@ -696,7 +724,12 @@ function planCorporation(corporationID, options = {}) {
   // The corporation's own build queue comes first.
   const queued = queueTargets(corp, stock);
   // A player corporation builds its queue only.
-  const targets = botRun ? [...queued, ...doctrineTargets(corp, members)] : [...queued];
+  // Combat ships for the headquarters stock (playerBotCorpShipStockRuntime)
+  // come right after the queue: built where the corporation can, bought
+  // (or hauled in by its freighters) where it cannot.
+  let shipStock = [];
+  try { shipStock = botRun ? require("./playerBotCorpShipStockRuntime").stockTargets(corp, members) : []; } catch (_) { shipStock = []; }
+  const targets = botRun ? [...queued, ...shipStock, ...doctrineTargets(corp, members)] : [...queued];
   const budget = corpBalance(corp) * CORP_BUDGET_SHARE;
   const profit = botRun ? profitTarget(graph, budget, isBuildable) : null;
   if (profit) targets.push(profit);
@@ -705,7 +738,7 @@ function planCorporation(corporationID, options = {}) {
   plan.needs = targets.filter((target) => target.reason === "doctrine").slice(0, 8).map((target) => ({ typeID: target.typeID, units: target.units }));
   plan.shortlist = botRun ? (memory.lastShortlist || []).slice(0, 8) : [];
   const meByType = blueprintMEs(corp, officeID);
-  for (const target of targets.filter((entry) => !(Number(plan.dropped[String(entry.typeID)]) > Date.now())).slice(0, Math.max(MAX_TARGETS, queued.length + 2))) {
+  for (const target of targets.filter((entry) => !(Number(plan.dropped[String(entry.typeID)]) > Date.now())).slice(0, Math.max(MAX_TARGETS, queued.length + Math.min(shipStock.length, 12) + 2))) {
     const expanded = deps.graph().expand(graph, target.typeID, target.units, {
       stock,
       consumeStock: true,
@@ -798,7 +831,7 @@ function hasWork(corporationID) {
     memory.noPlan.set(positive(corporationID), Date.now() + IDLE_REPLAN_MS);
     return false;
   }
-  return Boolean(plan && plan.jobs.some((job) => job.status === "queued"));
+  return Boolean(plan && (plan.needsOffice || plan.jobs.some((job) => job.status === "queued")));
 }
 
 // ---------------------------------------------------------------- job queue
@@ -1093,6 +1126,23 @@ async function advance(operation, bot, kit) {
   operation.hubStationID = plan.hubStationID;
   operation.runningJobs = Array.isArray(operation.runningJobs) ? operation.runningJobs : [];
   noteBuilder(plan.corporationID, bot.characterID);
+
+  if (plan.needsOffice) {
+    const step = await kit.travelToStation(operation, bot, plan.hubStationID);
+    if (step) return step;
+    const office = await deps.hangars().ensureOffice(bot, plan.corporationID, plan.hubStationID, { anyMember: true });
+    if (!office) {
+      memory.officeFailedAt = memory.officeFailedAt || new Map();
+      memory.officeFailedAt.set(plan.corporationID, Date.now());
+      memory.noPlan.delete(plan.corporationID);
+      return kit.finish(operation, `Could not open the corporation office at engineering complex ${plan.hubStationID}; building at headquarters for now and trying again in an hour.`);
+    }
+    kit.record(operation, `Opened the corporation office at engineering complex ${plan.hubStationID}; the industry hub is here now.`);
+    memory.noPlan.delete(plan.corporationID);
+    operation.stage = "claim";
+    kit.save(operation);
+    return { delayMs: 5_000 };
+  }
 
   if (operation.stage === "procure") return procure(operation, bot, kit, plan);
 
@@ -1446,8 +1496,8 @@ async function sellFinished(operation, bot, kit, plan) {
     }
     let listed = 0;
     for (const [typeID, target] of done) {
-      // Queued builds stay in the corporation hangar for its members.
-      if (target.reason === "queue") continue;
+      // Queued builds and the ship stock stay in the corporation hangar for its members.
+      if (target.reason === "queue" || target.reason === "stock") continue;
       if (target.reason === "doctrine" && (target.listed || 0) >= 1) continue;
       const stacks = corpItems(plan.corporationID, plan.officeID, FLAG_CORP_HANGAR_1 + INDUSTRY_DIVISION - 1)
         .filter((item) => positive(item.typeID) === positive(typeID) && !(item.singleton && isBlueprintItem(item)));
@@ -1474,6 +1524,24 @@ async function sellFinished(operation, bot, kit, plan) {
     }
   }
   return kit.finish(operation, `Industry shift done: ${Number(operation.jobsDone || 0)} job(s) delivered.`);
+}
+
+// Finished stacks waiting at an engineering complex (no market there) to be
+// hauled to headquarters and sold: the same targets sellFinished lists.
+// [{ itemID, typeID, quantity }] (playerBotConvoyRuntime).
+function finishedForSale(corporationID) {
+  const plan = getPlan(positive(corporationID));
+  if (!plan || !plan.officeID || !isBotRun(plan.corporationID) || plan.hubStationID === headquarters(plan.corporationID)) return [];
+  const out = [];
+  for (const target of plan.targets || []) {
+    if (["queue", "stock", "doctrine"].includes(target.reason)) continue;
+    if (plan.jobs.some((job) => job.target === target.typeID && job.status !== "done" && job.status !== "bought")) continue;
+    for (const stack of corpItems(plan.corporationID, plan.officeID, FLAG_CORP_HANGAR_1 + INDUSTRY_DIVISION - 1)) {
+      if (positive(stack.typeID) !== positive(target.typeID) || (stack.singleton && isBlueprintItem(stack))) continue;
+      out.push({ itemID: positive(stack.itemID), typeID: positive(stack.typeID), quantity: units(stack) });
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- director hooks
@@ -1526,7 +1594,10 @@ function planProblem(corporationID) {
       if (!botMemberCount(id)) return "No bots are members of this corporation, so nobody can build for it.";
       if (!readQueue(id).entries.some((entry) => entry.status !== "done")) return "";
     }
-    const hub = headquarters(id);
+    if (botRun && !hubFor(id)) {
+      return "No engineering complex with a manufacturing plant online yet: the corporation builds one (a Raitaru near headquarters) and its builders wait until it is online.";
+    }
+    const hub = hubFor(id);
     if (!hub) return "The corporation has no usable headquarters. Set one on the Corporations page.";
     if (!officeLocationID(id, hub)) {
       const offices = deps.corpRuntime().getCorporationOffices(id) || [];
@@ -1623,6 +1694,8 @@ module.exports = {
   hasWork,
   planCorporation,
   rawDemand,
+  finishedForSale,
+  hubFor,
   shouldAssign,
   speed,
   wantsDelivery,

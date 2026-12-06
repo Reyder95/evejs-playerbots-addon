@@ -112,7 +112,13 @@ function respond(bot, attacker, scene, operation, operationRuntime, details = {}
   if (!guarded(bot, details)) callForHelp(bot, attacker, scene, operation);
   let attached = null;
   try { attached = deps.space().getActorSpace(bot); } catch (_) { attached = null; }
-  const fight = Boolean(attached && attached.entity && tankLeft(attached.entity) >= FLEE_TANK && armed(bot, attached));
+  // Rats get the drones; a pilot (a person or another bot) is not fought:
+  // the miner warps off, as a player in a barge would.
+  const byPilot = Boolean(attacker && (attacker.session || positive(attacker.pilotCharacterID)));
+  // Careful miners leave earlier, bold ones hold longer.
+  let fleeAt = FLEE_TANK;
+  try { fleeAt = FLEE_TANK * (1.4 - 0.8 * require("./playerBotLifeRuntime").traits(bot.characterID).risk); } catch (_) { fleeAt = FLEE_TANK; }
+  const fight = Boolean(!byPilot && attached && attached.entity && tankLeft(attached.entity) >= fleeAt && armed(bot, attached));
   const action = fight ? "defend" : "retreat";
   // Hits keep coming every few seconds: record a new attacker or a change of
   // plan once, not every hit.

@@ -1133,9 +1133,37 @@ function getStatusMessage() {
   ].join("\n");
 }
 
+// Name -> characterID, rebuilt only when the roster changes. The identity
+// directory is rebuilt after every write to the characters table, and a recall
+// wave (hundreds of pilots docking, each a character write) asked it for each
+// pilot by name: one full rebuild per pilot. A hit here is checked against the
+// pilot's current name; anything else takes the full path below.
+let botNameIndexCache = null;
+function fastResolveBot(normalized) {
+  if (!botProfilesCache) loadBotProfiles();
+  if (!botNameIndexCache || botNameIndexCache.profiles !== botProfilesCache) {
+    const byName = new Map();
+    for (const bot of hydrateBotProfiles(botProfilesCache, false)) {
+      const lowerName = typeof bot.characterName === "string" ? bot.characterName.toLocaleLowerCase() : "";
+      if (lowerName) byName.set(lowerName, byName.has(lowerName) ? 0 : Number(bot.characterID) || 0);
+    }
+    botNameIndexCache = { profiles: botProfilesCache, byName };
+  }
+  const characterID = botNameIndexCache.byName.get(normalized);
+  if (!characterID) return null;
+  const bot = getBotByCharacterID(characterID);
+  return bot && String(bot.characterName || "").toLocaleLowerCase() === normalized ? bot : null;
+}
+
 function resolveBot(query) {
   const normalized = String(query || "").trim().toLocaleLowerCase();
   if (!normalized) return null;
+  if (/^\d+$/.test(normalized)) {
+    const byID = getBotByCharacterID(Number(normalized));
+    if (byID) return byID;
+  }
+  const fast = fastResolveBot(normalized);
+  if (fast) return fast;
   const directory = identityDirectory();
   const exactHit = directory.byExactName.get(normalized);
   if (exactHit) return { ...exactHit };

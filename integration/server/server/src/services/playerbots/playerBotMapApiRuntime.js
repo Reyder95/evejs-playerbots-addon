@@ -231,6 +231,9 @@ function buildLiveMap() {
     claims,
     contested,
     territoryWars,
+    // Freight convoy routes (playerBotConvoyRuntime): posted, underway and
+    // the last day's delivered or lost runs, for the Territory Map.
+    tradeRoutes: (() => { try { return require("./playerBotConvoyRuntime").routes(); } catch (_) { return []; } })(),
     corporations: Object.fromEntries(corporations),
     alliances: Object.fromEntries(alliances),
   };

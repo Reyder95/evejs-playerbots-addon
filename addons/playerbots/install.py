@@ -40,6 +40,7 @@ PACKAGE_ONLY_FILES = {
     "addons/playerbots/rollback.py",
     "addons/playerbots/verify.py",
     "addons/playerbots/compose.override.yaml",
+    "addons/playerbots/evejs_patch.py",
 }
 
 # playerbots.py (start, stop, status) ships in addons/playerbots; the
@@ -47,6 +48,80 @@ PACKAGE_ONLY_FILES = {
 sys.path.insert(0, str(ADDON_SOURCE))
 sys.path.insert(0, str(PACKAGE_ROOT))
 import playerbots as ops  # noqa: E402
+import evejs_patch as patchlib  # noqa: E402
+
+# EveJS files that two add-ons change (EveJS Playerbots and EveJS
+# performance) are not replaced whole: each add-on applies its own
+# find-and-replace edits (integration/patches, evejs_patch.py). The whole
+# file in integration/server (stock + both add-ons' edits) is what the native
+# package installs, and what a missing or hand-edited file is replaced with
+# when --replace-conflicts is given.
+PATCH_ROOT = PACKAGE_ROOT / "integration" / "patches"
+
+
+def performance_root() -> Path | None:
+    """The EveJS performance add-on this package installs with it: carried
+    in the package (vendor/), named by EVEJS_PERFORMANCE_DIR, or checked out
+    next to this repository."""
+    candidates = [os.environ.get("EVEJS_PERFORMANCE_DIR", ""), PACKAGE_ROOT / "vendor" / "evejs-performance",
+                  PACKAGE_ROOT.parent / "evejs-performance"]
+    for candidate in candidates:
+        if candidate and (Path(candidate) / "install.py").is_file() and (Path(candidate) / "patches").is_dir():
+            return Path(candidate)
+    return None
+
+
+def load_performance():
+    root = performance_root()
+    if root is None:
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("evejs_performance_install", root / "install.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return module
+
+
+def patch_for(relative: str) -> dict | None:
+    path = PATCH_ROOT / (relative.replace("/", "__") + ".json")
+    return patchlib.read_patch(path) if path.is_file() else None
+
+
+def is_shared(record: dict) -> bool:
+    """Files another add-on also edits: patched in place, never replaced whole."""
+    return bool(record.get("patch") or record.get("owner"))
+
+
+def previous_backup(target: Path, relative: str) -> Path | None:
+    state = ops.read_state(target)
+    folder = state.get("backupDirectory")
+    if not folder or relative not in (state.get("preExistingFiles") or []):
+        return None
+    path = target / folder / relative
+    return path if path.is_file() else None
+
+
+def shared_plan(target: Path, relative: str, record: dict) -> str:
+    """How a shared file will be installed: 'patch' (edits fit the file as it
+    is, or as it was before an earlier whole-file install), or 'conflict'."""
+    destination = target / relative
+    if not destination.is_file():
+        return "conflict"
+    text = destination.read_bytes().decode("utf-8", errors="replace")
+    previous = ops.read_state(target).get("installedSha256") or {}
+    if sha256(destination) in {previous.get(relative), record.get("overlaySha256")} and previous_backup(target, relative):
+        text = previous_backup(target, relative).read_bytes().decode("utf-8", errors="replace")  # type: ignore[union-attr]
+    edits = list((patch_for(relative) or {}).get("edits") or [])
+    performance = load_performance()
+    if performance is not None:
+        for patch in performance.patches():
+            if patch["path"] == relative:
+                edits += patch["edits"]
+    try:
+        patchlib.apply_edits(text, edits, path=relative)
+    except patchlib.PatchError:
+        return "conflict"
+    return "patch"
 
 
 def sha256(path: Path) -> str:
@@ -95,6 +170,10 @@ def validate_target(target: Path, manifest: dict, replace_conflicts: bool = Fals
         source_hash = sha256(source)
         if source_hash != record.get("sourceSha256") or source_hash != record.get("overlaySha256"):
             raise RuntimeError(f"The package source/overlay checksum failed: {relative}.")
+        if is_shared(record):
+            if shared_plan(target, relative, record) == "conflict":
+                conflicts.append(relative)
+            continue
         destination = target / relative
         if destination.exists():
             current = sha256(destination)
@@ -121,6 +200,16 @@ def preflight_compose(target: Path, settings: dict) -> None:
     subprocess.run(command, cwd=target, check=True)
 
 
+def compose_file_value(current: str = "", separator: str = os.pathsep) -> str:
+    """COMPOSE_FILE naming compose.yaml and the bots' override (os.pathsep is
+    what Docker Compose splits on: ';' on Windows, ':' elsewhere)."""
+    files = [entry for entry in current.split(separator) if entry.strip()] or ["compose.yaml"]
+    override = "addons/playerbots/compose.override.yaml"
+    if not any(entry.strip().replace("\\", "/").endswith(override) for entry in files):
+        files.append(override)
+    return separator.join(files)
+
+
 def update_env(path: Path) -> tuple[bool, bool, bool]:
     existed = path.exists()
     original_mode = path.stat().st_mode & 0o777 if existed else None
@@ -128,6 +217,7 @@ def update_env(path: Path) -> tuple[bool, bool, bool]:
     keys = {
         "EVEJS_PLAYER_BOTS_ADDON_TOKEN",
         "EVEJS_PLAYER_BOTS_ADDON_MODE",
+        "COMPOSE_FILE",
     }
     values: dict[str, str] = {}
     for line in lines:
@@ -145,6 +235,11 @@ def update_env(path: Path) -> tuple[bool, bool, bool]:
     mode_created = "EVEJS_PLAYER_BOTS_ADDON_MODE" not in values
     if mode_created:
         values["EVEJS_PLAYER_BOTS_ADDON_MODE"] = "auto"
+    # A plain `docker compose up/restart/down` in this folder includes the
+    # bots' override, so the server is never restarted without the bots' API
+    # (the add-on then loops on "fetch failed"). An existing COMPOSE_FILE is
+    # kept, with the override added to it.
+    values["COMPOSE_FILE"] = compose_file_value(values.get("COMPOSE_FILE", ""))
 
     output = []
     emitted: set[str] = set()
@@ -168,7 +263,8 @@ def update_env(path: Path) -> tuple[bool, bool, bool]:
     return token_created, mode_created
 
 
-def install(target: Path, overlay_files: list[str], settings: dict, version: str = "") -> tuple[Path, list[str]]:
+def install(target: Path, overlay_files: list[str], settings: dict, version: str = "",
+            manifest: dict | None = None, share: str | None = None) -> tuple[Path, list[str]]:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     backup = target / f".playerbots-install-backup-{stamp}"
     backup.mkdir(mode=0o700)
@@ -189,9 +285,44 @@ def install(target: Path, overlay_files: list[str], settings: dict, version: str
         shutil.copy2(source, destination)
         managed.append(relative)
 
+    records = (manifest or load_manifest())["files"]
+
+    def patch_managed(relative: str, record: dict) -> None:
+        """A shared file: put back the stock file an earlier whole-file
+        install replaced, then apply this add-on's edits; a file the edits do
+        not fit (missing, or changed by hand) gets the whole package copy."""
+        destination = target / relative
+        previous = ops.read_state(target).get("installedSha256") or {}
+        old = previous_backup(target, relative)
+        if destination.is_file() and old is not None and sha256(destination) in {previous.get(relative), record.get("overlaySha256")}:
+            shutil.copy2(old, destination)
+        if shared_plan(target, relative, record) == "conflict":
+            copy_managed(INTEGRATION_ROOT / relative, relative)
+            return
+        backup_path = backup / relative
+        backup_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(destination, backup_path)
+        existed.append(relative)
+        patch = patch_for(relative)
+        if patch:
+            text = destination.read_bytes().decode("utf-8")
+            patched, _ = patchlib.apply_edits(text, patch["edits"], path=relative)
+            destination.write_bytes(patched.encode("utf-8"))
+        managed.append(relative)
+
     try:
         for relative in overlay_files:
-            copy_managed(INTEGRATION_ROOT / relative, relative)
+            record = records.get(relative) or {}
+            if is_shared(record):
+                patch_managed(relative, record)
+            else:
+                copy_managed(INTEGRATION_ROOT / relative, relative)
+        # EveJS performance is installed with Playerbots: its own edits, and
+        # how much of the machine the server may use.
+        performance = load_performance()
+        if performance is not None:
+            previous_share = (performance.read_state(target) or {}).get("share")
+            performance.install(target, share or previous_share or "half")
 
         for source in sorted(ADDON_SOURCE.rglob("*")):
             if not source.is_file() or "__pycache__" in source.parts or source.suffix == ".pyc":
@@ -457,6 +588,12 @@ def wizard(manifest: dict) -> list[str]:
             if replace != "y":
                 raise RuntimeError("Nothing was changed. Review those files, then run the installer again.")
             args.append("--replace-conflicts")
+        print("\nHow much of this PC may EveJS use?")
+        share = ask("Choose", {
+            "1": "Half (leaves room for games, the brain's GPU model and other work)",
+            "2": "All (a dedicated server)",
+        }, "1")
+        args += ["--share", "all" if share == "2" else "half"]
         print()
         start = ask("Build and start it now?", {"y": "yes", "n": "no, install only"}, "y")
         return [*args, *(["--start"] if start == "y" else [])]
@@ -484,6 +621,8 @@ def build_parser() -> argparse.ArgumentParser:
     docker.add_argument("--dry-run", action="store_true", help="check everything and change nothing")
     docker.add_argument("--replace-conflicts", action="store_true",
                         help="replace server files that were changed by hand, after backing them up")
+    docker.add_argument("--share", choices=["half", "all"],
+                        help="how much of this PC EveJS may use (EveJS performance add-on; default: half, or as last installed)")
     docker.add_argument("--base-compose", help="base Compose file, relative to the EveJS folder (default: compose.yaml)")
     docker.add_argument("--compose-file", action="append", default=[], dest="compose_files",
                         help="extra Compose file your setup uses, such as a launcher's (repeatable)")
@@ -553,7 +692,9 @@ def docker_main(arguments: argparse.Namespace, target: Path, manifest: dict) -> 
         print(f"Dry run passed for EveJS {manifest['evejsVersion']} at {target}{note}. Nothing was changed.")
         return 0
 
-    backup, removed = install(target, overlay_files, settings, version)
+    backup, removed = install(target, overlay_files, settings, version, manifest, arguments.share)
+    if performance_root() is None:
+        print("Note: the EveJS performance add-on was not found next to this package; it was not installed.")
     print(f"Playerbots {version} installed for EveJS {manifest['evejsVersion']}.".replace("  ", " "))
     if conflicts:
         print(f"Replaced {len(conflicts)} changed or missing server files; the old ones are in the backup.")

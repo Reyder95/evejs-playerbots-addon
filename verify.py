@@ -66,6 +66,20 @@ def overlay_status(target: Path, relative: str, record: dict) -> str:
     current = sha256(destination)
     if current == record.get("overlaySha256"):
         return "installed"
+    if record.get("patch") or record.get("owner"):
+        # A file shared with another add-on: this add-on's edits are what
+        # counts (the EveJS performance add-on checks its own).
+        try:
+            sys.path.insert(0, str(PACKAGE_ROOT))
+            sys.path.insert(0, str(PACKAGE_ROOT / "addons" / "playerbots"))
+            import evejs_patch as patchlib
+            patch_path = PACKAGE_ROOT / "integration" / "patches" / (relative.replace("/", "__") + ".json")
+            edits = patchlib.read_patch(patch_path)["edits"] if patch_path.is_file() else []
+            state = patchlib.check(destination.read_bytes().decode("utf-8", errors="replace"), edits)
+            if not state["pending"] and not state["conflict"]:
+                return "installed"
+        except Exception:
+            pass
     base = record.get("baseSha256")
     if base is not None and current == base:
         return "original"

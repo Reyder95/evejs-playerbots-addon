@@ -722,6 +722,7 @@ command; trade hauler upgrades and gate camps use `upgrade ... trade` and
 | `/bots corp deposit [corpID] [status\|on\|off\|auto\|deliveries\|hangar <1-7>]` | Where mined and PI goods go (CEO/staff) (e.g. `/bots corp deposit hangar 2`) |
 | `/bots corp ships [corpID] [status \| set <job> <styles> \| clear [job]]` | What kind of ships the corporation flies (CEO/staff) (e.g. `/bots corp ships set security concord`) |
 | `/bots corp voice [corpID] [show \| set <text> \| clear \| forget]` | The corporation's brain guide (CEO/staff) (e.g. `/bots corp voice set Call for help at the first shot.`) |
+| `/bots corp news [corpID] [status \| on \| off]` | Galactic News on the corporation bulletin board: off until the CEO or staff turns it on; a bot member with bulletin rights posts it |
 | `/bots corp inviteall [status\|cancel]` | Recruit eligible bots into the target corporation, or your own corporation when no target is set (e.g. `/bots corp inviteall`) |
 | `/bots corp help` | Corporation help in game |
 
@@ -944,6 +945,7 @@ staff can change the saved HQ.
 /bots corp deposit [corporationID] [status | on | off | auto | deliveries | hangar <1-7>]
 /bots corp ships  [corporationID] [status | set <job> <styles...> | clear [job]]
 /bots corp voice  [corporationID] [show | set <guide text> | clear | forget]
+/bots corp news   [corporationID] [status | on | off]
 ```
 
 `ships` (CEO or staff to change) sets what kind of ships the corporation

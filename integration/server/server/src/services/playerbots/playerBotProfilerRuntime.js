@@ -165,22 +165,46 @@ function start(seconds = DEFAULT_SECONDS, reason = "requested") {
 
 // Once tick lag has been above the director lag limit for at least 70% of
 // the checks over 5 minutes, take one 60 s profile (at most every 30 minutes).
+// A file named "profile-now" in the perf folder (_local/playerbots-perf)
+// asks for a profile at once; it is removed when the profile starts. Bot
+// jobs starting late count like tick lag (the autoscale's lateness limit).
+function requestedByFile() {
+  try {
+    const folder = require("./playerBotPerfLogRuntime").dir();
+    if (!folder) return false;
+    const fs = require("node:fs");
+    const flag = require("node:path").join(folder, "profile-now");
+    if (!fs.existsSync(flag)) return false;
+    fs.unlinkSync(flag);
+    return true;
+  } catch (_) { return false; }
+}
+
 function checkLag() {
   checkHeap();
   if (running) return;
+  if (requestedByFile()) {
+    start(DEFAULT_SECONDS, "requested by the profile-now file");
+    return;
+  }
   let lag = 0;
   let limit = 1000;
+  let late = 0;
   try { lag = Number(require("./playerBotLoadController").getPlayerBotLoadController().getStatus().eventLoopP95Ms) || 0; } catch (_) { return; }
   try { limit = Number(require("./playerBotConfigurationRuntime").getSettings().directorLagLimitMs) || 1000; } catch (_) { limit = 1000; }
+  try { late = Number(require("./playerBotAutonomyRuntime").stepLatenessMs()) || 0; } catch (_) { late = 0; }
+  const lateLimit = Number(process.env.EVEJS_PLAYER_BOTS_AUTOSCALE_LATENESS_MS) || 60_000;
   const now = Date.now();
   const window = Math.max(1, Math.round(AUTO_AFTER_MS / CHECK_MS));
-  lagChecks.push(lag > limit);
+  // Late steps count only on a busy thread (lateness on an idle one is the
+  // scheduler's queue, which a CPU profile does not show).
+  lagChecks.push(lag > limit || (late > lateLimit * 5 && lag > 50));
   if (lagChecks.length > window) lagChecks = lagChecks.slice(-window);
   if (lagChecks.length < window || now - lastAutoAt < AUTO_EVERY_MS) return;
   const above = lagChecks.filter(Boolean).length;
   if (above < window * LAG_SHARE) return;
   lastAutoAt = now;
-  start(DEFAULT_SECONDS, `tick lag above ${limit} ms in ${above} of ${window} checks over 5 minutes`);
+  start(DEFAULT_SECONDS, `tick lag above ${limit} ms or bot steps over ${Math.round(lateLimit * 5 / 1000)} s late in ${above} of ${window} checks over 5 minutes`);
 }
 
 // Live allocations by allocating function, file and owner (the nearest

@@ -68,6 +68,25 @@ let rosterIndexCache = null;
 // A pilot with no work in any priority is looked at again after this long,
 // instead of on every pass (each look is a full assignment search).
 const NO_WORK_RECHECK_MS = 90_000;
+// What the no-job fallback tried and found, and who was left with nothing,
+// for the perf log (read and cleared there each minute).
+let fallbackStats = {};
+function noteFallback(key, picked) {
+  const row = fallbackStats[key] || (fallbackStats[key] = { tried: 0, picked: 0 });
+  row.tried += 1;
+  if (picked) row.picked += 1;
+}
+function takeFallbackStats() { const out = fallbackStats; fallbackStats = {}; return out; }
+// How far a PI pilot looks for a colony site when none is within its normal range.
+const COLONY_WIDE_SEARCH_HOPS = 12;
+const COLONY_WIDE_RETRY_MS = 15 * 60_000;
+const colonyWideMisses = new Map(); // characterID -> ms of the last empty wide search
+// Exploration as a made job for jobless pilots is held to this share of the
+// roster, counting every trip under way.
+function fallbackExploreShare() {
+  const value = Number(process.env.EVEJS_PLAYER_BOTS_FALLBACK_EXPLORE_SHARE);
+  return Number.isFinite(value) && value >= 0 && value <= 1 ? value : 0.25;
+}
 // Initial rosters and recovery can place many pilots in one station system.
 // Relocation itself is durable, paced navigation; cap it at the fleet size so
 // over-limit pilots do not have to wait through repeated small waves.
@@ -1470,6 +1489,10 @@ function chooseTradeAssignment(bot, options, balance, operations) {
     if (operations.hasRoleShipFit(bot, "trade")) {
       const delivery = require("./playerBotTradeDealsRuntime").planDelivery(bot, { balance });
       if (delivery) return { kind: "trade-run", plan: delivery };
+      // Then fit ships for the corporation's headquarters stock (Jump
+      // Freighters, or Freighters when the corporation has none).
+      const stockHaul = require("./playerBotCorpShipStockRuntime").planHaul(bot);
+      if (stockHaul) return { kind: "trade-run", plan: stockHaul };
     }
   } catch (_) { /* no deals */ }
   const upgrade = typeof operations.nextShipUpgrade === "function" ? operations.nextShipUpgrade(bot, "trade") : null;
@@ -1573,6 +1596,145 @@ function chooseStructureMaintenanceAssignment(bot, plan, operations, options = {
   };
 }
 
+// Combat pilots do their job: guarding mining fleets, patrols, gate camps,
+// war and sovereignty. Station chores (selling returned stock, hauling for
+// structures, buy-order and courier runs, PI, gathering, another job's lead)
+// go to the pilots whose job they are.
+const COMBAT_JOBS = new Set(["security", "piracy", "sovereignty"]);
+function isCombatJob(bot) {
+  if (String(process.env.EVEJS_PLAYER_BOTS_COMBAT_JOBS_ONLY || "1").trim() === "0") return false;
+  return Boolean(bot && COMBAT_JOBS.has(bot.specialty));
+}
+
+// Security, piracy and sovereignty pilots fly their own job only: never
+// mining, hauling or trade runs (sovereignty pilots only deploy hubs and run
+// entosis links). EVEJS_PLAYER_BOTS_COMBAT_JOBS_ONLY=0 restores the old mix.
+function fighterOnly(bot) {
+  if (String(process.env.EVEJS_PLAYER_BOTS_COMBAT_JOBS_ONLY || "1").trim() === "0") return false;
+  return Boolean(bot && ["security", "piracy", "sovereignty"].includes(bot.specialty));
+}
+
+// The station of the corporation's headquarters (its depot, else the
+// corporation record's station).
+function corpHeadquartersStation(bot) {
+  try {
+    const depot = require("./playerBotCorpDepositRuntime").resolveDepot(Number(bot.corporationID) || 0);
+    if (depot && Number(depot.stationID) > 0) return Number(depot.stationID);
+  } catch (_) { /* the corporation record */ }
+  try {
+    const record = require("../corporation/corporationState").getCorporationRecord(Number(bot.corporationID) || 0) || {};
+    return Number(record.stationID) || 0;
+  } catch (_) { return 0; }
+}
+
+// A security or piracy pilot without a working combat ship (in a mining ship,
+// a capsule or an unfit hull) goes back to its corporation's headquarters and
+// boards a combat ship from its hangar there. With none there: GM assistance
+// (when on) supplies one; otherwise the corporation buys its doctrine ship
+// (the normal upgrade, paid with the corporation's help). With nothing to pay
+// for it, the pilot waits docked at headquarters.
+function chooseRearmAssignment(bot, role, operationRuntime, options = {}, upgrade = null) {
+  const id = Number(bot.characterID) || 0;
+  const note = (reason) => { try { if (options.skipReasons) options.skipReasons.set(id, reason); } catch (_) { /* reason only */ } };
+  const character = readSharedCharacterRecord(id) || {};
+  const headquarters = corpHeadquartersStation(bot);
+  const dockedAt = Number(character.stationID || character.structureID) || 0;
+  if (headquarters && dockedAt !== headquarters) return { kind: "relocate", stationID: headquarters, rearm: true };
+  if (dockedAt && typeof operationRuntime.boardHangarCombatShip === "function") {
+    const boarded = operationRuntime.boardHangarCombatShip(bot, role, dockedAt);
+    if (boarded && operationRuntime.hasRoleShipFit(bot, role)) return { kind: "combat", mode: bot.specialty };
+  }
+  // The corporation's ship stock at headquarters (playerBotCorpShipStockRuntime).
+  if (dockedAt && dockedAt === headquarters) {
+    try {
+      const issued = require("./playerBotCorpShipStockRuntime").issue(bot, role, dockedAt);
+      if (issued) return { kind: "corp-issue", role, issued };
+    } catch (_) { /* GM or a purchase */ }
+  }
+  try {
+    const gm = require("./playerBotGmOutfitRuntime");
+    if (gm.enabled()) {
+      const plan = gm.plan(bot, { lastResort: true });
+      if (plan) return { kind: "gm-outfit", plan };
+    }
+  } catch (_) { /* bought instead */ }
+  const rung = upgrade || operationRuntime.nextShipUpgrade(bot, role);
+  if (rung && !upgradeCoolingDown(peekDirectorOperation(operationRuntime, id))) {
+    const balance = Number(getCharacterWallet(id)?.balance) || 0;
+    const allowance = typeof operationRuntime.corpShipAllowance === "function" ? Number(operationRuntime.corpShipAllowance(bot)) || 0 : 0;
+    if (balance + allowance >= getDirectorUpgradeMinBalance(operationRuntime, bot, rung)) {
+      return { kind: "upgrade", role, rung, marketStationID: typeof operationRuntime.findUpgradeMarketStation === "function"
+        ? operationRuntime.findUpgradeMarketStation(bot, rung) : hubStationFor(bot) };
+    }
+  }
+  note("waiting at headquarters for a combat ship");
+  return null;
+}
+
+// A combat pilot whose patrols found nothing lately: security patrols the
+// belts where its corporation's miners work, and camps a gate when there
+// are none; pirates rotate between gate camps, roams and ratting.
+function chooseDowntimeAssignment(bot, operations) {
+  if (bot.specialty === "security") {
+    const patrol = minerPatrolSystem(bot, operations);
+    if (patrol) return { kind: "combat", mode: "security", patrolSystemID: patrol.systemID, patrolStationID: patrol.stationID };
+    return { kind: "combat", mode: "gate-camp" };
+  }
+  // A pirate incursion its corporation is part of comes first
+  // (playerBotStoryRuntime): roam the region it surged into.
+  try {
+    const target = require("./playerBotStoryRuntime").incursionSystemFor(bot.corporationID);
+    const station = target ? ((require("../../space/worldData").getStationsForSystem(target) || [])[0] || {}) : {};
+    if (target && Number(station.stationID) > 0) return { kind: "combat", mode: "piracy", patrolSystemID: target, patrolStationID: Number(station.stationID) };
+  } catch (_) { /* no incursion */ }
+  // Pirates rotate every two hours, spread by pilot: camp a gate, roam for
+  // haulers and miners (rats when there are none), or rat for ISK when the
+  // ship is fit for it.
+  const slot = (Math.floor(Date.now() / (2 * 60 * 60_000)) + (Number(bot.characterID) || 0)) % 3;
+  if (slot === 0) return { kind: "combat", mode: "gate-camp" };
+  if (slot === 2) {
+    let ratting = false;
+    try { ratting = typeof operations.hasRoleShipFit === "function" && operations.hasRoleShipFit(bot, "security") === true; } catch (_) { ratting = false; }
+    if (ratting) return { kind: "combat", mode: "security" };
+  }
+  return { kind: "combat", mode: "piracy" };
+}
+
+// The system (within 5 jumps) where most of the corporation's miners work,
+// with a station to base at.
+function minerPatrolSystem(bot, operations) {
+  const corporationID = Number(bot.corporationID) || 0;
+  if (!corporationID) return null;
+  const active = typeof operations.listActiveOperationRecords === "function" ? operations.listActiveOperationRecords() : [];
+  const counts = new Map();
+  for (const operation of active) {
+    if (!operation || operation.kind !== "mine" || Number(operation.corporationID) !== corporationID) continue;
+    const systemID = Number(operation.targetSystemID || operation.miningSystemID || operation.systemID) ||
+      BOT_CAPACITY.getBotSystemID(operation);
+    if (systemID) counts.set(systemID, (counts.get(systemID) || 0) + 1);
+  }
+  if (!counts.size) return null;
+  const worldData = require("../../space/worldData");
+  const here = BOT_CAPACITY.getBotSystemID(bot);
+  const space = require("./playerBotSpaceRuntime");
+  let best = null;
+  for (const [systemID, miners] of [...counts].sort((a, b) => b[1] - a[1]).slice(0, 8)) {
+    const station = (worldData.getStationsForSystem(systemID) || [])[0];
+    if (!station) continue;
+    let hops = 0;
+    if (here && here !== systemID) {
+      try {
+        const route = space.findStargateRoute(here, systemID);
+        hops = route && route.success ? route.systemIDs.length - 1 : Infinity;
+      } catch (_) { hops = Infinity; }
+    }
+    if (hops > 5) continue;
+    const score = miners * 10 - hops;
+    if (!best || score > best.score) best = { systemID, stationID: Number(station.stationID), score };
+  }
+  return best;
+}
+
 function chooseAssignment(bot, options = {}) {
   // The HQ steward stays at its headquarters (playerBotHqStewardRuntime).
   try { if (require("./playerBotHqStewardRuntime").isSteward(bot && bot.characterID)) return null; } catch (_) { /* no steward */ }
@@ -1583,10 +1745,11 @@ function chooseAssignment(bot, options = {}) {
   const peekDirectorCycle = (rt, id) => !rt ? null : (typeof rt.peekCycle === "function" ? rt.peekCycle(id) : (typeof rt.getCycle === "function" ? rt.getCycle(id) : null));
   const escortAssignment = chooseMiningEscortAssignment(bot);
   if (escortAssignment) return escortAssignment;
+  const combatJob = isCombatJob(bot);
   const structureRuntime = require("./playerBotStructureRuntime");
-  const coreInstallPlan = findCoreInstallPlan(structureRuntime, bot);
+  const coreInstallPlan = combatJob ? null : findCoreInstallPlan(structureRuntime, bot);
   if (coreInstallPlan) return { kind: "structure-core-install", plan: coreInstallPlan };
-  const structureMaintenancePlan = typeof structureRuntime.findStructureMaintenancePlan === "function"
+  const structureMaintenancePlan = !combatJob && typeof structureRuntime.findStructureMaintenancePlan === "function"
     ? structureRuntime.findStructureMaintenancePlan(bot)
     : null;
   const structureMaintenanceAssignment = chooseStructureMaintenanceAssignment(
@@ -1594,12 +1757,12 @@ function chooseAssignment(bot, options = {}) {
   );
   if (structureMaintenanceAssignment) return structureMaintenanceAssignment;
   const headquartersStructure = options.headquartersStructure || null;
-  const packageItem = structureRuntime.findStructurePackage(bot);
+  const packageItem = combatJob ? null : structureRuntime.findStructurePackage(bot);
   const packageFits = packageItem && structureRuntime.canCarryStructurePackage(bot, packageItem);
-  const structurePurchasePlan = typeof structureRuntime.findAutonomousPurchasePlan === "function"
+  const structurePurchasePlan = !combatJob && typeof structureRuntime.findAutonomousPurchasePlan === "function"
     ? structureRuntime.findAutonomousPurchasePlan(bot)
     : null;
-  if (options.prioritizeHeadquarters && structureRuntime.isMissingCorporationHeadquarters?.(bot)) {
+  if (options.prioritizeHeadquarters && !combatJob && structureRuntime.isMissingCorporationHeadquarters?.(bot)) {
     const logisticsUpgrade = packageItem && !packageFits && options.skipUpgrade !== true
       ? operations.nextShipUpgrade(bot, "logistics")
       : null;
@@ -1620,7 +1783,7 @@ function chooseAssignment(bot, options = {}) {
     });
     if (headquartersAssignment) return headquartersAssignment;
   }
-  const corporationBaseAssignment = options.prioritizeCorporationStructure
+  const corporationBaseAssignment = options.prioritizeCorporationStructure && !combatJob
     ? require("./playerBotStructurePriorityRuntime").chooseBaseAssignment({
       bot,
       operations,
@@ -1671,12 +1834,12 @@ function chooseAssignment(bot, options = {}) {
           operations.hasRoleShipFit(bot, "security")) return { kind: "combat", mode: "war" };
     }
   }
-  if (!options.prioritizeHeadquarters && shouldCollectLaunch(bot, operations.nextPlanetaryLaunch(bot))) {
+  if (!combatJob && !options.prioritizeHeadquarters && shouldCollectLaunch(bot, operations.nextPlanetaryLaunch(bot))) {
     return { kind: "pi-collect" };
   }
   // Keep automatic colony setup to a small cohort so most pilots remain
   // available for mining, ratting, piracy patrols, and other work.
-  if (!options.prioritizeHeadquarters && !options.skipColony && isPiWorkCohort(bot, PI_SETUP_COHORT_SIZE) &&
+  if (!combatJob && !options.prioritizeHeadquarters && !options.skipColony && isPiWorkCohort(bot, PI_SETUP_COHORT_SIZE) &&
       !require("../planet/planetRuntimeStore").listColoniesForCharacter(bot.characterID).length &&
       require("./playerBotColonyRuntime").hasColonySkill(bot)) {
     return { kind: "colony" };
@@ -1703,7 +1866,7 @@ function chooseAssignment(bot, options = {}) {
       };
     }
   }
-  const serviceProvisionPlan = typeof structureRuntime.findStructureServiceProvisionPlan === "function"
+  const serviceProvisionPlan = !combatJob && typeof structureRuntime.findStructureServiceProvisionPlan === "function"
     ? structureRuntime.findStructureServiceProvisionPlan(bot)
     : null;
   if (serviceProvisionPlan) {
@@ -1735,11 +1898,11 @@ function chooseAssignment(bot, options = {}) {
       unitsListed: lastCycle.ledger && lastCycle.ledger.unitsListed,
       unitsSold: lastCycle.ledger && lastCycle.ledger.unitsSold,
     });
-  const returnedStockStationID = emptySaleCoolingDown(lastOperation) ? null : operations.findSellableGoodsStation(bot);
+  const returnedStockStationID = combatJob || emptySaleCoolingDown(lastOperation) ? null : operations.findSellableGoodsStation(bot);
   if (returnedStockStationID && !marketCapacityRetryCoolingDown) {
     return { kind: "sell", originStationID: returnedStockStationID };
   }
-  const expiredCorporateOutput = !industryCycleNeedsManualReview(lastCycle) &&
+  const expiredCorporateOutput = !combatJob && !industryCycleNeedsManualReview(lastCycle) &&
     typeof cycleRuntime.findExpiredCorporateOutput === "function"
     ? cycleRuntime.findExpiredCorporateOutput(bot)
     : null;
@@ -1757,7 +1920,7 @@ function chooseAssignment(bot, options = {}) {
   const workOrder = workPriority.workOrder(bot);
   const primaryKind = workPriority.primaryKind(bot);
   const workContext = { operations, balance, lastCycle, structureRuntime };
-  if (workOrder[0] !== primaryKind) {
+  if (!combatJob && workOrder[0] !== primaryKind) {
     const lead = tryWorkKind(workOrder[0], bot, options, workContext);
     if (lead) return lead;
   }
@@ -1774,12 +1937,25 @@ function chooseAssignment(bot, options = {}) {
   // datacores) for a corporation's industry plan (playerBotGatheringRuntime).
   // Both are optional layers: a failure there never blocks ordinary work.
   let gathering = null;
-  try { gathering = require("./playerBotGatheringRuntime").chooseGathering(bot); } catch (_) { gathering = null; }
+  try { gathering = combatJob ? null : require("./playerBotGatheringRuntime").chooseGathering(bot); } catch (_) { gathering = null; }
   if (gathering) return { kind: "gather", plan: gathering };
   // Bot-run corporations build their production tree (playerBotIndustryChainRuntime).
   let chainWork = false;
   try { chainWork = bot.specialty === "industry" && require("./playerBotIndustryChainRuntime").shouldAssign(bot); } catch (_) { chainWork = false; }
   if (chainWork) return { kind: "industry-chain" };
+  // A bot-run corporation's builders work only at its engineering complex:
+  // until one is online they wait (the floor calls in other pilots), apart
+  // from the structure work that gets the complex built and fitted.
+  if (bot.specialty === "industry") {
+    let waiting = false;
+    try {
+      const corp = Number(bot.corporationID) || 0;
+      waiting = corp > 0 && String(process.env.EVEJS_PLAYER_BOTS_INDUSTRY_CHAINS || "1").trim() !== "0" &&
+        require("./playerBotCorpHangarRuntime")._isBotRun(corp) &&
+        !require("./playerBotEngineeringRuntime").complexFor(corp);
+    } catch (_) { waiting = false; }
+    if (waiting) return null;
+  }
   if (bot.specialty === "industry" && balance >= INDUSTRY_MIN_BALANCE &&
       !industryCycleNeedsManualReview(lastCycle) &&
       !industryCoolingDown(lastCycle)) {
@@ -1798,9 +1974,10 @@ function chooseAssignment(bot, options = {}) {
     if (tradeAssignment === null) return chooseByWorkOrder(workOrder, ["trade"], bot, options, workContext);
   }
   // Complete a mining assignment after fitting its ship before reconsidering a combat hull.
-  if (options.prioritizeProductiveWork === true ||
+  // Combat and sovereignty pilots never mine (fighterOnly).
+  if (!fighterOnly(bot) && (options.prioritizeProductiveWork === true ||
       (lastOperation?.kind === "upgrade" && lastOperation.role === "mining" &&
-       lastOperation.status === "completed" && operations.hasRoleShipFit(bot, "mining"))) {
+       lastOperation.status === "completed" && operations.hasRoleShipFit(bot, "mining")))) {
     return chooseMiningAssignment(bot, options);
   }
   // Security, piracy and sovereignty pilots first acquire the hull required
@@ -1817,7 +1994,11 @@ function chooseAssignment(bot, options = {}) {
   const earnedProfit = ["security", "piracy"].includes(bot.specialty)
     ? require("./playerBotCorpEconomyRuntime").getCumulativeNetProfit(bot).reinvestableProfit
     : 0;
-  const combatUpgradeEarned = upgrade && (upgrade.replenishOnly === true ||
+  // A combat pilot with no working combat ship cannot earn its way up (it
+  // never mines or hauls): its ship is bought now, with the corporation's help.
+  const unarmedFighter = ["security", "piracy"].includes(bot.specialty) && isCombatJob(bot) &&
+    !operationRuntime.hasRoleShipFit(bot, role);
+  const combatUpgradeEarned = upgrade && (upgrade.replenishOnly === true || unarmedFighter ||
     earnedProfit >= (Number(upgrade.minEarnedProfit) || 0) || Boolean(warShipSupport));
   if (options.skipUpgrade !== true && upgrade && balance >= getDirectorUpgradeMinBalance(operationRuntime, bot, upgrade) && combatUpgradeEarned &&
       !upgradeCoolingDown(peekDirectorOperation(operations, bot.characterID))) {
@@ -1834,7 +2015,9 @@ function chooseAssignment(bot, options = {}) {
     };
   }
   if (["security", "piracy"].includes(bot.specialty)) {
-    if (!operationRuntime.hasRoleShipFit(bot, role)) return chooseMiningAssignment(bot, options);
+    if (!operationRuntime.hasRoleShipFit(bot, role)) {
+      return isCombatJob(bot) ? chooseRearmAssignment(bot, role, operationRuntime, options, upgrade) : chooseMiningAssignment(bot, options);
+    }
     const atWar = bot.specialty === "security" &&
       require("../corporation/warRuntimeState").hasActiveWarForCharacter(bot.characterID);
     if (bot.specialty === "security" && !atWar) {
@@ -1849,7 +2032,9 @@ function chooseAssignment(bot, options = {}) {
         !combatCoolingDown(peekDirectorOperation(operations, bot.characterID))) {
       return { kind: "combat", mode: "gate-camp" };
     }
-    if (combatCoolingDown(peekDirectorOperation(operations, bot.characterID))) return chooseMiningAssignment(bot, options);
+    if (combatCoolingDown(peekDirectorOperation(operations, bot.characterID))) {
+      return isCombatJob(bot) ? chooseDowntimeAssignment(bot, operations) : chooseMiningAssignment(bot, options);
+    }
     return { kind: "combat", mode: atWar ? "war" : bot.specialty };
   }
   if (bot.specialty === "sovereignty") {
@@ -1857,6 +2042,11 @@ function chooseAssignment(bot, options = {}) {
     if (alliancePlan) return { kind: "alliance-founding", plan: alliancePlan };
     const objective = require("./playerBotSovereigntyRuntime").findSovereigntyObjective(bot);
     if (objective && operationRuntime.hasRoleShipFit(bot, role)) return { kind: "sovereignty", objective };
+    // Sovereignty pilots only deploy sovereignty hubs and run entosis links.
+    if (fighterOnly(bot)) {
+      try { if (options.skipReasons) options.skipReasons.set(Number(bot.characterID), objective ? "waiting for a sovereignty ship" : "no sovereignty objective"); } catch (_) { /* reason only */ }
+      return null;
+    }
   }
   // Nothing in the specialty right now: the corporation's other priorities.
   return chooseByWorkOrder(workOrder, [primaryKind, workOrder[0]], bot, options, workContext);
@@ -1865,9 +2055,29 @@ function chooseAssignment(bot, options = {}) {
 // When nothing in the pilot's priorities fits: a haul for a pilot with a
 // hauler, else belt ratting in a combat ship (a first T1 hull bought when the
 // pilot can pay for it). Null: the pilot has nothing and logs off.
+// An explorer not yet in a Sisters of EVE exploration fit buys the next
+// one on the exploration ladder when it can afford it; otherwise it flies
+// what it has (and hacks less well).
+function explorationShipStep(bot, operations) {
+  try {
+    if (!operations || operations.hasRoleShipFit(bot, "exploration")) return null;
+    const hull = operations.nextShipUpgrade(bot, "exploration");
+    if (!hull || upgradeCoolingDown(operations.getOperation(bot.characterID))) return null;
+    const balance = Number(getCharacterWallet(bot.characterID)?.balance) || 0;
+    if (balance < Number(hull.minBalance)) return null;
+    return { kind: "upgrade", role: "exploration", rung: hull, marketStationID: operations.findUpgradeMarketStation(bot, hull) };
+  } catch (_) { return null; }
+}
+
 function chooseFallbackAssignment(bot, operations) {
   try {
     const last = operations.getOperation(bot.characterID);
+    if (fighterOnly(bot)) {
+      if (bot.specialty === "sovereignty") return null;
+      const role = bot.specialty;
+      if (!operations.hasRoleShipFit(bot, role)) return chooseRearmAssignment(bot, role, operations);
+      return combatCoolingDown(last) ? chooseDowntimeAssignment(bot, operations) : { kind: "combat", mode: role };
+    }
     if (operations.hasRoleShipFit(bot, "trade")) {
       const plan = require("./playerBotTradeRunRuntime").planTradeRun(bot);
       if (plan) return { kind: "trade-run", plan };
@@ -1896,6 +2106,12 @@ function lastResortEnabled() {
 function chooseLastResortAssignment(bot, operations, context = {}) {
   if (!lastResortEnabled()) return null;
   const fits = (role) => { try { return operations.hasRoleShipFit(bot, role) === true; } catch (_) { return false; } };
+  if (fighterOnly(bot)) {
+    if (bot.specialty === "sovereignty") return null;
+    if (!fits(bot.specialty)) return chooseRearmAssignment(bot, bot.specialty, operations);
+    const lastFight = peekDirectorOperation(operations, bot.characterID);
+    return combatCoolingDown(lastFight) ? chooseDowntimeAssignment(bot, operations) : { kind: "combat", mode: bot.specialty, lastResort: true };
+  }
   try {
     if (fits("mining")) return { kind: "mine", lastResort: true };
     const last = peekDirectorOperation(operations, bot.characterID);
@@ -1927,7 +2143,7 @@ function chooseByWorkOrder(workOrder, tried, bot, options, context) {
     const assignment = tryWorkKind(kind, bot, options, context);
     if (assignment) return assignment;
   }
-  return tried.includes("mining") ? null : chooseMiningAssignment(bot, options);
+  return tried.includes("mining") || fighterOnly(bot) ? null : chooseMiningAssignment(bot, options);
 }
 
 function hasOtherRoleFit(bot, operations) {
@@ -1985,6 +2201,8 @@ function tryWorkKind(kind, bot, options, context) {
       }
       case "exploration": {
         if (options.prioritizeHeadquarters) return null;
+        const ship = explorationShipStep(bot, context && context.operations);
+        if (ship) return ship;
         const plan = require("./playerBotExplorationRuntime").chooseExploration(bot);
         return plan ? { kind: "explore", plan } : null;
       }
@@ -2055,7 +2273,7 @@ async function runDirectorInternal(bots = [], options = {}) {
   const summary = { enabled: isEnabled(), active: 0, assigned: 0, mine: 0, industry: 0, upgrade: 0,
     sell: 0, "trade-run": 0, "order-courier": 0, "order-build": 0, "alliance-courier": 0, "structure-procurement": 0, "structure-deployment": 0, "structure-core-install": 0, "structure-service-provision": 0, colony: 0,
     "alliance-founding": 0, combat: 0, "agent-mission": 0, sovereignty: 0, relocate: 0, activeRelocations: 0,
-    "industry-chain": 0, gather: 0, explore: 0, "gm-outfit": 0,
+    "industry-chain": 0, gather: 0, explore: 0, "gm-outfit": 0, "corp-issue": 0,
     recoveredColonyReviews: 0, recoveredLegacyPIExports: 0, capsuleRecoveries: 0, structureConflictWarsDeclared: 0,
     firstWarGrants: 0, warShipBudgetsFunded: 0, warPilotsRecruited: 0, failures: 0 };
   const skipGlobalMaintenance = options.skipGlobalMaintenance === true;
@@ -2606,6 +2824,13 @@ async function runDirectorInternal(bots = [], options = {}) {
   // Why a planned bot got nothing, for the director process's dashboard.
   const skipped = (bot, why) => { if (options.skipReasons) options.skipReasons.set(Number(bot.characterID), why); };
   const maxCapacityRelocations = getMaxConcurrentCapacityRelocations();
+  // Systems where crowding counts (a player in them or next door); null when
+  // every pilot is real (sight off).
+  let crowdingWatched = null;
+  try {
+    const sightRuntime = require("./playerBotSightRuntime");
+    if (sightRuntime.enabled()) crowdingWatched = sightRuntime.playerArea().near;
+  } catch (_) { crowdingWatched = null; }
   if (typeof prewarmDirectorWorkerCaches === "function") prewarmDirectorWorkerCaches();
   budget.switchStage("assignment");
   // Each pilot's assignment time (own time, waiting after yields left out) by
@@ -2643,7 +2868,12 @@ async function runDirectorInternal(bots = [], options = {}) {
     const autonomousSystemLimit = BOT_CAPACITY.getMaxAutonomousBotsPerSystem();
     const humanControlled = humanControlledBotIDs.has(Number(bot.characterID));
     const residentCount = systemID ? rosterSystemCounts.get(systemID) || 0 : 0;
-    const residentOverLimit = Boolean(systemID && residentCount > autonomousSystemLimit && !humanControlled);
+    // The per-system limit protects loaded systems: pilots out of sight are
+    // data and load nothing, so it applies only where a player could see
+    // (Indra, 2026-12-06: the floor must hold; out of sight thousands of
+    // pilots in crowded home systems were held to relocation trips).
+    const residentOverLimit = Boolean(systemID && residentCount > autonomousSystemLimit && !humanControlled &&
+      (!crowdingWatched || crowdingWatched.has(systemID)));
     const overSystemLimit = Boolean(residentOverLimit &&
       ((jitaSystemID > 0 && systemID === jitaSystemID) ||
        (workingBySystem.get(systemID) || 0) >= autonomousSystemLimit));
@@ -2654,8 +2884,9 @@ async function runDirectorInternal(bots = [], options = {}) {
     if (overSystemLimit && !needsMinimumProductiveWork &&
         activeRelocations >= maxCapacityRelocations) { skipped(bot, "crowded system, all relocation slots in use"); continue; }
     const escortAssignment = humanControlled ? null : chooseMiningEscortAssignment(bot);
-    const coreInstallPlan = escortAssignment ? null : findCoreInstallPlan(structureRuntime, bot);
-    const rawStructureMaintenancePlan = escortAssignment || coreInstallPlan ? null :
+    const combatJob = !humanControlled && isCombatJob(bot);
+    const coreInstallPlan = escortAssignment || combatJob ? null : findCoreInstallPlan(structureRuntime, bot);
+    const rawStructureMaintenancePlan = escortAssignment || coreInstallPlan || combatJob ? null :
       structureRuntime.findStructureMaintenancePlan(bot);
     const structureMaintenanceAssignment = chooseStructureMaintenanceAssignment(
       bot, rawStructureMaintenancePlan, operationRuntime,
@@ -2671,7 +2902,7 @@ async function runDirectorInternal(bots = [], options = {}) {
       });
     const corporationHeadquarters = corporationHeadquartersFor(corporationID).structure;
     const headquartersOperation = peekDirectorOperation(operationRuntime, bot.characterID);
-    const headquartersWorkCanStart = headquartersStructure &&
+    const headquartersWorkCanStart = headquartersStructure && !combatJob &&
       !headquartersOperation?.pending &&
       !["combat", "sovereignty", "alliance-courier", "fleet-attack", "fleet-duty"].includes(headquartersOperation?.kind) &&
       !(headquartersOperation?.kind === "pi-collect" &&
@@ -2718,11 +2949,11 @@ async function runDirectorInternal(bots = [], options = {}) {
       !directorIndustryCycle.pending && !Number(directorIndustryCycle.jobID));
     const hasReviewCycleLock = Boolean(directorIndustryCycle &&
       String(directorIndustryCycle.status || "").toLowerCase() === "review");
-    const hasLaunch = headquartersWorkCanStart || escortAssignment || coreInstallPlan || hasReviewCycleLock
+    const hasLaunch = combatJob || headquartersWorkCanStart || escortAssignment || coreInstallPlan || hasReviewCycleLock
       ? false : shouldCollectLaunch(bot, operationRuntime.nextPlanetaryLaunch(bot));
-    const courier = headquartersWorkCanStart || escortAssignment || coreInstallPlan || hasLaunch || hasReviewCycleLock
+    const courier = combatJob || headquartersWorkCanStart || escortAssignment || coreInstallPlan || hasLaunch || hasReviewCycleLock
       ? null : require("./playerBotAllianceLogisticsRuntime").findAssignedCourier(bot);
-    let order = headquartersWorkCanStart || escortAssignment || coreInstallPlan || hasLaunch || courier
+    let order = combatJob || headquartersWorkCanStart || escortAssignment || coreInstallPlan || hasLaunch || courier
       ? null : nextPlayerOrder(state, bot);
     let assignment = escortAssignment || (coreInstallPlan
       ? { kind: "structure-core-install", plan: coreInstallPlan }
@@ -2768,7 +2999,7 @@ async function runDirectorInternal(bots = [], options = {}) {
       clearColonySetupAssignment(bot.characterID);
       queuedColonySetup = false;
     }
-    if (!assignment && !hasReviewCycleLock && !(headquartersWorkCanStart && structureRuntime.isMissingCorporationHeadquarters?.(bot)) &&
+    if (!assignment && !combatJob && !hasReviewCycleLock && !(headquartersWorkCanStart && structureRuntime.isMissingCorporationHeadquarters?.(bot)) &&
         isPiWorkCohort(bot, PI_SETUP_COHORT_SIZE) &&
         shouldResumeQueuedColonySetup(queuedColonySetup, activeColonySetups)) {
       assignment = { kind: "colony" };
@@ -2851,15 +3082,31 @@ async function runDirectorInternal(bots = [], options = {}) {
         (Number(miningIncomingBySystem.get(jitaSystemID)) || 0);
       const limit = marketArrivalLimit(jitaSystemID, autonomousSystemLimit);
       const allowJita = humanControlled || jitaSystemID === systemID || canReserveSystemArrival(residents, arrivals, limit);
-      colonyPlan = require("./playerBotColonyRuntime").planAutonomousColony(bot, {
+      const colonyRuntime = require("./playerBotColonyRuntime");
+      colonyPlan = colonyRuntime.planAutonomousColony(bot, {
         systemID, maxHops: colonySearchHops, allowJita,
         coverageBySystem: colonyCoverageBySystem, reservations: colonyReservations,
       });
+      // Nothing near (every nearby planet taken, or no kit for sale close by):
+      // look twice as far before giving up (live 2026-12-06: about 100 PI
+      // pilots stuck within 5 jumps).
+      const widerHops = Math.min(COLONY_WIDE_SEARCH_HOPS, Math.max(colonySearchHops * 2, colonySearchHops + 3));
+      // A pilot whose wide search came up empty waits COLONY_WIDE_RETRY_MS
+      // before the next one (the wide search is costly).
+      const wideMissAt = Number(colonyWideMisses.get(Number(bot.characterID))) || 0;
+      if (!colonyPlan && widerHops > colonySearchHops && now - wideMissAt > COLONY_WIDE_RETRY_MS) {
+        colonyPlan = colonyRuntime.planAutonomousColony(bot, {
+          systemID, maxHops: widerHops, allowJita,
+          coverageBySystem: colonyCoverageBySystem, reservations: colonyReservations,
+        });
+        if (colonyPlan) colonyWideMisses.delete(Number(bot.characterID));
+        else colonyWideMisses.set(Number(bot.characterID), now);
+      }
       if (colonyPlan?.requiresJita && !allowJita) {
         colonyMarketCapacityBlocked = true;
         colonyQueueReason = `PI supplies require Jita; waiting for market capacity (${residents} residents, ${arrivals} inbound; limit ${limit}).`;
       } else if (!colonyPlan) {
-        colonyQueueReason = `No suitable high-security PI site and affordable kit within ${colonySearchHops} jumps, including Jita seed supply.`;
+        colonyQueueReason = `No suitable high-security PI site and affordable kit within ${Math.max(colonySearchHops, widerHops)} jumps, including Jita seed supply.`;
       }
       if (colonyQueueReason) {
         queueColonySetupAssignment(bot, colonyQueueReason,
@@ -2890,7 +3137,60 @@ async function runDirectorInternal(bots = [], options = {}) {
         }
       }
     }
-    const postCapacitySystemCount = overSystemLimit || !assignment ? residentCount : 0;
+    // Nothing found: a job from the pilot's own trade (Indra, 2026-12-06:
+    // the floor must hold; half the director's tries came back empty).
+    if (!assignment && !humanControlled) {
+      // Never mining as a fallback (everyone ends up mining): the pilot's own
+      // trade, else a made job. The made jobs (an escort for security pilots,
+      // a gathering run, an exploration trip) are tried in an order set by
+      // the pilot's ID, so the jobless spread across them instead of piling
+      // into the first. Exploration is held to a share of the roster.
+      const specialtyKey = String(bot.specialty || "").toLowerCase();
+      const ownKinds = {
+        mining: ["mining"], industry: ["industry"], trade: ["trade"], planetary: ["planetary"],
+        security: ["combat"], piracy: ["combat"], sovereignty: ["sovereignty", "combat"], exploration: ["exploration"],
+      }[specialtyKey] || [];
+      // Fighters and sovereignty pilots keep to combat work (anything else is
+      // released as off their job at once: live 2026-12-06, 2,247 exploration
+      // trips started in ten minutes and 23 kept), so their made job is an escort.
+      const fighter = ["security", "piracy", "sovereignty"].includes(specialtyKey);
+      const made = fighter ? ["escort"] : ["gather", "explore", "escort"];
+      const turn = (Number(bot.characterID) || 0) % made.length;
+      const fallbackKinds = specialtyKey === "mining" ? ownKinds : [...ownKinds, ...made.slice(turn), ...made.slice(0, turn)];
+      let balance = 0;
+      try { balance = Number(require("../account/walletState").getCharacterWallet(bot.characterID)?.balance) || 0; } catch (_) { balance = 0; }
+      const fallbackContext = { operations: operationRuntime, balance, lastCycle: null, structureRuntime };
+      let builderWaits = false;
+      try {
+        const corp = Number(bot.corporationID) || 0;
+        builderWaits = bot.specialty === "industry" && corp > 0 && require("./playerBotCorpHangarRuntime")._isBotRun(corp) &&
+          !require("./playerBotEngineeringRuntime").complexFor(corp);
+      } catch (_) { builderWaits = false; }
+      for (const kind of builderWaits ? [] : fallbackKinds) {
+        let picked = null;
+        if (kind === "gather") {
+          try { const plan = require("./playerBotGatheringRuntime").chooseGathering(bot); picked = plan ? { kind: "gather", plan } : null; } catch (_) { picked = null; }
+        } else if (kind === "escort") {
+          try { picked = chooseMiningEscortAssignment(bot); } catch (_) { picked = null; }
+        } else if (kind === "explore") {
+          try {
+            const exploration = require("./playerBotExplorationRuntime");
+            const roster = Array.isArray(options.allBots) ? options.allBots.length : 0;
+            const room = exploration.enabled() && (!roster || exploration.activeTrips() < Math.ceil(roster * fallbackExploreShare()));
+            const ship = room ? explorationShipStep(bot, operationRuntime) : null;
+            const plan = room && !ship ? exploration.chooseExploration(bot, { ordered: true }) : null;
+            picked = ship || (plan ? { kind: "explore", plan } : null);
+          } catch (_) { picked = null; }
+        } else {
+          picked = tryWorkKind(kind, bot, { autonomous: true }, fallbackContext);
+          // A colony the planner just failed to place is not retried here.
+          if (picked && picked.kind === "colony" && colonyQueueReason) picked = null;
+        }
+        noteFallback(kind, Boolean(picked));
+        if (picked) { assignment = picked; break; }
+      }
+    }
+    const postCapacitySystemCount = (overSystemLimit || !assignment) && residentOverLimit ? residentCount : 0;
     const desiredAssignment = choosePostCapacityAssignment(
       assignment,
       postCapacitySystemCount,
@@ -2916,6 +3216,7 @@ async function runDirectorInternal(bots = [], options = {}) {
         const entry = { ...getBotDirectorAssignment(bot.characterID) };
         entry.noWorkUntil = now + NO_WORK_RECHECK_MS;
         entry.lastMessage = "No work in any of its corporation's priorities right now; looking again shortly.";
+        noteFallback(`no-job:${String(bot.specialty || "other")}`, false);
         saveBotDirectorAssignment(bot.characterID, entry);
       } else skipped(bot, "crowded system, no station with room nearby");
       continue;
@@ -3018,6 +3319,8 @@ async function runDirectorInternal(bots = [], options = {}) {
       ? operationRuntime.startIndustryChain(bot.characterName)
       : assignment.kind === "gm-outfit"
       ? null
+      : assignment.kind === "corp-issue"
+      ? require("./playerBotCorpShipStockRuntime").start(bot, assignment)
       : assignment.kind === "gather"
       ? operationRuntime.startGathering(bot.characterName, assignment.plan)
       : assignment.kind === "explore"
@@ -3025,6 +3328,9 @@ async function runDirectorInternal(bots = [], options = {}) {
       : assignment.kind === "combat"
       ? require("./playerBotOperationRuntime").startCombat(bot.characterName, assignment.mode, {
         autonomous: true,
+        ...(Number(assignment.patrolSystemID) > 0
+          ? { patrolSystemID: Number(assignment.patrolSystemID), patrolStationID: Number(assignment.patrolStationID) || 0 }
+          : {}),
         ...(Number(assignment.miningEscortForCharacterID) > 0
           ? { miningEscortForCharacterID: Number(assignment.miningEscortForCharacterID) }
           : {}),
@@ -3373,9 +3679,10 @@ function formatPlayerOrders() {
 }
 
 module.exports = {
+  takeFallbackStats,
   clearAssignmentCooldowns,
   forgetRemovedPilotDirectorState,
-  _testing: { saveState, saveStateDurable, flushDirectorTableDurable, industryCoolingDown, marketOrderCapacityCoolingDown, emptySaleCoolingDown, upgradeCoolingDown, combatCoolingDown, countProductiveBots, onlineHumanCorporationIDs,
+  _testing: { chooseRearmAssignment, chooseDowntimeAssignment, fighterOnly, saveState, saveStateDurable, flushDirectorTableDurable, industryCoolingDown, marketOrderCapacityCoolingDown, emptySaleCoolingDown, upgradeCoolingDown, combatCoolingDown, countProductiveBots, onlineHumanCorporationIDs,
     chooseAssignment, chooseMiningAssignment, isFiniteDestinationWork, countBotRosterBySystem, applyRelocationReservations,
     chooseStructureMaintenanceAssignment,
     choosePostCapacityAssignment, findRelocationStation, selectWorkToPause, getCapacityWorkEntries,

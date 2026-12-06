@@ -125,16 +125,45 @@ function officeLocationID(office) {
 
 // The office at headquarters, renting it first when the bot is the bot-run
 // corporation's CEO and is docked there. Returns the office or null.
-async function ensureOffice(bot, corporationID, stationID) {
+// With anyMember, any bot of a bot-run corporation may rent it: it is given
+// the corporation's rent-office role first (builders opening the office at
+// their engineering complex, playerBotEngineeringRuntime).
+const CORP_ROLE_CAN_RENT_OFFICE = 562949953421312n;
+function grantRentOfficeRole(corporationID, characterID) {
+  const runtime = deps.runtime();
+  const member = runtime.getCorporationMember(corporationID, characterID);
+  if (!member) return false;
+  if ((toMask(member.roles) & CORP_ROLE_CAN_RENT_OFFICE) === CORP_ROLE_CAN_RENT_OFFICE) return true;
+  runtime.updateCorporationRuntime(corporationID, (corporation) => {
+    const current = corporation.members && corporation.members[String(characterID)];
+    if (current) current.roles = (toMask(current.roles) | CORP_ROLE_CAN_RENT_OFFICE).toString();
+    return corporation;
+  });
+  try { runtime.syncMemberStateToCharacterRecord(corporationID, characterID); } catch { /* the runtime record is authoritative */ }
+  return true;
+}
+
+async function ensureOffice(bot, corporationID, stationID, { anyMember = false } = {}) {
   const corp = positive(corporationID);
   const station = positive(stationID);
   let office = officeAt(corp, station);
   if (office || !bot) return office;
   const record = deps.corporations().getCorporationRecord(corp) || {};
-  if (positive(record.ceoID) !== positive(bot.characterID) || !isBot(bot.characterID)) return null;
+  if (!isBot(bot.characterID)) return null;
+  if (positive(record.ceoID) !== positive(bot.characterID)) {
+    if (!anyMember || !isBotRun(corp) || !grantRentOfficeRole(corp, positive(bot.characterID))) return null;
+  }
   try {
     const session = deps.space().getActorSession(bot);
     if (positive(session.stationid || session.stationID || session.structureid || session.structureID) !== station) return null;
+    // The role was just granted in the corporation record; the session the
+    // office service checks carries the roles it was built with, so it gets
+    // the new role too (as a session change would).
+    if (positive(record.ceoID) !== positive(bot.characterID)) {
+      const current = session.corprole ?? session.corpRole ?? session.rolesAtAll ?? 0;
+      const mask = toMask(current) | CORP_ROLE_CAN_RENT_OFFICE;
+      session.corprole = typeof current === "bigint" ? mask : mask.toString();
+    }
     await deps.offices().Handle_RentOffice([], session);
     office = officeAt(corp, station);
     if (office) deps.logger().info(`[PlayerBots] Corporation ${corp} rented an office at ${station} for its hangars.`);
@@ -281,10 +310,12 @@ module.exports = {
   DIVISION_NAMES,
   divisionFor,
   ensureOffice,
+  officeAt,
   grantHangarRoles,
   grantRolesToRoster,
   grantRolesToRosterAsync,
   nameDivisions,
   prepareDeposit,
+  _isBotRun: isBotRun,
   _testing: { deps, reset() { checkedAt.clear(); } },
 };

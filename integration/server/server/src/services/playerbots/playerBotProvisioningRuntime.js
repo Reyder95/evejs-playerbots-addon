@@ -394,6 +394,16 @@ function trimSkills(bot, skills, profile, entry = null) {
       visit(Number(skillTypeID), depth + 1);
     }
   };
+  // Skills the pilot trains or will train through its skill queue are its own:
+  // never trimmed (kroryan PR #46, skill training).
+  try {
+    const training = require("./playerBotSkillTrainingRuntime");
+    if (training.getStats().enabled) {
+      for (const [typeID] of training.planFor(bot) || []) keep.add(Number(typeID));
+      const snapshot = require("../skills/training/skillQueueRuntime").getQueueSnapshot(bot.characterID);
+      for (const entry of (snapshot && snapshot.queueEntries) || []) keep.add(Number(entry.trainingTypeID ?? entry.typeID) || 0);
+    }
+  } catch (_) { /* no skill training */ }
   for (const typeID of types) visit(typeID, 0);
   for (const typeID of [...keep]) visit(typeID, 0); // prerequisites of the profile
   const ids = current.keys ? [...current.keys()] : Object.keys(current);

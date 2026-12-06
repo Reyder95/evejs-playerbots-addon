@@ -71,6 +71,7 @@ function hash(value) {
 function roleFor(bot) {
   if (["security", "piracy", "sovereignty"].includes(bot.specialty)) return bot.specialty;
   if (bot.specialty === "trade") return "trade";
+  if (bot.specialty === "exploration") return "exploration";
   // Everyone else mines when there is nothing better: a twelfth command fleets.
   return hash(`${bot.characterID}:command`) % 12 === 0 ? "mining-command" : "mining";
 }
@@ -87,6 +88,9 @@ function targetRung(bot, role) {
   } else if (role === "mining") {
     // Barges and exhumers, never the starter Venture.
     index = 1 + (roll % Math.max(1, ladder.length - 1));
+  } else if (role === "exploration") {
+    // Most explorers in an Astero, the rest in a Stratios.
+    index = roll < 70 ? 0 : ladder.length - 1;
   } else if (role === "mining-command") {
     index = roll < 75 ? 0 : ladder.length - 1;
   } else {
@@ -161,8 +165,18 @@ function plan(bot, options = {}) {
       // A fit that breaks the corporation's ship style is replaced by a styled
       // one; with none to hand, the pilot keeps (and restocks) what it flies.
       const offStyle = Boolean(current && typeof deps.catalog().offStyle === "function" && deps.catalog().offStyle(bot, role, current));
-      const styled = typeof deps.catalog().styledPick === "function" ? deps.catalog().styledPick(bot, role, { accept }) : null;
-      if (current && (!offStyle || !styled)) {
+      // A style with a doctrine mix (CONCORD: half Marshals): the pilot gets
+      // its share's hull, skills and plain fit; the hull is not held to the
+      // budget (CONCORD hulls are not on the market), its parts are.
+      const mixHull = typeof deps.catalog().mixHull === "function" ? deps.catalog().mixHull(bot, role) : "";
+      const acceptStyled = mixHull
+        ? (rung) => Boolean(rung) && costOf(rung) - priceOf(rung.hullTypeID) <= CATALOG_CAPS[role]
+        : accept;
+      const styled = typeof deps.catalog().styledPick === "function" ? deps.catalog().styledPick(bot, role, { accept: acceptStyled }) : null;
+      // A hull of a maker the corporation does not fly is never restocked.
+      const offMaker = Boolean(current && typeof deps.catalog().hullAllowed === "function" && !deps.catalog().hullAllowed(bot, role, current.hullTypeID));
+      const offMix = Boolean(mixHull && styled && current && positive(styled.hullTypeID) !== positive(current.hullTypeID));
+      if (current && !offMaker && !offMix && (!offStyle || !styled)) {
         // Already in one: restock what is missing straight into the hangar
         // (faction and officer parts are often not on the market).
         if (deps.operations().hasRoleShipFit(bot, role, { allowPartialDrones: true })) return null;
@@ -186,6 +200,10 @@ function plan(bot, options = {}) {
   }
   const rung = targetRung(bot, role);
   if (!rung || positive(character.shipTypeID) === positive(rung.hullTypeID)) return null;
+  // Ladder hulls follow the corporation's makers too.
+  try {
+    if (typeof deps.catalog().hullAllowed === "function" && !deps.catalog().hullAllowed(bot, role, rung.hullTypeID)) return null;
+  } catch (_) { /* no style */ }
   // Already flying something as good on the same ladder: leave it.
   const ladder = deps.operations().roleLadder(role, bot) || [];
   const currentIndex = ladder.findIndex((entry) => positive(entry.hullTypeID) === positive(character.shipTypeID));

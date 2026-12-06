@@ -16,6 +16,7 @@ import * as alliances from "./view-alliances.js";
 import * as history from "./view-history.js";
 import * as world from "./view-world.js";
 import * as killmails from "./view-killmails.js";
+import * as story from "./view-story.js";
 import * as brain from "./view-brain.js";
 import * as economy from "./view-economy.js";
 import * as industry from "./view-industry.js";
@@ -26,11 +27,12 @@ import * as settings from "./view-settings.js";
 import * as guide from "./view-guide.js";
 import { PAGE_TOPICS } from "./guide-content.js";
 
-const VIEWS = { activity, corporations, industry, alliances, fleets, reputation, history, world, killmails, brain, economy, director, performance, processes, settings, guide };
+const VIEWS = { story, activity, corporations, industry, alliances, fleets, reputation, history, world, killmails, brain, economy, director, performance, processes, settings, guide };
 export const NAV = [
   { view: "activity", label: "Activity", icon: "activity", key: "a", group: "Monitor" },
   { view: "world", label: "World", icon: "world", key: "w", group: "Monitor" },
   { view: "killmails", label: "Killmails", icon: "target", key: "k", group: "Monitor" },
+  { view: "story", label: "Story", icon: "history", key: "y", group: "Monitor" },
   { view: "history", label: "History", icon: "history", key: "h", group: "Monitor" },
   { view: "brain", label: "Brain", icon: "brain", key: "b", group: "Monitor" },
   { view: "economy", label: "War economy", icon: "target", key: "e", group: "Monitor" },
@@ -47,7 +49,7 @@ export const NAV = [
 ];
 const TITLES = Object.fromEntries(NAV.map((item) => [item.view, item.label]));
 // Old hashes from earlier dashboards keep working.
-const ALIASES = { help: "guide", docs: "guide", overview: "activity", pilots: "activity", operations: "history", priorities: "corporations", systems: "world", fleet: "fleets", karma: "reputation", alliance: "alliances", grievances: "reputation", wars: "reputation", territory: "world/territory", wormholes: "world/wormholes", wormhole: "world/wormholes", killboard: "killmails", kills: "killmails", ai: "brain", llm: "brain", chat: "brain", live: "processes", tree: "processes" };
+const ALIASES = { help: "guide", docs: "guide", overview: "activity", pilots: "activity", operations: "history", priorities: "corporations", systems: "world", fleet: "fleets", karma: "reputation", alliance: "alliances", grievances: "reputation", wars: "reputation", territory: "world/territory", wormholes: "world/wormholes", wormhole: "world/wormholes", killboard: "killmails", kills: "killmails", ai: "brain", llm: "brain", chat: "brain", live: "processes", tree: "processes", news: "story", timeline: "story" };
 const TREND_POINTS = 40;
 
 export const store = {

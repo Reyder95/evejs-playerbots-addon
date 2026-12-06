@@ -24,6 +24,11 @@ const DEFAULT_MAX_STARTUP_RESTART_ATTEMPTS = 3;
 // Playerbots: a step spends most of its slot waiting (saves, round trips), so
 // 64 slots run ~4x the steps of 16 at little CPU cost.
 const DEFAULT_MAX_CONCURRENT_DISPATCH = 64;
+// Playerbots: refused requests are retried, and a longer queue only made
+// requests wait longer, so the default stays at 256.
+const DEFAULT_MAX_PENDING = 256;
+const MIN_MAX_PENDING = 64;
+const MAX_MAX_PENDING = 8192;
 const DEFAULT_LEASE_RENEW_INTERVAL_MS = 10_000;
 // Three flush attempts can each spend two SQLite busy-timeout windows
 // journaling and applying the write. Reserve this much time for execution
@@ -289,13 +294,20 @@ function createDurableScheduler(options = {}) {
     if (typeof restartTimer.unref === "function") restartTimer.unref();
   }
 
+  const configuredMaxPending = Math.max(
+    MIN_MAX_PENDING,
+    Math.min(
+      MAX_MAX_PENDING,
+      positiveInteger(process.env.EVEJS_SCHEDULER_MAX_PENDING, DEFAULT_MAX_PENDING),
+    ),
+  );
+  const maxPending = positiveInteger(options.maxPending, configuredMaxPending);
+
   const client = orderedProcessClientFactory({
     authorityName: "scheduler",
     workerPath: path.join(__dirname, "durableSchedulerProcess.worker.js"),
     env: childEnvironment,
-    // Playerbots: 64 bot steps at once, each renewing its lease, filled the
-    // default 256 and refused new schedules (AUTHORITY_OVERLOADED).
-    maxPending: options.maxPending || Math.max(64, Math.min(8192, Number(process.env.EVEJS_SCHEDULER_MAX_PENDING) || 256)),
+    maxPending,
     requestTimeoutMs,
     startupTimeoutMs: positiveInteger(
       options.startupTimeoutMs,

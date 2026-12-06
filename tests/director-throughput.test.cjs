@@ -23,11 +23,32 @@ test("director: a batch that spent its time waiting does not throttle the next",
   assert.ok(ids.length >= 16, `planned ${ids.length}`);
 });
 
-test("director: server lag halves the batch, never below 10", () => {
+test("director: above the floor, server lag halves the batch, never below 10", () => {
   const planner = createPlanner({ random: () => 0.5 });
-  const calm = createPlanner({ random: () => 0.5 }).plan(snapshot()).length;
-  const busy = planner.plan(snapshot({ load: { eventLoopP95Ms: 5_000 } })).length;
+  const calm = createPlanner({ random: () => 0.5 }).plan(snapshot({ working: 1000 })).length;
+  const busy = planner.plan(snapshot({ working: 1000, load: { eventLoopP95Ms: 5_000 } })).length;
   assert.ok(busy <= Math.ceil(calm / 2) && busy >= 10, `calm ${calm} busy ${busy}`);
+});
+
+test("director: below the floor, lag does not throttle and the shortfall fills within 10 minutes", () => {
+  const auto = { enabled: true, lagMs: 100, latenessMs: 60_000, floor: 2514 };
+  const planner = createPlanner({ random: () => 0.5 });
+  let working = 236;
+  let ticks = 0;
+  const idle = Array.from({ length: 3000 }, (_, i) => ({ id: i + 1, specialty: "mining", corporationID: 10 }));
+  while (working < 2514 && ticks < 200) {
+    ticks += 1;
+    const ids = planner.plan(snapshot({ now: 1_000_000 + ticks * 5_000, working, idle: idle.slice(working),
+      autoscale: auto, load: { eventLoopP95Ms: 1_200 }, lastBatchMs: 90_000 }));
+    working += ids.length;
+  }
+  assert.ok(working >= 2514, `working ${working} after ${ticks} ticks`);
+  assert.ok(ticks * 5 <= 10 * 60 + 5, `filled in ${ticks * 5} s`);
+  assert.ok(planner.status().floorShortfall >= 0);
+  // Lag three times the limit still halves the batch below the floor.
+  const calm = createPlanner({ random: () => 0.5 }).plan(snapshot({ now: 2_000_000, working: 300, idle: idle.slice(300), autoscale: auto, load: { eventLoopP95Ms: 1_200 } })).length;
+  const swamped = createPlanner({ random: () => 0.5 }).plan(snapshot({ now: 2_000_000, working: 300, idle: idle.slice(300), autoscale: auto, load: { eventLoopP95Ms: 8_000 } })).length;
+  assert.ok(swamped < calm, `swamped ${swamped} vs calm ${calm}`);
 });
 
 test("director: the corporation with fewer pilots working goes first", () => {
@@ -63,4 +84,38 @@ test("threat sighting: weak or alone flees a big ship; an outgunning fleet engag
   assert.equal(sighting.decide({ ...base, dangerous: false }), "watch");
   assert.equal(sighting.decide({ ...base, threatSize: 1, botSize: 3, friendlyStrength: 0 }), "engage");
   assert.equal(sighting.decide({ ...base, threatSize: 1, botSize: 3, isFighter: false }), "watch");
+});
+
+test("director: the per-system crowding limit applies only where a player could see", () => {
+  const source = require("node:fs").readFileSync(path.join(dir, "playerBotDirectorRuntime.js"), "utf8");
+  assert.match(source, /\(!crowdingWatched \|\| crowdingWatched\.has\(systemID\)\)/);
+  assert.match(source, /const postCapacitySystemCount = \(overSystemLimit \|\| !assignment\) && residentOverLimit \? residentCount : 0;/);
+});
+
+test("director: a pilot with nothing found gets a job from its own trade", () => {
+  const source = require("node:fs").readFileSync(path.join(dir, "playerBotDirectorRuntime.js"), "utf8");
+  assert.match(source, /security: \["combat"\], piracy: \["combat"\]/);
+  // Made jobs, spread by pilot ID; exploration held to a share of the roster.
+  assert.match(source, /const made = fighter \? \["escort"\] : \["gather", "explore", "escort"\];/);
+  assert.match(source, /specialtyKey === "mining" \? ownKinds/);
+  assert.match(source, /exploration\.activeTrips\(\) < Math\.ceil\(roster \* fallbackExploreShare\(\)\)/);
+  assert.match(source, /chooseExploration\(bot, \{ ordered: true \}\)/);
+  assert.doesNotMatch(source, /trade: \["trade", "mining"\]/, "no mining fallback for other trades");
+  assert.match(source, /tryWorkKind\(kind, bot, \{ autonomous: true \}, fallbackContext\)/);
+});
+
+test("director: a PI pilot with no colony site near looks wider, then takes a made job", () => {
+  const source = require("node:fs").readFileSync(path.join(dir, "playerBotDirectorRuntime.js"), "utf8");
+  assert.match(source, /const COLONY_WIDE_SEARCH_HOPS = 12;/);
+  assert.match(source, /if \(!colonyPlan && widerHops > colonySearchHops && now - wideMissAt > COLONY_WIDE_RETRY_MS\)/);
+  assert.match(source, /if \(picked && picked\.kind === "colony" && colonyQueueReason\) picked = null;/);
+});
+
+test("director: stuck upgrades end, off-hours pilots are offered below the floor", () => {
+  const fs = require("node:fs");
+  const ops = fs.readFileSync(path.join(dir, "playerBotOperationRuntime.js"), "utf8");
+  assert.match(ops, /if \(!previous\) return block\(operation, "blocked", `Missing skills/);
+  assert.match(ops, /No room in the hold for cargo \$\{typeID\}; flying without the rest\./);
+  const proc = fs.readFileSync(path.join(dir, "playerBotDirectorProcessRuntime.js"), "utf8");
+  assert.match(proc, /const shortfall = minWorking\(bots\.length\) - working\.size;/);
 });

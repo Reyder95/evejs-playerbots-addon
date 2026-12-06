@@ -22,6 +22,9 @@ const MIN_PER_TICK = 10;
 // Up to 1,440 jobs a minute (25,000 pilots within the 15-minute fill); a slow
 // last batch halves the next one.
 const MAX_PER_TICK = 120;
+// Below the floor, the missing pilots are sent to work within this time
+// whatever the lag (Indra, 2026-12-06: make SURE the floor holds).
+const FLOOR_FILL_SECONDS = 10 * 60;
 const BASE_RETRY_MS = 90_000;
 const MAX_RETRY_MS = 30 * 60_000;
 const SKIP_RETRY_MS = 30_000;
@@ -50,8 +53,10 @@ function createPlanner(options = {}) {
   const inFlight = new Map(); // id -> plannedAt
   const history = []; // { at, outcome, kind, reason }
   let cap = null;
+  let lastScale = null;
   let lastSnapshot = null;
   let lastPlan = { at: 0, size: 0, perTick: 0 };
+  let lastFloor = 0;
   let ticks = 0;
 
   function entry(id) {
@@ -71,9 +76,33 @@ function createPlanner(options = {}) {
     // Dashboard settings: Lag limit and Cap floor.
     const lagHigh = positive(snapshot.lagLimitMs) || LAG_HIGH_MS;
     const lagLow = Math.round(lagHigh * 0.4);
-    const floor = Math.min(maxOnline, positive(snapshot.capFloor) || MIN_CAP);
+    // Under the autoscale its own floor (autoscale.floor, 500 by default)
+    // replaces the Cap floor setting, so the cap can come down to what the
+    // server keeps up with.
+    const autoFloor = snapshot.autoscale && snapshot.autoscale.enabled ? positive(snapshot.autoscale.floor) : 0;
+    const floor = Math.min(maxOnline, autoFloor || positive(snapshot.capFloor) || MIN_CAP);
+    lastFloor = floor;
+    const auto = snapshot.autoscale && snapshot.autoscale.enabled ? snapshot.autoscale : null;
     if (ticks % CAP_EVERY === 0) {
-      if (load.pauseLowPriorityWork === true || lag > lagHigh) {
+      if (auto) {
+        // As many pilots as the server keeps up with (Indra, 2026-12-05):
+        // players feel no lag (event loop p95 under autoscale.lagMs) and bot
+        // jobs start on time (lateness under autoscale.latenessMs). Either
+        // one failing cuts the cap below what is working now; both well
+        // inside lets it grow.
+        // Late jobs count only while the game thread is busy too: with the
+        // event loop idle, lateness comes from elsewhere (the scheduler's own
+        // queue), and cutting pilots does not help; the first live night cut
+        // the cap to its floor that way while the server sat 70% idle.
+        const lateness = Number(snapshot.latenessMs) || 0;
+        const busy = lag > auto.lagMs * 0.5;
+        const over = load.pauseLowPriorityWork === true || lag > auto.lagMs || (busy && lateness > auto.latenessMs);
+        const under = !busy;
+        const working = positive(snapshot.working);
+        if (over) cap = Math.max(floor, Math.floor(Math.min(cap, working || cap) * 0.9));
+        else if (under) cap = Math.ceil(cap * 1.1) + 20;
+        lastScale = { at: Number(snapshot.now) || Date.now(), lag, lateness, over, under };
+      } else if (load.pauseLowPriorityWork === true || lag > lagHigh) {
         cap = Math.max(floor, Math.floor(cap * 0.9));
       } else if (lag < lagLow) {
         cap = Math.ceil(cap * 1.1) + 20;
@@ -142,7 +171,25 @@ function createPlanner(options = {}) {
     if (lag > lagHigh) perTick = Math.min(perTick, Math.max(MIN_PER_TICK, Math.floor(perTick / 2)));
     const lastMs = Number(snapshot.lastBatchMs) || 0;
     if (lastMs > 60_000) perTick = Math.min(perTick, Math.max(MIN_PER_TICK, Math.floor(perTick / 2)));
-    lastPlan = { at: now, size: 0, perTick, headroom, ready: ready.length };
+    // The floor holds: below it, the lag throttles above do not apply and the
+    // shortfall is filled within FLOOR_FILL_SECONDS. Pilots out of sight work
+    // on paper, so this costs little; the CPU limit is the cap above the floor.
+    const shortfall = Math.max(0, Math.min(lastFloor, limit) - positive(snapshot.working));
+    if (shortfall > 0) {
+      // Paced on the whole floor, so the last pilots come as fast as the first.
+      // Paced on the hit rate too: most tries come back with nothing or are
+      // passed over (live 2026-12-06: 1 in 4 assigned), so the batch grows
+      // until the floor fills in FLOOR_FILL_SECONDS.
+      const tried = history.length;
+      const hits = history.filter((item) => item.outcome === "assigned").length;
+      const hitRate = tried >= 40 ? Math.max(0.15, hits / tried) : 1;
+      const floorPace = Math.ceil(Math.min(lastFloor, limit) / Math.max(1, FLOOR_FILL_SECONDS / tickSeconds) / hitRate);
+      perTick = Math.min(ready.length, MAX_PER_TICK, Math.max(perTick, MIN_PER_TICK, Math.min(shortfall, floorPace)));
+      // A server in real trouble (tick lag three times the limit) still
+      // halves the batch: players notice that lag before an empty system.
+      if (lag > lagHigh * 3) perTick = Math.min(perTick, Math.max(MIN_PER_TICK, Math.floor(perTick / 2)));
+    }
+    lastPlan = { at: now, size: 0, perTick, headroom, ready: ready.length, shortfall };
     if (perTick <= 0) return [];
 
     const chosen = [];
@@ -262,10 +309,12 @@ function createPlanner(options = {}) {
     return {
       ticks,
       cap,
+      scale: lastScale,
       perTick: lastPlan.perTick || 0,
       readyIdle: lastPlan.ready || 0,
       headroom: lastPlan.headroom || 0,
       lastPlanSize: lastPlan.size || 0,
+      floorShortfall: lastPlan.shortfall || 0,
       inFlight: inFlight.size,
       urgent: urgent.size,
       backingOff,

@@ -299,6 +299,125 @@ function getSovereigntyThreatReason(state) {
   return "";
 }
 
+
+// Paper sov work (Indra, 2026-12-06: capture on paper out of sight). Where
+// no player is within a jump, a sovereignty pilot in the target system runs
+// its Entosis capture through the game's own capture authorities, without a
+// loaded system: the same warm-up, scoring and completion rules, one
+// strontium per five-minute cycle from the ship's cargo, and the system's
+// capture ticked each minute as a scene tick would. A player coming near
+// stops the paper link (progress kept) and the pilot flies it live.
+const PAPER_CYCLE_MS = 5 * 60_000;
+
+function paperCaptureApi(operation) {
+  if (operation.objectiveKind === "neutral-hub") {
+    const state = require("../sovereignty/sovCaptureState");
+    return { register: state.registerEntosisWarmup, begin: state.beginEntosisScoring, stop: state.stopEntosisScoring,
+      options: { solarSystemID: Number(operation.systemID), targetID: Number(operation.targetID) } };
+  }
+  const state = require("../sovereignty/sovCampaignState");
+  return { register: state.registerCommandNodeEntosisWarmup, begin: state.beginCommandNodeEntosisScoring, stop: state.stopCommandNodeEntosisScoring,
+    options: { nodeID: Number(operation.nodeID), campaignEpoch: operation.campaignEpoch } };
+}
+
+function stopPaperScoring(operation, now = Date.now()) {
+  const paper = operation.paperScoring;
+  if (!paper) return;
+  try {
+    const api = paperCaptureApi(operation);
+    if (typeof api.stop === "function") api.stop({ ...api.options, linkID: paper.linkID, allianceID: paper.allianceID, nowMs: now });
+  } catch (_) { /* the link lapses with its runtime */ }
+  delete operation.paperScoring;
+}
+
+// A paper capture that cannot go on: missing kit sends the pilot home to
+// restock (out of sight it never undocks a live ship just to fail); a refusal
+// by the capture authority is retried on paper.
+function paperFail(operation, kit, message, { withdraw = false } = {}) {
+  stopPaperScoring(operation);
+  if (withdraw) {
+    operation.withdrawRequested = true;
+    operation.withdrawReason = `${message} Returning to restock.`;
+    operation.stage = "return";
+    kit.record(operation, operation.withdrawReason);
+    kit.save(operation);
+    return { delayMs: 15_000 };
+  }
+  operation.stage = "paper-scoring";
+  return kit.block(operation, "holding", message);
+}
+
+async function paperScoring(operation, bot, kit, character) {
+  const systemID = Number(operation.systemID) || 0;
+  let simulate = false;
+  try { simulate = require("./playerBotFidelityRuntime").shouldSimulate(systemID, { characterID: bot.characterID }); } catch (_) { simulate = false; }
+  if (!simulate || Number(character.solarSystemID) !== systemID) {
+    if (operation.stage === "scoring" && !operation.paperScoring) return null;
+    if (operation.paperScoring || operation.stage === "paper-scoring") {
+      stopPaperScoring(operation);
+      operation.stage = "node";
+      kit.record(operation, "A player came near; the capture continues live (the paper progress is kept by the game).");
+      kit.save(operation);
+      return { delayMs: 5_000 };
+    }
+    return null;
+  }
+  const now = Date.now();
+  const isInitialClaim = operation.objectiveKind === "neutral-hub";
+  const current = isInitialClaim ? getNeutralHubState(operation) : getCampaignAndNode(operation);
+  if (isInitialClaim ? current.status !== "neutral" : (!current.projection || !current.node)) {
+    stopPaperScoring(operation, now);
+    operation.stage = "return";
+    operation.withdrawRequested = true;
+    operation.withdrawReason = isInitialClaim && current.status === "claimed"
+      ? `Neutral Hub ${operation.targetID} capture is complete for alliance ${operation.allianceID} (on paper); returning to station.`
+      : isInitialClaim
+        ? `Neutral Sovereignty Hub ${operation.targetID} is no longer available; returning to station.`
+        : `Campaign command node ${operation.nodeID} is no longer active; returning to station.`;
+    kit.record(operation, operation.withdrawReason);
+    kit.save(operation);
+    return { delayMs: 15_000 };
+  }
+  const itemStore = require("../inventory/itemStore");
+  const shipID = Number(character.shipID) || 0;
+  const fitted = shipID ? itemStore.listCharacterItems(bot.characterID, { locationID: shipID }) : [];
+  const link = fitted.find((item) => Number(item.typeID) === ENTOSIS_LINK_TYPE_ID && Number(item.flagID) >= 27 && Number(item.flagID) <= 34);
+  if (!link) return paperFail(operation, kit, `The active ship has no fitted Entosis Link I (${ENTOSIS_LINK_TYPE_ID}).`, { withdraw: true });
+  const allianceID = Number(operation.allianceID || character.allianceID) || 0;
+  const api = paperCaptureApi(operation);
+  if (typeof api.register !== "function" || typeof api.begin !== "function") return null;
+  const call = (fn) => fn({ ...api.options, linkID: Number(link.itemID), allianceID, nowMs: now });
+  const burn = () => require("../../space/modules/entosisLinkRuntime")
+    .consumeEntosisStrontium(null, { characterID: Number(bot.characterID), itemID: shipID }, operation.paperScoring, now);
+  if (!operation.paperScoring || Number(operation.paperScoring.linkID) !== Number(link.itemID)) {
+    const fuel = itemStore.listCharacterItems(bot.characterID, { locationID: shipID, flagID: itemStore.ITEM_FLAGS.CARGO_HOLD })
+      .filter((item) => Number(item.typeID) === STRONTIUM_TYPE_ID)
+      .reduce((total, item) => total + Math.max(0, Number(item.stacksize ?? item.quantity) || 0), 0);
+    if (fuel < 2) return paperFail(operation, kit, `The Entosis Link needs Strontium Clathrates in the ship cargo; ${fuel} unit(s) remain.`, { withdraw: true });
+    const registered = call(api.register);
+    if (!registered || registered.success === false) return paperFail(operation, kit, `The capture authority refused the Entosis warm-up: ${registered && registered.errorMsg || "no answer"}.`);
+    operation.paperScoring = { linkID: Number(link.itemID), allianceID, registeredAt: now, scoringAt: 0, nextFuelAt: now };
+    operation.stage = "paper-scoring";
+    operation.linkModuleID = Number(link.itemID);
+    kit.record(operation, `Out of sight: Entosis Link on ${isInitialClaim ? `neutral Sovereignty Hub ${operation.targetID}` : `command node ${operation.nodeID}`} on paper; the first five-minute cycle is warm-up.`);
+  }
+  const paper = operation.paperScoring;
+  if (now >= Number(paper.nextFuelAt)) {
+    const fuel = burn();
+    if (!fuel || fuel.success === false) return paperFail(operation, kit, `The Entosis Link ran out of Strontium Clathrates (${fuel && fuel.errorMsg || "none left"}).`, { withdraw: true });
+    paper.nextFuelAt = now + PAPER_CYCLE_MS;
+  }
+  if (!paper.scoringAt && now - Number(paper.registeredAt) >= PAPER_CYCLE_MS) {
+    const begun = call(api.begin);
+    if (!begun || begun.success === false) return paperFail(operation, kit, `The capture authority refused scoring: ${begun && begun.errorMsg || "no answer"}.`);
+    paper.scoringAt = now;
+    kit.record(operation, "Warm-up done; the paper Entosis link is scoring.");
+  }
+  try { require("../../space/modules/entosisLinkRuntime").tickSovereigntyCaptureForScene({ systemID }, now); } catch (_) { /* the next minute ticks again */ }
+  kit.save(operation);
+  return { delayMs: 60_000 };
+}
+
 async function advanceSovereignty(operation, bot, kit) {
   const space = kit.space;
   const character = readSovCharacterRecord(bot.characterID);
@@ -354,6 +473,18 @@ async function advanceSovereignty(operation, bot, kit) {
     operation.routeTaskID = null;
     operation.arrivedAtMs = Date.now();
     kit.save(operation);
+  }
+
+  if (operation.paperScoring && (operation.withdrawRequested || operation.stage === "return")) {
+    stopPaperScoring(operation);
+    if (operation.stage === "paper-scoring") operation.stage = "return";
+    kit.save(operation);
+  }
+  // A live capture whose players left goes on paper too (same link, so the
+  // capture authority counts it once).
+  if (["node", "paper-scoring", "scoring"].includes(operation.stage) && !operation.withdrawRequested) {
+    const paper = await paperScoring(operation, bot, kit, character);
+    if (paper) return paper;
   }
 
   if (operation.stage === "node") {
@@ -546,6 +677,7 @@ function startOperation(botQuery, suppliedObjective = null, options = {}) {
 }
 
 module.exports = {
+  _paper: { paperScoring, stopPaperScoring },
   findClaimedObjective,
   advanceSovereignty,
   findCampaignObjective,

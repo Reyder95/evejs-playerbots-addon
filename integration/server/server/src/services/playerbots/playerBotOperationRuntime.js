@@ -2251,6 +2251,13 @@ async function sellMiningOutput(operation, bot, stationID = operation.homeStatio
 // Progression ladder: each rung is bought, assembled, boarded and fitted with
 // the pilot's own ISK. The previous hull stays in the hangar.
 const SHIP_LADDER = Object.freeze({
+  // Explorers fly Sisters of EVE hulls with both analyzers and a probe
+  // launcher: the Astero, then the Stratios with earnings. Rungs whose names
+  // do not resolve in the static data are skipped.
+  exploration: [
+    { name: "Astero", hullTypeID: "Astero", moduleTypeIDs: ["Core Probe Launcher I", "Relic Analyzer I", "Data Analyzer I"], minBalance: 90_000_000 },
+    { name: "Stratios", hullTypeID: "Stratios", moduleTypeIDs: ["Core Probe Launcher I", "Relic Analyzer I", "Data Analyzer I"], minBalance: 350_000_000, minEarnedProfit: 150_000_000 },
+  ],
   mining: [
     { name: "Venture", hullTypeID: 32880, moduleTypeIDs: [483, 483], minBalance: 600_000 },
     // Only pilots trained in Mining Barge climb to the Procurer.
@@ -2554,10 +2561,38 @@ function listShipLadderItemDemand() {
   return [...demand].map(([typeID, perFit]) => ({ typeID, perFit }));
 }
 
+// Asked for every candidate fit of every pilot the director weighs: the
+// answer is kept per fit and pilot until the pilot's skills change, which was
+// 5 GB of garbage an hour. It keeps a fingerprint of the pilot's skills, not
+// the skill map: the game replaces every pilot's map whenever anyone's skills
+// change, and holding the old maps kept them all alive.
+const rungUseCache = new WeakMap(); // rung -> Map(characterID -> { print, ok })
 function canUseRung(bot, rung) {
+  const id = Number(bot && bot.characterID) || 0;
+  let print = null;
+  try {
+    const skillState = require("../skills/skillState");
+    const map = skillState.getCachedCharacterSkillMap ? skillState.getCachedCharacterSkillMap(id) : null;
+    print = map ? require("./playerBotFitResources").skillPrint(map) : null;
+  } catch (_) { print = null; }
+  const perRung = print && rung && typeof rung === "object" ? rungUseCache.get(rung) : null;
+  const hit = perRung && perRung.get(id);
+  if (hit && hit.print === print) return hit.ok;
   const ammoIDs = typeof fitDoctrines === "function" && fitDoctrines() ? fitDoctrines().ammunitionTypeIDs(rung) : [];
-  return [rung.hullTypeID, ...(rung.moduleTypeIDs || []), ...(rung.droneTypeIDs || []), ...(rung.fighterTypeIDs || []), ...ammoIDs]
-    .every((typeID) => hasSkills(bot, requiredSkillsForType(typeID)));
+  const ok = [rung.hullTypeID, ...(rung.moduleTypeIDs || []), ...(rung.droneTypeIDs || []), ...(rung.fighterTypeIDs || []), ...ammoIDs]
+    .every((typeID) => hasSkills(bot, requiredSkillsForType(typeID))) && fitsResources(bot, rung);
+  if (print && rung && typeof rung === "object") {
+    let rows = perRung;
+    if (!rows) { rows = new Map(); rungUseCache.set(rung, rows); }
+    if (rows.size > 8_000) rows.clear();
+    rows.set(id, { print, ok });
+  }
+  return ok;
+}
+
+// Loaded on first use (tests load this runtime with a fixed set of modules).
+function fitsResources(bot, rung) {
+  return require("./playerBotFitResources").fitsResources(bot, rung);
 }
 
 function hasSkills(bot, requiredSkills = []) {
@@ -2793,9 +2828,27 @@ function jobSizeStep(bot, role) {
   return best ? best.rung : null;
 }
 
+// Whether a fighter may fly a hull under its corporation's ship style (the
+// makers it names; any maker when it names none).
+function styleAllowsHull(bot, role, typeID) {
+  if (role !== "security" && role !== "piracy") return true;
+  try { return require("./playerBotFitCatalogRuntime").hullAllowed(bot, role, typeID) !== false; } catch (_) { return true; }
+}
+
+// The switch to the corporation's makers is spread over a day
+// (playerBotCorpShipStylesRuntime.switchDue).
+function offMakerSwitchDue(bot) {
+  try { return require("./playerBotCorpShipStylesRuntime").switchDue(bot.characterID) === true; } catch (_) { return true; }
+}
+
 function nextShipUpgrade(bot, role = "mining", options = {}) {
   const character = getCharacterRecord(bot.characterID) || {};
   const currentHull = Number(character.shipTypeID) || 0;
+  // A fighter in another maker's hull buys its corporation's style: the
+  // biggest styled fit it can fly and afford. It never restocks the old one.
+  if ((role === "security" || role === "piracy") && currentHull && typeof styleAllowsHull === "function" && !styleAllowsHull(bot, role, currentHull)) {
+    return doctrineStep(bot, role, 0, false, { maxTier: 5, styledOnly: true });
+  }
   // A community fit from GM outfitting is kept: it is restocked, never traded
   // down for a ladder hull.
   let catalogRung = null;
@@ -2831,9 +2884,9 @@ function nextShipUpgrade(bot, role = "mining", options = {}) {
     return canUseRung(bot, catalogRung) ? { ...catalogRung, replenishOnly: true } : null;
   }
   const roleRungs = roleLadder(role, bot);
-  const ladder = typeof fitDoctrines === "function" && fitDoctrines()
+  const ladder = (typeof fitDoctrines === "function" && fitDoctrines()
     ? fitDoctrines().selectPilotLadder(roleRungs, bot, role, currentHull)
-    : roleRungs;
+    : roleRungs).filter((rung) => typeof styleAllowsHull !== "function" || styleAllowsHull(bot, role, rung.hullTypeID));
   let currentIndex = ladder.findIndex((rung) => rung.hullTypeID === currentHull);
   // Combat pilots move onto the doctrine at a tier above their ladder hull.
   if (combatRole && options.skipDoctrine !== true) {
@@ -3154,6 +3207,11 @@ function hasRoleShipFit(bot, role, options = {}) {
   // A fleet command ship (Orca, Rorqual) is a mining ship for every purpose.
   if (role === "mining" && hasRoleShipFit(bot, "mining-command", options)) return true;
   const character = getCharacterRecord(bot && bot.characterID) || {};
+  // Docked, a fighter in a hull its corporation's style does not name is not
+  // fit: it rearms into the style. In space it fights with what it has.
+  if (options.ignoreStyle !== true && Number(character.stationID || character.structureID) > 0 &&
+      typeof styleAllowsHull === "function" && !styleAllowsHull(bot, role, character.shipTypeID) &&
+      offMakerSwitchDue(bot)) return false;
   const candidateRungs = (typeof matchingRoleRungs === "function"
     ? matchingRoleRungs(bot, role, character.shipTypeID)
     : (SHIP_LADDER[role] || []).map(resolveShipLadderRung).filter((entry) => entry && Number(entry.hullTypeID) === Number(character.shipTypeID)))
@@ -3424,6 +3482,44 @@ function boardShip(bot, hullItem) {
   return { shipID: Number(character.shipID) || Number(hullItem.itemID) };
 }
 
+// A combat pilot docked without a working combat ship boards one from its
+// hangar here: fitted ships only, biggest hull first (a mining ship, hauler,
+// shuttle or capsule never counts). Each tried ship is checked with the
+// role's fit check; a ship that fails it is left and the pilot returns to the
+// one it was in. Returns the boarded ship's item ID, or 0.
+function boardHangarCombatShip(bot, role, stationID) {
+  const station = normalizePositiveInteger(stationID);
+  if (!bot || !station) return 0;
+  const itemStore = require("../inventory/itemStore");
+  const registry = require("../inventory/itemTypeRegistry");
+  const jobHull = require("./playerBotJobHullRuntime");
+  const character = getCharacterRecord(bot.characterID) || {};
+  const previousID = normalizePositiveInteger(character.shipID);
+  let hangar = [];
+  try { hangar = getInventory().listHangar(bot, station); } catch (_) { hangar = []; }
+  const candidates = hangar
+    .filter((item) => Number(item.singleton) > 0 && normalizePositiveInteger(item.itemID) !== previousID)
+    .filter((item) => Number((registry.resolveItemByTypeID(Number(item.typeID)) || {}).categoryID) === 6)
+    .map((item) => ({ item, size: jobHull.hullSize(item.typeID) }))
+    .filter(({ size }) => size > 0)
+    .filter(({ item }) => styleAllowsHull(bot, role, item.typeID))
+    .filter(({ item }) => itemStore.listCharacterItems(bot.characterID, { locationID: Number(item.itemID) })
+      .some((part) => Number(part.flagID) >= 27 && Number(part.flagID) <= 34))
+    .sort((a, b) => b.size - a.size || Number(b.item.itemID) - Number(a.item.itemID))
+    .slice(0, 4);
+  for (const { item } of candidates) {
+    const result = boardShip(bot, item);
+    if (!result || result.error) continue;
+    if (hasRoleShipFit(bot, role)) {
+      require("../../utils/logger").info(`[PlayerBots] ${bot.characterName} boarded combat ship ${item.itemID} from the hangar at ${station}.`);
+      return normalizePositiveInteger(item.itemID);
+    }
+    const back = previousID ? itemStore.findItemById(previousID) : null;
+    if (back) boardShip(bot, back);
+  }
+  return 0;
+}
+
 // Preserve a usable mining ship when an older upgrade lacks required skills.
 function deferUpgradeForSkills(operation, bot) {
   const inventory = getInventory();
@@ -3438,7 +3534,9 @@ function deferUpgradeForSkills(operation, bot) {
     const previous = previousItem && Number(previousItem.ownerID) === Number(bot.characterID)
       ? previousItem
       : usable[0];
-    if (!previous) return block(operation, "holding", `Missing skills for ${operation.name}; no saved working ship is available to resume.`);
+    // No ship to go back to: the upgrade ends (it held the pilot for good
+    // before); the upgrade cooldown keeps it from being picked straight again.
+    if (!previous) return block(operation, "blocked", `Missing skills for ${operation.name}; no saved working ship is available to resume.`);
     const boarded = boardShip(bot, previous);
     if (boarded.error) return block(operation, "holding", `Missing skills for ${operation.name}; could not return to the Venture: ${boarded.error}.`);
   }
@@ -4103,10 +4201,20 @@ async function advanceUpgrade(operation, bot) {
       for (const stack of inventory.listHangar(bot, operation.marketStationID, typeID)) {
         if (!missing) break;
         const loaded = inventory.loadToCargo(bot, stack.itemID, missing);
-        if (!loaded.success) return failFit("holding", `Could not load required cargo ${typeID}: ${loaded.message}`);
+        if (!loaded.success) {
+          // A full hold (live 2026-12-06: 0 m³ free) held the pilot for good:
+          // it flies with what it has; the charges stay in the hangar.
+          if (inventory.getCargoBayFree(bot) < 1) {
+            record(operation, `No room in the hold for cargo ${typeID}; flying without the rest.`);
+            missing = 0;
+            break;
+          }
+          return failFit("holding", `Could not load required cargo ${typeID}: ${loaded.message}`);
+        }
         missing -= Number(loaded.moved) || 0;
       }
       const have = inventory.countCargo(bot, typeID);
+      if (have < count && inventory.getCargoBayFree(bot) < 1) continue;
       if (have < count) {
         // Short of charges or spares: a pilot flies with a partial load
         // (a quarter of the plan or more) instead of waiting on the market
@@ -4144,6 +4252,14 @@ async function advanceUpgrade(operation, bot) {
               // read again: try on the next step before retiring the fit.
               return failFit("holding", `GM assistance plugged in ${shortage === "cpu" ? "CPU" : "powergrid"} implants; module ${typeID} is tried again next step.`);
             }
+          }
+          if (!retried && shortage) {
+            // Too much for this pilot's skills: the same fit with plain
+            // modules on the same hull (Indra, 2026-12-05: plain fits when the
+            // original does not fit CPU/PG either).
+            let twin = null;
+            try { twin = require("./playerBotFitCatalogRuntime").usePlain(bot, operation.hullTypeID); } catch (_) { twin = null; }
+            if (twin) return failFit("blocked", `Could not online required module ${typeID} (${shortage} short); the pilot refits with the plain-module twin.`);
           }
           if (!retried && shortage) {
             // Too much for the hull even with every skill (and implants with
@@ -4307,7 +4423,9 @@ function startSavedFitting(botQuery, fittingID, requesterSession, requestedMaxSp
   if (!numericFittingID) return { success: false, message: "Send a saved fitting ID or fitting link." };
 
   const fittingStore = require("../../_secondary/fitting/fittingStore");
-  const saved = fittingStore.findFittingByID(numericFittingID);
+  // options.record: a fitting linked in chat (ship DNA), already checked by
+  // the caller; it has no saved-fitting owner.
+  const saved = options.record || fittingStore.findFittingByID(numericFittingID);
   if (!saved) return { success: false, message: `Saved fitting ${numericFittingID} was not found.` };
   const requesterID = Number(requesterSession && (requesterSession.characterID || requesterSession.charid)) || 0;
   const requesterCorpID = Number(requesterSession && (requesterSession.corporationID || requesterSession.corpid)) || 0;
@@ -4322,7 +4440,7 @@ function startSavedFitting(botQuery, fittingID, requesterSession, requestedMaxSp
     Number(botCorp && botCorp.allianceID) || 0,
     Number(fittingStore.COMMUNITY_FITTING_CORP) || 0,
   ].filter((id) => id > 0));
-  if (!allowedOwnerIDs.has(Number(saved.ownerID))) {
+  if (!options.record && !allowedOwnerIDs.has(Number(saved.ownerID))) {
     return { success: false, message: "That fitting is not public and is not owned by you, your corporation, or your alliance." };
   }
 
@@ -4340,6 +4458,14 @@ function startSavedFitting(botQuery, fittingID, requesterSession, requestedMaxSp
     return { success: false, message: `${bot.characterName} is missing trained skills required by ${saved.name}; no items were bought or moved.` };
   }
 
+  // A fleet commander's fit: the corporation helps pay, as for doctrine ships.
+  if (options.corpHelp === true) {
+    try {
+      const protectedFloor = require("./playerBotProvisioningRuntime").DEFAULT_STARTING_CAPITAL;
+      const cost = Number(require("./playerBotGmOutfitRuntime").costOf({ ...rung, name: saved.name })) || 0;
+      if (cost > 0) issueCorpShipFunds(bot, cost + protectedFloor);
+    } catch (_) { /* the pilot pays what it can */ }
+  }
   const balance = Number(require("../account/walletState").getCharacterWallet(bot.characterID)?.balance) || 0;
   const protectedCapital = require("./playerBotProvisioningRuntime").DEFAULT_STARTING_CAPITAL;
   const spendable = Math.max(0, balance - protectedCapital);
@@ -6509,7 +6635,9 @@ function startTradeRun(botQuery, plan = null) {
     })),
     autonomous: true,
     ...(run.deal ? { deal: { ...run.deal } } : {}),
+    ...(run.stock ? { stock: { ...run.stock } } : {}),
   });
+  if (operation.stock) record(operation, `Corporation stock haul: fit ships and parts for corporation ${operation.stock.corporationID}'s headquarters ${operation.hubStationID}.`);
   if (operation.deal) record(operation, `Trade deal order ${operation.deal.orderID}: this run is a delivery to corporation ${operation.deal.buyer}'s headquarters, with an escort where one can be found.`);
   record(operation, `Trade run: buying ${operation.items.length} kind(s) of goods at ${operation.sourceStationID} for the hub ${operation.hubStationID}; spend limit ${operation.maxSpend.toFixed(2)} ISK.`);
   saveOperation(operation);
@@ -6631,6 +6759,7 @@ function startAllianceCourier(botQuery, contractID, options = {}) {
   const operation = baseOperation("alliance-courier", bot, {
     stage: "accept",
     contractID: Number(selected.contract.contractID),
+    convoyValue: (() => { try { return require("./playerBotConvoyRuntime").valueOf(selected.contract.contractID); } catch (_) { return 0; } })(),
     startStationID: Number(selected.contract.startStationID),
     endStationID: Number(selected.contract.endStationID),
     wrapItemID: Number(selected.contract.plasticWrapItemID) || null,
@@ -6894,7 +7023,9 @@ function startCombat(botQuery, mode = "security", options = {}) {
       return { success: false, message: route && route.message || `No route is available to system ${patrolSystemID}.` };
     }
     patrolTarget = { success: true, stationID: normalizePositiveInteger(options.patrolStationID), systemID: patrolSystemID,
-      hops: route.hops, risk: route.risk, mode: "belt" };
+      hops: route.hops, risk: route.risk, mode: "belt",
+      // Defending a structure: the patrol holds on its grid.
+      ...(normalizePositiveInteger(options.patrolStructureID) ? { patrolEntityID: normalizePositiveInteger(options.patrolStructureID) } : {}) };
     if (normalizedMode === "gate-camp") {
       // Camp one of the system's stargates, spread across pilots.
       const gates = (worldData.getStargatesForSystem(patrolSystemID) || [])
@@ -8299,6 +8430,7 @@ module.exports = {
   },
   _testing: {
     canUseRung,
+    fitsResources,
     advanceMining,
     sellMiningOutput,
     pickBelt,
@@ -8386,6 +8518,8 @@ module.exports = {
   archiveSupersededOperationRecord: archiveSupersededOperation,
   getDashboardOperationsForCharacters,
   boardShip,
+  boardHangarCombatShip,
+  corpShipAllowance,
   boardSpareShip,
   shelterCapsule,
   nextShipUpgrade,

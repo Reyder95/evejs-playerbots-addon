@@ -14,8 +14,8 @@
 // EVEJS_PLAYER_BOTS_LIVE_MAX_HEAP_PERCENT, and recovers back up to the
 // configured ceiling once load drops. Systems already live are kept while they
 // still qualify, so bots do not flip between live and paper.
-// Off by default (0) unless EVEJS_PLAYER_BOTS_LIVE_BUDGET or dashboard
-// liveBudget is raised above 0 (only a player's area is live).
+// Off unless EVEJS_PLAYER_BOTS_LIVE_BUDGET (or the dashboard's liveBudget) is
+// set above 0: only a player's area is live.
 
 const { monitorEventLoopDelay } = require("node:perf_hooks");
 const v8 = require("node:v8");

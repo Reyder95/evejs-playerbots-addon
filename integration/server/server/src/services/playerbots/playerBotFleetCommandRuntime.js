@@ -845,7 +845,7 @@ function formEscortFleets(active, taken, settings) {
     const corporationID = positive(operation.corporationID);
     const commanderID = positive(operation.characterID);
     // Super haulers always; any hauler on a trade deal delivery.
-    if (!corporationID || taken.has(commanderID) || (!isSuperHauler(commanderID) && !operation.deal)) continue;
+    if (!corporationID || taken.has(commanderID) || (!isSuperHauler(commanderID) && !operation.deal && !(Number(operation.convoyValue) > 0))) continue;
     const character = readCharacter(commanderID);
     if (!positive(character.stationID || character.structureID)) continue;
     // Unseen, the haul goes on paper (quiet travel); an escort would keep it live.
@@ -853,7 +853,14 @@ function formEscortFleets(active, taken, settings) {
     const bot = getBot(commanderID);
     if (!bot || !availableForFleet(bot)) continue;
     taken.add(commanderID);
-    const chosen = escortRecruits(corporationID, positive(character.solarSystemID), taken).slice(0, settings.size - 1);
+    // Freight convoys: the escort grows with the cargo's value; cheap runs
+    // fly alone (Indra, 2026-12-06).
+    const value = Number(operation.convoyValue) || 0;
+    const wanted = operation.kind === "alliance-courier" && value > 0
+      ? (value < 300_000_000 ? 0 : value < 1_000_000_000 ? 2 : value < 3_000_000_000 ? 4 : settings.size - 1)
+      : settings.size - 1;
+    if (wanted <= 0) { taken.delete(commanderID); continue; }
+    const chosen = escortRecruits(corporationID, positive(character.solarSystemID), taken).slice(0, Math.min(wanted, settings.size - 1));
     if (!chosen.length) continue;
     for (const entry of chosen) taken.add(positive(entry.bot.characterID));
     formBotFleet({ fleetType: "escort", corporationID, place: positive(character.solarSystemID) }, bot, chosen);
@@ -2302,6 +2309,13 @@ function weaponReach(bot, shipID) {
   return best;
 }
 
+const DRY_WEAPON_RETRY_MS = 60_000;
+const RELOAD_WAIT_MS = 12_000;
+const dryWeaponsUntil = new Map(); // weapon itemID -> ms
+function loadedChargeOf(bot, shipID, item) {
+  try { return Boolean(deps.fitting().getLoadedChargeByFlag(positive(bot.characterID), shipID, item.flagID)); } catch (_) { return true; }
+}
+
 let dogma = null;
 function fireWeapons(bot, attached, targetID, mode = null) {
   const target = attached && attached.scene ? attached.scene.getEntityByID(targetID) : null;
@@ -2319,11 +2333,29 @@ function fireWeapons(bot, attached, targetID, mode = null) {
   const active = entity.activeModuleEffects instanceof Map ? entity.activeModuleEffects : new Map();
   if (!dogma) dogma = new (require("../dogma/dogmaService"))();
   let firing = 0;
+  let reloadTried = false;
+  let reloading = 0;
   for (const { item, effect } of weapons) {
     const running = active.get(Number(item.itemID));
     if (running) {
       firing += 1;
       continue;
+    }
+    // Guns and launchers fire charges: an empty one is loaded from the hold
+    // first; with nothing to load it is left alone for a minute instead of
+    // being triggered dry every step (the drones fight on).
+    if (Number(dryWeaponsUntil.get(Number(item.itemID)) || 0) > Date.now()) continue;
+    if (!loadedChargeOf(bot, shipID, item)) {
+      if (!reloadTried) {
+        reloadTried = true;
+        try { reloading = Number(require("./playerBotCombatRangeRuntime").loadEmptyWeapons(bot, session, shipID)) || 0; } catch (_) { reloading = 0; }
+      }
+      if (!loadedChargeOf(bot, shipID, item)) {
+        // Loading takes a reload cycle; with nothing in the hold, a minute.
+        dryWeaponsUntil.set(Number(item.itemID), Date.now() + (reloading > 0 ? RELOAD_WAIT_MS : DRY_WEAPON_RETRY_MS));
+        if (dryWeaponsUntil.size > 20_000) dryWeaponsUntil.clear();
+        continue;
+      }
     }
     try {
       dogma.Handle_Activate([Number(item.itemID), effect, targetID, null], session);

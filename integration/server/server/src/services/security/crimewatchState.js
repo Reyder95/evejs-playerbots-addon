@@ -165,6 +165,12 @@ const ASSISTANCE_TIMER_FIELDS = [
   "npcTimerExpiresAtMs",
 ];
 const lastBroadcastTimerSnapshots = new Map();
+// Characters whose timers were last sent to a playerbot actor session. Those
+// have no client and no registry session, so the docked-client pass below
+// skips them (each lookup was a full session scan, on every scene tick).
+const playerBotTimerCharacters = new Set();
+const UNPLACED_TIMER_SYNC_MS = 1_000;
+let lastUnplacedTimerSyncAt = 0;
 const lastBroadcastFlagSnapshots = new Map();
 const lastBroadcastDisapprovalSnapshots = new Map();
 const recentSecurityPenaltyTargets = new Map();
@@ -3225,6 +3231,8 @@ function synchronizeSessionTimerNotifications(scene, session, now = Date.now()) 
     snapshot.disapproval,
   );
 
+  if (session._playerBotActor === true) playerBotTimerCharacters.add(characterID);
+  else playerBotTimerCharacters.delete(characterID);
   rememberTimerSnapshot(characterID, snapshot);
 }
 
@@ -3240,6 +3248,7 @@ function rememberTimerSnapshot(characterID, snapshot) {
     snapshot.disapproval[0] === DISAPPROVAL_TIMER_STATE_IDLE
   ) {
     lastBroadcastTimerSnapshots.delete(characterID);
+    playerBotTimerCharacters.delete(characterID);
   } else {
     lastBroadcastTimerSnapshots.set(characterID, snapshot);
   }
@@ -3360,8 +3369,15 @@ function synchronizeSystemDisapprovalNotifications(scene, now = Date.now()) {
 // sent until then). A pilot who docked with a live criminal timer otherwise
 // stayed "criminal" in the client forever: UndockCriminalConfirm on every
 // undock long after the timer ended (real client, Perimeter, 2026-11-07).
-function synchronizeUnplacedSessionTimerNotifications(now = Date.now()) {
+// Every scene tick asks for this pass; it runs at most once a second for the
+// whole server (timers count in whole seconds on the client).
+function synchronizeUnplacedSessionTimerNotifications(now = Date.now(), options = {}) {
+  if (options.force !== true) {
+    if (now - lastUnplacedTimerSyncAt < UNPLACED_TIMER_SYNC_MS && now >= lastUnplacedTimerSyncAt) return;
+    lastUnplacedTimerSyncAt = now;
+  }
   for (const characterID of [...lastBroadcastTimerSnapshots.keys()]) {
+    if (playerBotTimerCharacters.has(characterID)) continue;
     const session = sessionRegistry.findSessionByCharacterID(characterID);
     if (session && !session._space && typeof session.sendNotification === "function") {
       synchronizeSessionTimerNotifications(null, session, now);
@@ -3383,6 +3399,7 @@ function handleCharacterSessionEnded(characterID, session = null) {
     return;
   }
   lastBroadcastTimerSnapshots.delete(normalizedCharacterID);
+  playerBotTimerCharacters.delete(normalizedCharacterID);
 }
 
 // A session with no scene (docked): its own timers and its system's flags, as a
@@ -5758,6 +5775,8 @@ function resetCrimewatchRuntimeCacheForTests() {
   allLimitedEngagementsHydrated = false;
   systemConcordResponses.clear();
   lastBroadcastTimerSnapshots.clear();
+  playerBotTimerCharacters.clear();
+  lastUnplacedTimerSyncAt = 0;
   lastBroadcastFlagSnapshots.clear();
   lastBroadcastDisapprovalSnapshots.clear();
   recentSecurityPenaltyTargets.clear();

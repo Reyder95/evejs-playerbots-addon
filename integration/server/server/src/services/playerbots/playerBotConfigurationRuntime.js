@@ -33,6 +33,12 @@ function envInteger(name, fallback, minimum, maximum) {
   return Number.isSafeInteger(value) ? Math.max(minimum, Math.min(maximum, value)) : fallback;
 }
 
+// EVEJS_PLAYER_BOTS_LIVING_SHARE (0 to 1) as a percentage; 50 without it.
+function livingShareFromEnv() {
+  const raw = Number(process.env.EVEJS_PLAYER_BOTS_LIVING_SHARE);
+  return Number.isFinite(raw) && raw >= 0 && raw <= 1 ? Math.round(raw * 100) : 50;
+}
+
 function defaults() {
   const rosterTarget = envInteger("EVEJS_PLAYER_BOTS_TARGET", 500, 30, MAX_ROSTER);
   const maxOnline = envInteger("EVEJS_PLAYER_BOTS_MAX_ONLINE", DEFAULT_ONLINE, 1, MAX_ONLINE);
@@ -81,6 +87,9 @@ function defaults() {
     // grows while it stays under 40% of it, never below the floor.
     directorLagLimitMs: envInteger("EVEJS_PLAYER_BOTS_DIRECTOR_LAG_LIMIT_MS", 1000, 100, 10_000),
     directorCapFloor: envInteger("EVEJS_PLAYER_BOTS_DIRECTOR_CAP_FLOOR", 1000, 1, MAX_ROSTER),
+    // The living floor: this share of the roster works at all times (never
+    // under 500, never over Work slots); the autoscale never cuts below it.
+    livingSharePercent: envInteger("EVEJS_PLAYER_BOTS_LIVING_SHARE_PERCENT", livingShareFromEnv(), 0, 100),
     smartAiEnabled: process.env.EVEJS_PLAYER_BOTS_SMART_AI !== "0",
     skillInjectorsEnabled: process.env.EVEJS_PLAYER_BOTS_SKILL_INJECTORS !== "0",
     capitalShipsEnabled: process.env.EVEJS_PLAYER_BOTS_CAPITAL_SHIPS === "1",
@@ -100,6 +109,7 @@ const BOUNDS = Object.freeze({
   liveBudget: [0, MAX_ONLINE],
   directorLagLimitMs: [100, 10_000],
   directorCapFloor: [1, MAX_ROSTER],
+  livingSharePercent: [0, 100],
   rosterSeedBatchSize: [1, ROSTER_SEED_SAFETY_LIMITS.batchSize],
   rosterSeedIntervalMs: [5_000, 5 * 60 * 1000],
   rosterSeedMaxEventLoopP95Ms: [25, ROSTER_SEED_SAFETY_LIMITS.eventLoopP95Ms],

@@ -6,9 +6,17 @@ services:
       timeout: 20s
     environment:
       EVEJS_SERVER_MAX_OLD_SPACE_MB: ${EVEJS_SERVER_MAX_OLD_SPACE_MB:-8192}
+      # EveJS performance (installed with Playerbots): how much of the PC the
+      # server may use, and Node's worker pool for file and crypto work.
+      EVEJS_PERF_MACHINE_SHARE: ${EVEJS_PERF_MACHINE_SHARE:-half}
+      UV_THREADPOOL_SIZE: ${UV_THREADPOOL_SIZE:-4}
       # A large world (thousands of pilots) can take longer than 30 s to recover
       # its save journal at startup; a short lease then expires and it crashes.
       EVEJS_PERSISTENCE_OWNER_LEASE_MS: ${EVEJS_PERSISTENCE_OWNER_LEASE_MS:-900000}
+      # How long a database write waits for another one to finish. EveJS
+      # waits 30 s; a large world's startup save took 32 s once, the
+      # scheduler gave up with "database is locked" and the server stopped.
+      EVEJS_GAMESTORE_BUSY_TIMEOUT_MS: ${EVEJS_GAMESTORE_BUSY_TIMEOUT_MS:-180000}
       EVEJS_PLAYER_BOTS_TARGET: ${EVEJS_PLAYER_BOTS_TARGET:-500}
       EVEJS_PLAYER_BOTS_ROSTER_CEILING: ${EVEJS_PLAYER_BOTS_ROSTER_CEILING:-1500}
       EVEJS_PLAYER_BOTS_ROSTER_SEED_ENABLED: ${EVEJS_PLAYER_BOTS_ROSTER_SEED_ENABLED:-1}
@@ -51,6 +59,9 @@ services:
       EVEJS_PLAYER_BOTS_ENGAGEMENT_FAST_SLOTS: ${EVEJS_PLAYER_BOTS_ENGAGEMENT_FAST_SLOTS:-12}
       EVEJS_PLAYER_BOTS_WILDFIRE: ${EVEJS_PLAYER_BOTS_WILDFIRE:-1}
       EVEJS_PLAYER_BOTS_MARKET_MAKING: ${EVEJS_PLAYER_BOTS_MARKET_MAKING:-1}
+      # Read prices from the database the Docker market daemon actually serves
+      # (its own config), not the host-side default under externalservices.
+      EVEJS_PLAYERBOTS_MARKET_CONFIG: ${EVEJS_PLAYERBOTS_MARKET_CONFIG:-/app/docker/market-server.toml}
       # Corporation recruitment, member limits, corporation income and portraits.
       EVEJS_PLAYER_BOTS_RECRUITMENT_CORPORATION: ${EVEJS_PLAYER_BOTS_RECRUITMENT_CORPORATION:-}
       EVEJS_PLAYER_BOTS_AUTO_RECRUIT_CORPORATION: ${EVEJS_PLAYER_BOTS_AUTO_RECRUIT_CORPORATION:-0}
@@ -123,7 +134,7 @@ services:
       BRAIN_JOB_DECISION_MS: ${BRAIN_JOB_DECISION_MS:-180000}
       BRAIN_MEMORY_FILE: /data/brain-memory.json
       BRAIN_KEEP_ALIVE: ${BRAIN_KEEP_ALIVE:-10m}
-      BRAIN_PAUSE_WHEN_LOADED: ${BRAIN_PAUSE_WHEN_LOADED:-gemma4}
+      BRAIN_PAUSE_WHEN_LOADED: ${BRAIN_PAUSE_WHEN_LOADED:-}
       BRAIN_LINE_TIMEOUT_MS: ${BRAIN_LINE_TIMEOUT_MS:-8000}
       BRAIN_CONCURRENCY: ${BRAIN_CONCURRENCY:-2}
       BRAIN_PULL_MODEL: ${BRAIN_PULL_MODEL:-1}

@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "path": "server/src/services/_shared/guestLists.js",
+  "stockSha256": "54b70eb92e74331f7dd945f5a7ea48f374baa48e941f631d02cdd883f64a7984",
+  "edits": [
+    {
+      "id": "playerbots-listed-station-guests",
+      "find": "  return collectPreferredSessionsByCharacter(\n    sessionRegistry\n      .getSessions()\n      .filter((guestSession) => getSessionStationID(guestSession) === resolvedStationID),\n  )\n",
+      "replace": "  return withListedGuests(\"station\", resolvedStationID, collectPreferredSessionsByCharacter(\n    sessionRegistry\n      .getSessions()\n      .filter((guestSession) => getSessionStationID(guestSession) === resolvedStationID),\n  ))\n"
+    },
+    {
+      "id": "playerbots-listed-structure-guests",
+      "find": "  return collectPreferredSessionsByCharacter(\n    sessionRegistry\n      .getSessions()\n      .filter((guestSession) => getSessionStructureID(guestSession) === resolvedStructureID),\n  )\n",
+      "replace": "  return withListedGuests(\"structure\", resolvedStructureID, collectPreferredSessionsByCharacter(\n    sessionRegistry\n      .getSessions()\n      .filter((guestSession) => getSessionStructureID(guestSession) === resolvedStructureID),\n  ))\n"
+    },
+    {
+      "id": "playerbots-listed-guest-providers",
+      "find": "module.exports = {\n  broadcastStationGuestJoined,\n",
+      "replace": "// Guests without a session (EveJS Playerbots add-on: docked pilots that run\n// as data). A provider answers (kind, locationID) with guests shaped like a\n// session's identity: { characterID, corporationID, allianceID, warFactionID }.\n// A character with a session here is listed from its session.\nconst listedGuestProviders = [];\nfunction addListedGuestProvider(provider) {\n  if (typeof provider === \"function\" && !listedGuestProviders.includes(provider)) {\n    listedGuestProviders.push(provider);\n  }\n}\nfunction withListedGuests(kind, locationID, sessions) {\n  if (!listedGuestProviders.length) {\n    return sessions;\n  }\n  const seen = new Set(sessions.map((session) => buildGuestIdentityTuple(session)[0]));\n  const out = [...sessions];\n  for (const provider of listedGuestProviders) {\n    let guests = [];\n    try {\n      guests = provider(kind, locationID) || [];\n    } catch (error) {\n      guests = [];\n    }\n    for (const guest of guests) {\n      const [characterID] = buildGuestIdentityTuple(guest);\n      if (!characterID || seen.has(characterID)) {\n        continue;\n      }\n      seen.add(characterID);\n      out.push(guest);\n    }\n  }\n  return out;\n}\n\nmodule.exports = {\n  addListedGuestProvider,\n  broadcastStationGuestJoined,\n"
+    }
+  ]
+}

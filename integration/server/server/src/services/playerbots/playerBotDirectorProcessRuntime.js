@@ -46,6 +46,100 @@ function positive(value) {
   return number > 0 ? number : 0;
 }
 
+// Autoscale (Indra, 2026-12-05): as many pilots work as the server keeps up
+// with: player lag (event loop p95) under EVEJS_PLAYER_BOTS_AUTOSCALE_LAG_MS
+// (100) and bot jobs starting within EVEJS_PLAYER_BOTS_AUTOSCALE_LATENESS_MS
+// (60 s) of when they are due. The planner moves the working cap; when work
+// stays over the cap, pilots take turns: the one that has been at its job
+// longest stops (as a player logs off) and rests for REST_MS, and the
+// longest-idle pilots come back first when there is room again. Pilots a
+// player can see, or works with, are never cut. EVEJS_PLAYER_BOTS_AUTOSCALE=0
+// turns it off (the old lag-only cap).
+const REST_MS = 30 * 60_000;
+const CUT_PER_TICK = 10;
+const CUT_AFTER_TICKS = 3;
+const resting = new Map(); // characterID -> until (ms)
+let overCapTicks = 0;
+// The living floor: half the roster works at all times (Indra, 2026-12-06:
+// 500 is nowhere near enough). Half is about the share of pilots inside
+// their play hours at any moment (54% measured with 5,028 pilots), so every
+// pilot awake works and each corporation keeps about half its pilots busy.
+// Docked pilots are data, so working pilots cost little: 1,000 working took
+// 22% of the main thread with 17 real sessions (perf log, 6 Dec). Set
+// the dashboard setting (Settings > Work), EVEJS_PLAYER_BOTS_LIVING_SHARE (0
+// to 1) for its default, or a fixed number with
+// EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR / EVEJS_PLAYER_BOTS_MIN_WORKING.
+const LIVING_SHARE_DEFAULT = 0.5;
+let lastRoster = 0;
+// The share comes from the dashboard setting "Living floor (% of roster)"
+// (livingSharePercent); EVEJS_PLAYER_BOTS_LIVING_SHARE sets its default.
+function livingShare() {
+  let percent = NaN;
+  try { percent = Number(settings().livingSharePercent); } catch (_) { percent = NaN; }
+  if (Number.isFinite(percent) && percent >= 0 && percent <= 100) return percent / 100;
+  const raw = Number(process.env.EVEJS_PLAYER_BOTS_LIVING_SHARE);
+  return Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : LIVING_SHARE_DEFAULT;
+}
+function livingFloor(roster = lastRoster) {
+  return Math.ceil(Math.max(0, Number(roster) || 0) * livingShare());
+}
+function autoscale(roster = lastRoster) {
+  const env = process.env;
+  const number = (name, fallback) => {
+    const value = Number(env[name]);
+    return Number.isFinite(value) && value > 0 ? value : fallback;
+  };
+  return {
+    enabled: String(env.EVEJS_PLAYER_BOTS_AUTOSCALE || "1").trim() !== "0",
+    lagMs: number("EVEJS_PLAYER_BOTS_AUTOSCALE_LAG_MS", 100),
+    latenessMs: number("EVEJS_PLAYER_BOTS_AUTOSCALE_LATENESS_MS", 60_000),
+    floor: number("EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR", Math.max(500, livingFloor(roster))),
+  };
+}
+function minWorking(roster = lastRoster) {
+  const value = Number(process.env.EVEJS_PLAYER_BOTS_MIN_WORKING);
+  return Number.isFinite(value) && value >= 0 ? Math.trunc(value) : Math.max(500, livingFloor(roster));
+}
+
+function isResting(id, now = Date.now()) {
+  const until = Number(resting.get(id)) || 0;
+  if (until && until <= now) resting.delete(id);
+  return until > now;
+}
+// Who stops when work is over the cap: the longest at their job first.
+function pickCuts(entries, { cap, humanControlled, protectedIDs, now }) {
+  const working = new Set(entries.map((entry) => positive(entry.characterID)));
+  if (!cap || working.size <= cap * 1.05) { overCapTicks = 0; return []; }
+  overCapTicks += 1;
+  if (overCapTicks < CUT_AFTER_TICKS) return [];
+  const started = (entry) => {
+    const at = Date.parse(String(entry.work && (entry.work.createdAt || entry.work.startedAt) || ""));
+    return Number.isFinite(at) ? at : now;
+  };
+  const candidates = entries.filter((entry) => {
+    const id = positive(entry.characterID);
+    // Already told to stop (its stop waits for its next step): not again.
+    if (!id || humanControlled.has(id) || protectedIDs.has(id) || isResting(id, now)) return false;
+    const work = entry.work || {};
+    // An installed build or a fleet duty finishes first.
+    if (entry.source === "cycle" && positive(work.jobID)) return false;
+    if (["fleet-duty", "fleet-follow", "fleet-attack"].includes(String(entry.kind))) return false;
+    return !nearPlayer(id);
+  }).sort((a, b) => started(a) - started(b));
+  // Pilots already told to stop still count as working until their stop
+  // lands (at their next step): do not cut others for them.
+  const pending = entries.filter((entry) => isResting(positive(entry.characterID), now)).length;
+  const count = Math.min(CUT_PER_TICK, working.size - pending - cap, candidates.length);
+  const out = [];
+  for (const entry of candidates.slice(0, Math.max(0, count))) {
+    const id = positive(entry.characterID);
+    resting.set(id, now + REST_MS);
+    out.push({ id, source: entry.source, cut: true });
+  }
+  if (resting.size > 30_000) resting.delete(resting.keys().next().value);
+  return out;
+}
+
 function settings() {
   try { return deps.config().getSettings(); } catch (_) { return {}; }
 }
@@ -118,6 +212,20 @@ function send(message) {
   try { state.child.send(message); return true; } catch (error) { state.lastError = `send: ${error.message}`; return false; }
 }
 
+// Jobs a fighter (security, piracy) or sovereignty pilot keeps; anything
+// else it holds is off its job. EVEJS_PLAYER_BOTS_COMBAT_JOBS_ONLY=0 keeps
+// every job.
+const FIGHTER_JOBS = new Set(["combat", "fleet-duty", "fleet-attack", "fleet-follow", "upgrade", "relocate", "gm-outfit",
+  "agent-mission", "hunt", "capital", "local-defense", "gang", "escort"]);
+const SOVEREIGNTY_JOBS = new Set(["sovereignty", "alliance-founding", "upgrade", "relocate", "gm-outfit", "fleet-duty", "fleet-attack", "fleet-follow"]);
+function offJobForFighter(specialty, entry) {
+  if (String(process.env.EVEJS_PLAYER_BOTS_COMBAT_JOBS_ONLY || "1").trim() === "0") return false;
+  const kind = String(entry && entry.kind || "");
+  if (specialty === "security" || specialty === "piracy") return !FIGHTER_JOBS.has(kind);
+  if (specialty === "sovereignty") return !SOVEREIGNTY_JOBS.has(kind);
+  return false;
+}
+
 function buildSnapshot(now = Date.now()) {
   const bots = roster();
   const entries = deps.director().listActiveWorkEntries();
@@ -125,6 +233,12 @@ function buildSnapshot(now = Date.now()) {
   let humanControlled = new Set();
   try { humanControlled = deps.capacity().getHumanControlledBotIDs(bots); } catch (_) { humanControlled = new Set(); }
   const idle = [];
+  const reserve = [];
+  let offHours = 0;
+  let restingCount = 0;
+  const inHours = (id) => {
+    try { const curve = require("./playerBotOnlineCurveRuntime"); return !curve.enabled() || curve.inPlayHours(id); } catch (_) { return true; }
+  };
   const rosterBySpecialty = {};
   const workingBySpecialty = {};
   // Corporations too: work is spread so each corp has a like share of its
@@ -144,7 +258,32 @@ function buildSnapshot(now = Date.now()) {
       continue;
     }
     if (bot.status === "paused" || bot.autonomyPaused === true || humanControlled.has(id)) continue;
-    idle.push({ id, specialty, corporationID: positive(bot.corporationID), ...(nearPlayer(id) ? { near: true } : {}) });
+    const near = nearPlayer(id);
+    // Pilots keep human hours (playerBotOnlineCurveRuntime): outside its
+    // play hours an idle pilot starts nothing new, unless a player is near.
+    if (!near && !inHours(id)) { offHours += 1; reserve.push({ id, specialty, corporationID: positive(bot.corporationID) }); continue; }
+    if (!near && isResting(id, now)) { restingCount += 1; reserve.push({ id, specialty, corporationID: positive(bot.corporationID) }); continue; }
+    idle.push({ id, specialty, corporationID: positive(bot.corporationID), ...(near ? { near: true } : {}) });
+  }
+  // At least the living floor works at all times (half the roster; Indra,
+  // 2026-12-05/06: corporations populated and working when no player is on).
+  // Short of that, pilots outside their play hours or resting from a cut
+  // are called in, from the corporations with the smallest share of their
+  // pilots working first.
+  lastRoster = bots.length;
+  // Counted against working only, not idle pilots too: most idle pilots try
+  // and find nothing (live 2026-12-06: ~2,200 idle, 450 working, none called
+  // in), so the reserve is offered to the director as well, after them.
+  const shortfall = minWorking(bots.length) - working.size;
+  let calledIn = 0;
+  if (shortfall > 0 && reserve.length) {
+    const share = (corp) => (workingByCorp[String(corp)] || 0) / Math.max(1, rosterByCorp[String(corp)] || 1);
+    reserve.sort((a, b) => share(a.corporationID) - share(b.corporationID) || a.id - b.id);
+    for (const pilot of reserve.slice(0, shortfall)) {
+      idle.push({ ...pilot, reserve: true });
+      workingByCorp[String(pilot.corporationID)] = (workingByCorp[String(pilot.corporationID)] || 0) + 1;
+      calledIn += 1;
+    }
   }
   const kinds = {};
   let simulated = 0;
@@ -169,6 +308,32 @@ function buildSnapshot(now = Date.now()) {
     }
   }
   for (const id of holding.keys()) if (!seen.has(id)) holding.delete(id);
+  // Over the autoscale cap for long enough: pilots take turns (pickCuts).
+  const scale = autoscale(bots.length);
+  let cuts = [];
+  if (scale.enabled) {
+    let protectedIDs = new Set();
+    try { protectedIDs = new Set(require("./playerBotSightRuntime").pinnedIDs()); } catch (_) { protectedIDs = new Set(); }
+    try { for (const id of require("./playerBotFleetCommandRuntime").enrolledIDs()) protectedIDs.add(positive(id)); } catch (_) { /* no fleet duty */ }
+    cuts = pickCuts(entries.filter((entry) => !release.some((row) => row.id === positive(entry.characterID))),
+      { cap: positive(state.worker && state.worker.cap), humanControlled, protectedIDs, now });
+    release.push(...cuts);
+  }
+  // Security and piracy pilots fly combat jobs only, sovereignty pilots
+  // sovereignty work only: a mining, hauling, trade or industry job they still
+  // hold (from before) is stopped at once, so the director gives them their
+  // own work (combat pilots without a combat ship go back to headquarters).
+  const specialtyOf = new Map(bots.map((bot) => [positive(bot.characterID), String(bot.specialty || "")]));
+  for (const entry of entries) {
+    if (release.length >= RELEASE_PER_TICK) break;
+    const id = positive(entry.characterID);
+    if (humanControlled.has(id) || !offJobForFighter(specialtyOf.get(id), entry)) continue;
+    if (release.some((row) => row.id === id)) continue;
+    const work = entry.work || {};
+    // An installed build or a cargo already bought finishes first.
+    if (entry.source === "cycle" && positive(work.jobID)) continue;
+    release.push({ id, source: entry.source, offJob: true });
+  }
   // Pilots in space where no player can see them, by job kind: they should
   // be simulated, so these show what still flies for real.
   const unseenInSpace = {};
@@ -184,9 +349,14 @@ function buildSnapshot(now = Date.now()) {
       unseenTotal += 1;
     }
   } catch (_) { /* counted next tick */ }
+  // Kind and stage, so the perf record shows where working pilots sit
+  // (e.g. a thousand upgrades all waiting at the same stage).
+  const stages = {};
   for (const entry of entries) {
     kinds[entry.kind] = (kinds[entry.kind] || 0) + 1;
     if (String(entry.stage || "").startsWith("sim-")) simulated += 1;
+    const stageKey = `${entry.kind}/${entry.stage || "?"}/${(entry.work && entry.work.status) || "?"}`;
+    stages[stageKey] = (stages[stageKey] || 0) + 1;
   }
   let sleeping = 0;
   try { sleeping = deps.space().splitWork().sleeping.size; } catch (_) { sleeping = 0; }
@@ -206,12 +376,15 @@ function buildSnapshot(now = Date.now()) {
     working: working.size,
     online: (() => { try { return deps.space().getConnectedBotCharacterIDs().size; } catch (_) { return 0; } })(),
     lastBatchMs: state.lastBatch ? Number(state.lastBatch.ms) || 0 : 0,
+    latenessMs: (() => { try { return Number(require("./playerBotAutonomyRuntime").stepLatenessMs()) || 0; } catch (_) { return 0; } })(),
+    autoscale: scale,
     idle: autowork ? idle : [],
     rosterBySpecialty,
     workingBySpecialty,
     rosterByCorp,
     workingByCorp,
-    _summary: { roster: bots.length, idle: idle.length, working: working.size, simulated, sleeping, kinds, autowork,
+    _summary: { roster: bots.length, idle: idle.length, offHours, resting: restingCount, cutNow: cuts.length, calledIn, minWorking: minWorking(bots.length), working: working.size, simulated, sleeping, kinds, autowork,
+      stages: Object.fromEntries(Object.entries(stages).sort((a, b) => b[1] - a[1]).slice(0, 20)),
       unseenTotal, unseenInSpace: Object.fromEntries(Object.entries(unseenInSpace).sort((a, b) => b[1] - a[1]).slice(0, 10)),
       holding: seen.size, holdReasons: Object.fromEntries(Object.entries(holdReasons).sort((a, b) => b[1] - a[1]).slice(0, 8)) },
     _release: release,
@@ -301,9 +474,9 @@ function nearPlayer(characterID) {
   }
   if (!nearCache.systems.size) return false;
   try {
-    const characters = require("../character/characterState");
-    const readCharacter = characters.peekCharacterRecord || characters.readSharedCharacterRecord || characters.getCharacterRecord;
-    const record = (typeof readCharacter === "function" ? readCharacter(characterID) : null) || {};
+    const chars = require("../character/characterState");
+    const read = chars.peekCharacterRecord || chars.getCharacterRecord;
+    const record = read(characterID) || {};
     return nearCache.systems.has(positive(record.solarSystemID));
   } catch (_) { return false; }
 }
@@ -432,4 +605,4 @@ function status() {
   };
 }
 
-module.exports = { start, stop, enabled, noteIdle, status, _testing: { state, deps, buildSnapshot, classify, execute, onMessage, skipReason, spawn, tick } };
+module.exports = { start, stop, enabled, noteIdle, status, _testing: { offJobForFighter, pickCuts, resting, autoscale, livingFloor, minWorking, isResting, resetCuts: () => { overCapTicks = 0; resting.clear(); }, state, deps, buildSnapshot, classify, execute, onMessage, skipReason, spawn, tick } };

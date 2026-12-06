@@ -217,6 +217,19 @@ function hasActiveHostiles(corporationID) {
     isHostileCorporation(own, record.aggressorCorporationID, now));
 }
 
+// The corporations this one is hostile to or at war with, most incidents
+// first (for the brain's context).
+function hostilesOf(corporationID, limit = 3) {
+  const own = positive(corporationID);
+  if (!own) return [];
+  const now = Date.now();
+  return Object.values(load().pairs)
+    .filter((record) => record.victimCorporationID === own && (isHostileCorporation(own, record.aggressorCorporationID, now) || record.manual === "war"))
+    .sort((a, b) => (b.total || 0) - (a.total || 0))
+    .slice(0, limit)
+    .map((record) => positive(record.aggressorCorporationID));
+}
+
 function isHostileCharacter(corporationID, characterID) {
   return isHostileCorporation(corporationID, corporationOf(characterID).corporationID);
 }
@@ -288,6 +301,16 @@ async function declareGrievanceWars(bots = [], options = {}) {
   record.hostileUntilMs = Math.max(Number(record.hostileUntilMs) || 0, now + HOSTILE_FOR_MS);
   save();
   deps.logger().info(`[PlayerBots] Corporation ${record.victimCorporationID} declared war ${record.warID} on ${record.aggressorCorporationID} after ${recentIncidents(record, now).length} attacks on its pilots.`);
+  try {
+    const story = require("./playerBotStoryRuntime");
+    const a = corporationName(record.victimCorporationID).name;
+    const b = corporationName(record.aggressorCorporationID).name;
+    story.record({ kind: "war", importance: 3, corporationIDs: [record.victimCorporationID, record.aggressorCorporationID], text: story.told(record.warID, [
+      `${a} has declared war on ${b} after repeated attacks on its pilots.`,
+      `War: ${a} formally declares hostilities against ${b}.`,
+      `${a} says enough is enough; it is now at war with ${b}.`,
+    ]) });
+  } catch (_) { /* the news is a bonus */ }
   return { declared: true, warID: record.warID, declaringCorporationID: record.victimCorporationID, opposingCorporationID: record.aggressorCorporationID };
 }
 
@@ -414,6 +437,15 @@ function runCommand(body = {}) {
   };
 }
 
+// A pilot's grudge (playerBotSocialRuntime): its corporation marks the
+// player's corporation hostile, as the dashboard would.
+function markHostile(corporationID, targetCorporationID) {
+  const current = load().pairs[pairKey(positive(corporationID), positive(targetCorporationID))];
+  if (current && current.manual === "clear") return false;
+  const result = runCommand({ corporationID, targetCorporationID, action: "hostile" });
+  return Boolean(result && result.success);
+}
+
 // Rival wars: bot corporations also declare war freely on rivals (territory
 // neighbours, trade competitors, corps that cost them ships), at most 2 open
 // wars per corporation, each paid from the war treasury as usual.
@@ -483,6 +515,8 @@ function atWar(corporationID, otherCorporationID) {
 }
 
 module.exports = {
+  hostilesOf,
+  markHostile,
   atWar,
   chooseRivals,
   markRivalWar,

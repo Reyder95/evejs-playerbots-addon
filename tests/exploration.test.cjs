@@ -558,3 +558,48 @@ test("exploration is a corporation priority: offered in the dashboard, weighting
   assert.ok(prioritised.exploration > base.exploration, "the priority adds explorers to the mix");
   assert.equal(priorities.PRIORITY_KINDS.exploration[0], "exploration", "and puts exploration work first");
 });
+
+test("exploration: Sisters of EVE ships with analyzers, mostly Asteros", () => {
+  const fs = require("node:fs");
+  const dir = path.join(__dirname, "../integration/server/server/src/services/playerbots");
+  const ops = fs.readFileSync(path.join(dir, "playerBotOperationRuntime.js"), "utf8");
+  assert.match(ops, /exploration: \[\n[^\]]*name: "Astero", hullTypeID: "Astero", moduleTypeIDs: \["Core Probe Launcher I", "Relic Analyzer I", "Data Analyzer I"\]/);
+  assert.match(ops, /name: "Stratios", hullTypeID: "Stratios"/);
+  const gm = fs.readFileSync(path.join(dir, "playerBotGmOutfitRuntime.js"), "utf8");
+  assert.match(gm, /if \(bot\.specialty === "exploration"\) return "exploration";/);
+  assert.match(gm, /role === "exploration"\) \{\n[^\n]*\n\s*index = roll < 70 \? 0 : ladder\.length - 1;/);
+  const director = fs.readFileSync(path.join(dir, "playerBotDirectorRuntime.js"), "utf8");
+  assert.match(director, /const ship = explorationShipStep\(bot, context && context\.operations\);/);
+  assert.match(director, /role: "exploration", rung: hull/);
+});
+
+test("exploration: the right tools open more containers", () => {
+  const { hackChance } = require(path.join(__dirname, "../integration/server/server/src/services/playerbots/playerBotExplorationRuntime.js"))._testing;
+  const levels = { hacking: 3, archaeology: 3, survey: 2 };
+  assert.ok(hackChance(levels, "relic", 1, true) > hackChance(levels, "relic", 1, false));
+  assert.ok(hackChance(levels, "data", 1, false) >= 0.1);
+  assert.ok(hackChance(levels, "data", 1, true) <= 0.95);
+});
+
+test("a pilot given exploration as a made job flies further for a stale scan than an explorer by trade", () => {
+  // Base 1 - 2 - 3 - 5 - 6 (station at 6, four jumps out); nothing to find
+  // but stale scans, and 1 and 2 are taken by other explorers.
+  Object.assign(GATES, { 3: [2, 5], 5: [3, 6], 6: [5] });
+  Object.assign(STATIONS, { 6: 60006 });
+  Object.assign(STATION_SYSTEM, { 60006: 6 });
+  Object.assign(SYSTEMS, { 5: { solarSystemID: 5, security: 0.5, regionID: 10000002 }, 6: { solarSystemID: 6, security: 0.5, regionID: 10000002 } });
+  try {
+    install();
+    pairs = [];
+    instances = {};
+    const { claims } = exploration._testing;
+    claims.set(1, { characterID: 900, corporationID: 77, until: now + 3_600_000 });
+    claims.set(2, { characterID: 901, corporationID: 77, until: now + 3_600_000 });
+    assert.equal(exploration.chooseExploration(scout), null);
+    const made = exploration.chooseExploration({ ...scout, characterID: 5, specialty: "trade" }, { ordered: true });
+    assert.equal(made && made.targetSystemID, 6);
+  } finally {
+    GATES[3] = [2]; delete GATES[5]; delete GATES[6]; delete STATIONS[6]; delete STATION_SYSTEM[60006]; delete SYSTEMS[5]; delete SYSTEMS[6];
+    exploration._testing.reset();
+  }
+});

@@ -15,6 +15,14 @@ const SPEAK_EVERY_MS = 45_000;
 const said = new Map(); // characterID -> ms
 
 const CANNED = Object.freeze({
+  // The brain missed a player's wait: the pilot says it is lagging.
+  late: [
+    "One sec, comms are lagging.",
+    "Hold that thought, I'm getting a lot of noise on comms.",
+    "Sorry, give me a moment, my link is crawling.",
+    "Bear with me, lag on my end.",
+    "Stand by, my comms just stalled.",
+  ],
   aid: [
     "{corp}, I'm tackled in {system}, need help now!",
     "Under attack by {attacker} in {system}, any {corp} in range?",
@@ -40,10 +48,16 @@ const CANNED = Object.freeze({
   ],
   pm: ["{attacker}, can't talk right now, I'm in the middle of something. Try me again in a bit.", "Busy at the moment, {attacker}. Ping me again later.", "o/ {attacker}, give me a few minutes."],
   mention: ["{attacker}, one sec, busy here.", "Heard you, {attacker}. Give me a minute.", "Can't talk right now, {attacker}."],
+  "corp-reply": ["Copy, {attacker}.", "On it, {attacker}.", "Heard you, {attacker}. Give me a minute."],
+  "fleet-reply": ["Copy.", "Roger, {attacker}.", "On it."],
   gloat: ["gf {attacker}, not.", "Enjoy the pod ride, {attacker}.", "Should have stayed docked, {attacker}."],
   salt: ["Enjoy it while it lasts, {attacker}.", "This isn't over, {attacker}.", "Lucky shot. I'll be back."],
   mourn: ["Lost my ship to {attacker} in {system}. Who's up for revenge?", "{attacker} killed me in {system}. Hunt them."],
   warn: ["Hostile {attacker} in {system}. Heads up.", "{attacker} spotted in {system}, watch yourselves."],
+  structure: ["{structure} in {system} is under attack by {attacker}. Everyone undock and form up!", "{attacker} is shooting our {structure} in {system}. All hands, now.",
+    "Structure alarm: {structure}, {system}. Hostile is {attacker}. Get in ships."],
+  "structure-taunt": ["Shooting our {structure}, {attacker}? Bad idea.", "You picked the wrong structure, {attacker}.", "{attacker}, the whole corp is on its way."],
+  "structure-timer": ["{structure} timer in {system} comes out soon. Form up on it.", "Timer on {structure} in {system} is close. Everyone to the grid."],
   // The HQ steward's broadcasts (playerBotHqStewardRuntime); the brain writes
   // them in the corporation's voice when it is live.
   propaganda: [
@@ -87,6 +101,7 @@ function context(bot, extra = {}) {
   let preferredName = "";
   try { preferredName = playerID ? deps.names().preferredName(playerID) : ""; } catch (_) { preferredName = ""; }
   return {
+    ...situation(bot, character),
     name: bot.characterName,
     corp: corporation.tickerName || corporation.corporationName || "corp",
     system: system.solarSystemName || system.name || "here",
@@ -96,7 +111,53 @@ function context(bot, extra = {}) {
     allied,
     specialty: bot.specialty,
     job: extra.operationKind || null,
+    ...self(bot, playerID),
   };
+}
+
+// The pilot's nature, mood, loyalty and what it feels about the player it is
+// talking to (playerBotLifeRuntime).
+function self(bot, playerID) {
+  try {
+    const life = require("./playerBotLifeRuntime");
+    const mine = life.selfOf(bot);
+    const regard = playerID ? life.regard(bot, playerID) : 0;
+    return {
+      nature: mine.nature, loyalty: mine.loyalty, ...(mine.mood ? { mood: mine.mood, lastThought: mine.thought } : {}),
+      ...(playerID ? { feeling: regard >= 0.5 ? "a friend" : regard >= 0.15 ? "you like them" : regard <= -0.5 ? "an enemy you hold a grudge against" : regard <= -0.15 ? "you dislike them" : "no strong feeling" } : {}),
+    };
+  } catch (_) { return {}; }
+}
+
+// What the pilot is flying and doing, its wallet, and what its corporation
+// is up to: the brain's context for every line (each bot speaks from its
+// own situation).
+function situation(bot, character) {
+  const out = {};
+  try {
+    const ship = require("../inventory/itemTypeRegistry").resolveItemByTypeID(positive(character.shipTypeID)) || {};
+    if (ship.name) out.ship = String(ship.name);
+  } catch (_) { /* no ship name */ }
+  try {
+    const stationID = positive(character.stationID || character.structureID);
+    const station = stationID ? (deps.worldData().getStationByID(stationID) || deps.worldData().getStructureByID(stationID) || {}) : null;
+    out.where = station ? `docked at ${station.stationName || station.itemName || "a station"}` : "in space";
+  } catch (_) { /* unknown */ }
+  try {
+    const balance = Number(require("../account/walletState").getCharacterWallet(positive(bot.characterID))?.balance) || 0;
+    out.wallet = balance < 5e6 ? "nearly broke" : balance < 1e8 ? "getting by" : balance < 1e9 ? "comfortable" : "rich";
+  } catch (_) { /* no wallet */ }
+  const corporationID = positive(character.corporationID || bot.corporationID);
+  try {
+    const orders = (require("./playerBotCorpOrdersRuntime").ordersFor([corporationID]) || {})[corporationID] || [];
+    if (orders.length) out.orders = orders.map((order) => order.text).join("; ").slice(0, 200);
+  } catch (_) { /* no orders */ }
+  try {
+    const enemies = require("./playerBotGrievanceRuntime").hostilesOf(corporationID, 3)
+      .map((id) => String((deps.corporations().getCorporationRecord(id) || {}).corporationName || "")).filter(Boolean);
+    if (enemies.length) out.enemies = enemies.join(", ");
+  } catch (_) { /* no grudges */ }
+  return out;
 }
 
 function fill(template, values) {
@@ -112,9 +173,19 @@ function canned(kind, values, seed) {
 // channel (options.corp, or options.corpOnly for corp chat alone).
 // The last bot lines and their outcome, for /playerbots test diag.
 const recent = [];
+// Every outcome counted since start (said, said but nobody's client got it,
+// and each reason a line was not said), for the perf record.
+const outcomes = new Map();
 function remember(entry) {
   recent.push({ at: Date.now(), ...entry });
   if (recent.length > 40) recent.shift();
+  const key = entry.ok ? (Number(entry.heardBy) > 0 ? "said" : "said, no client got it") : String(entry.error || "failed").slice(0, 80);
+  outcomes.set(key, (outcomes.get(key) || 0) + 1);
+  if (outcomes.size > 64) outcomes.delete(outcomes.keys().next().value);
+}
+function chatStats() {
+  return { outcomes: Object.fromEntries(outcomes), last: recent.slice(-5).map((row) => ({ at: new Date(row.at).toISOString(), kind: row.kind, ok: row.ok,
+    heardBy: row.heardBy || 0, error: row.error || undefined })) };
 }
 
 // Players read chat over the XMPP chat server. A player's own message is
@@ -143,6 +214,12 @@ function localRoomName(session) {
   return (session && session._playerBotLocalRoom) || "";
 }
 
+const spokeInLocal = new Map(); // characterID -> { roomName, at }
+function hasSpokenIn(characterID, roomName) {
+  const row = spokeInLocal.get(positive(characterID));
+  return Boolean(row && row.roomName === String(roomName || ""));
+}
+
 function speak(bot, text, options = {}) {
   const message = String(text || "").replace(/\s+/g, " ").trim().slice(0, /showinfo:/.test(String(text || "")) ? 400 : 200);
   if (!message) return false;
@@ -159,7 +236,12 @@ function speak(bot, text, options = {}) {
   if (!options.corpOnly) {
     try { deps.chatHub().joinLocalChannel(session); } catch (_) { /* already a member */ }
     deps.chatHub().broadcastLocalMessage(session, message);
-    heardBy += deliverToRoom(localRoomName(session), characterID, message);
+    const roomName = localRoomName(session);
+    heardBy += deliverToRoom(roomName, characterID, message);
+    // In delayed Local a docked bot is listed once it has spoken, as a
+    // player is (playerBotSpaceRuntime.syncListedPresence).
+    spokeInLocal.set(characterID, { roomName, at: Date.now() });
+    if (spokeInLocal.size > 20_000) spokeInLocal.delete(spokeInLocal.keys().next().value);
   }
   if (options.corp || options.corpOnly) {
     try {
@@ -242,7 +324,7 @@ function audienceNow() {
 
 function audience(bot, kind, options = {}) {
   // A player who spoke to the bot is reading.
-  if (options.room || ["pm", "reply", "mention"].includes(kind)) return { local: true, corp: true };
+  if (options.room || ["pm", "reply", "mention", "corp-reply", "fleet-reply"].includes(kind)) return { local: true, corp: true };
   const seen = audienceNow();
   let systemID = 0;
   try { systemID = positive((deps.characters().getCharacterRecord(positive(bot.characterID)) || {}).solarSystemID); } catch (_) { systemID = 0; }
@@ -304,8 +386,21 @@ async function say(bot, kind, values, options = {}) {
   let text = kind === "brain" && values && values.text ? String(values.text) : null;
   // While the brain is paused (another model owns the GPU) bots use their
   // built-in lines without asking.
+  let asked = false;
   if (!text && !deps.brain().paused()) {
+    asked = true;
     try { text = await deps.brain().requestLine(bot, kind, values); } catch (_) { text = null; }
+  }
+  // The brain was asked for an answer a player is waiting on and missed the
+  // wait (Indra, 2026-12-05): the bot says it is lagging, the brain is noted
+  // late (log, dashboard) and bots use their own lines until it answers on
+  // time again.
+  let replyKinds = null;
+  try { replyKinds = deps.brain().REPLY_KINDS; } catch (_) { replyKinds = null; }
+  if (!text && asked && replyKinds && replyKinds.has(String(kind)) && kind !== "interpret" && kind !== "reply") {
+    try { deps.brain().noteLate(bot, kind); } catch (_) { /* noted next time */ }
+    text = canned("late", values, id + Date.now() / 60_000);
+    remember({ ok: false, kind, name: bot.characterName, error: "the brain was late; said so and switched to built-in lines" });
   }
   // Chiming in on local talk needs the brain's words; a stock line would not
   // match what the player said.
@@ -375,6 +470,13 @@ function onPrivateMessage(bot, details = {}) {
   return say(bot, "pm", { ...context(bot, { attackerCharacterID: details.authorCharacterID }), heard: String(details.message || "").slice(0, 200) }, { room: details.roomName });
 }
 
+// A player named this bot in corp or fleet chat: it answers there.
+function onRoomMessage(bot, details = {}) {
+  said.delete(positive(bot.characterID));
+  const kind = details.kind === "fleet-reply" ? "fleet-reply" : "corp-reply";
+  return say(bot, kind, { ...context(bot, { attackerCharacterID: details.authorCharacterID }), heard: String(details.message || "").slice(0, 200), room: details.roomName }, { room: details.roomName });
+}
+
 // A player named this bot in local: it answers even outside the reply limit.
 function onMentioned(bot, details = {}) {
   said.delete(positive(bot.characterID));
@@ -403,6 +505,40 @@ function onLoss(bot, details = {}) {
   });
 }
 
+// The corporation's structure is under attack: an alarm in corp chat, then a
+// word for the attacker in local when this pilot is there to say it.
+const structureStories = new Map(); // structure name + corp -> last story (ms)
+function onStructureAttacked(bot, details = {}) {
+  const values = { ...context(bot, details), structure: String(details.structure || "our structure").slice(0, 60) };
+  // News: a structure under attack, once an hour each.
+  try {
+    const key = `${positive(bot.corporationID)}:${values.structure}`;
+    if (Date.now() - Number(structureStories.get(key) || 0) > 60 * 60_000) {
+      structureStories.set(key, Date.now());
+      if (structureStories.size > 500) structureStories.delete(structureStories.keys().next().value);
+      const story = require("./playerBotStoryRuntime");
+      const corp = String((require("../corporation/corporationState").getCorporationRecord(positive(bot.corporationID)) || {}).corporationName || "A corporation");
+      const systemID = positive((deps.characters().getCharacterRecord(positive(bot.characterID)) || {}).solarSystemID);
+      story.record({ kind: "structure", importance: 2, systemID, corporationIDs: [positive(bot.corporationID)], text: story.told(Date.now() / 60_000, [
+        `${corp}'s ${values.structure} is under attack; its pilots are scrambling to defend it.`,
+        `Shots fired at ${values.structure}: ${corp} calls its pilots home.`,
+        `${corp} reports an assault on ${values.structure}.`,
+      ]) });
+    }
+  } catch (_) { /* the news is a bonus */ }
+  said.delete(positive(bot.characterID));
+  return say(bot, "structure", values, { corpOnly: true, withLocation: true }).then(() => {
+    said.delete(positive(bot.characterID));
+    return say(bot, "structure-taunt", values);
+  });
+}
+
+// A reinforcement timer comes out soon: form up.
+function onStructureTimer(bot, details = {}) {
+  said.delete(positive(bot.characterID));
+  return say(bot, "structure-timer", { ...context(bot, details), structure: String(details.structure || "our structure").slice(0, 60) }, { corpOnly: true });
+}
+
 // Corp chat warning about a hostile near corp space.
 function onSighting(bot, details = {}) {
   return say(bot, "warn", context(bot, { attackerCharacterID: details.playerCharacterID, systemID: details.systemID }), { corpOnly: true });
@@ -416,6 +552,10 @@ function announceBrainState(online, bots) {
 }
 
 module.exports = {
+  hasSpokenIn,
+  onRoomMessage,
+  onStructureAttacked,
+  onStructureTimer,
   CANNED,
   locationLink,
   announceBrainState,
@@ -430,5 +570,6 @@ module.exports = {
   say,
   speak,
   deliverToRoom,
+  chatStats,
   _testing: { canned, context, fill, said, deps, recent, sayNow, speak, trimSalute, cries, audience, lastSalute, resetAudience() { audienceCache = null; } },
 };

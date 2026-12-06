@@ -14,6 +14,11 @@ function positiveID(value) {
 
 function isAssignedCourierContract(contract, identity = {}) {
   if (!contract || Number(contract.type) !== 3 || Number(contract.status) !== 0) return false;
+  // Public freight contracts of the pilot's corporation or alliance
+  // (playerBotConvoyRuntime) are its to take too, for freighter pilots.
+  if (identity.hauler === true) {
+    try { if (require("./playerBotConvoyRuntime").isConvoyFor(contract, identity)) return true; } catch (_) { /* assigned only */ }
+  }
   const characterID = positiveID(identity.characterID);
   const corporationID = positiveID(identity.corporationID);
   const allianceID = positiveID(identity.allianceID);
@@ -35,6 +40,7 @@ function getBotIdentity(bot) {
     characterID: positiveID(bot.characterID),
     corporationID,
     allianceID: positiveID(corporation.allianceID || character.allianceID),
+    hauler: String(bot.specialty || "").toLowerCase() === "trade",
   };
 }
 

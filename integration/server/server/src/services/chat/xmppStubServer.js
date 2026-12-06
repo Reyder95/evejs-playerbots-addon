@@ -599,7 +599,32 @@ function parseCharacterId(value) {
   return numeric;
 }
 
+// Which character a chat client belongs to, remembered for a moment
+// (evejs-performance). Loops over the connected clients ask this for every
+// client on every Local move, and each answer searched all sessions. A
+// client's character does not change while it stays connected under the
+// same user name; the answer is checked again after CLIENT_CHARACTER_ID_MS.
+const CLIENT_CHARACTER_ID_MS = 2_000;
+const clientCharacterIdCache = new WeakMap();
 function getClientCharacterId(client, session = null) {
+  if (session || !client || typeof client !== "object") {
+    return resolveClientCharacterId(client, session);
+  }
+  const now = Date.now();
+  const cached = clientCharacterIdCache.get(client);
+  if (cached && cached.userName === client.userName && now - cached.at < CLIENT_CHARACTER_ID_MS && now >= cached.at) {
+    return cached.value;
+  }
+  const value = resolveClientCharacterId(client, null);
+  if (value) {
+    clientCharacterIdCache.set(client, { value, userName: client.userName, at: now });
+  } else {
+    clientCharacterIdCache.delete(client);
+  }
+  return value;
+}
+
+function resolveClientCharacterId(client, session = null) {
   const matchedSession = session || findSessionForClient(client);
   if (
     matchedSession &&
@@ -1489,11 +1514,19 @@ function buildRoomPresenceXml(roomJid, charId, recipient, options = {}) {
 }
 
 function getPlayerBotCharacterIDsForLocalRoom(roomName) {
-  return chatRuntime
+  const ids = chatRuntime
     .getVisibleLocalSessions(roomName)
     .filter((session) => session && session._playerBotActor === true)
     .map((session) => getCharacterIDForSession(session))
     .filter((characterID) => characterID > 0);
+  // Docked playerbots with no session (data pilots) are listed too.
+  try {
+    const listed = require("../playerbots/playerBotSpaceRuntime").listedLocalPilots(roomName);
+    if (listed.length) return [...new Set([...ids, ...listed])];
+  } catch {
+    // Without the playerbot runtime only sessions are listed.
+  }
+  return ids;
 }
 
 function getPlayerBotScopedRoomNames(session) {
@@ -2644,6 +2677,24 @@ function joinClientToRoom(client, session, charId, roomName) {
 }
 
 
+// Joins a player's connected chat clients to a room, as if they had joined
+// it themselves (EveJS Playerbots: the Galactic News channel, once per
+// player; they can leave it).
+function joinCharacterToRoom(session, roomName) {
+  const charId = Number(session && session.characterID || 0);
+  if (!charId || !roomName) {
+    return false;
+  }
+  let joined = false;
+  for (const client of connectedClients) {
+    if (getClientCharacterId(client) !== charId) {
+      continue;
+    }
+    joined = joinClientToRoom(client, session, charId, roomName) || joined;
+  }
+  return joined;
+}
+
 function moveSessionToCurrentLocalRoom(session) {
   if (!session) {
     return false;
@@ -3696,6 +3747,7 @@ function handleSocket(socket) {
 }
 
 module.exports = {
+  joinCharacterToRoom,
   broadcastPlayerBotScopedPresence,
   broadcastPlayerBotLocalMessage,
   broadcastPlayerBotLocalPresence,

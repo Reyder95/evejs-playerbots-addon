@@ -100,6 +100,11 @@ async function postWithRetry(path, body, attempts = 3) {
   throw lastError || new Error("addon process is stopping");
 }
 
+// A refused or dropped connection (fetch failed), not an answer from the server.
+function isUnreachable(error) {
+  return /fetch failed|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET|socket hang up/i.test(String(error && (error.message + " " + (error.cause && error.cause.code || "")) || ""));
+}
+
 async function runCycle() {
   // Settings are advisory for the driver. If the API is temporarily throttling
   // or unavailable, keep the last known values and still ask whether a cycle
@@ -107,7 +112,9 @@ async function runCycle() {
   try {
     await syncRuntimeSettings();
   } catch (error) {
-    log("WARN", `could not refresh runtime settings (${error.message}); keeping current values`);
+    // The game server down or still starting is the usual cause; the cycle
+    // request below reports it.
+    if (!isUnreachable(error)) log("WARN", `could not refresh runtime settings (${error.message}); keeping current values`);
   }
   let cycle;
   try {
@@ -277,7 +284,10 @@ async function main() {
       if (stopping) break;
       failureCount += 1;
       const backoff = Math.min(60_000, 1_000 * (2 ** Math.min(failureCount, 6)));
-      log("WARN", `cycle driver request failed (${error.message}); retrying in ${Math.ceil(backoff / 1000)}s`);
+      log("WARN", isUnreachable(error)
+        ? `game server not reachable at ${API_URL} (${error.message}); it is stopped or still starting. Retrying in ${Math.ceil(backoff / 1000)}s. ` +
+          "If the server is up, restart it with the playerbots override (FastRebuild.bat or RebuildPlayerbots.bat), not compose.yaml alone."
+        : `cycle driver request failed (${error.message}); retrying in ${Math.ceil(backoff / 1000)}s`);
       await wait(backoff);
     }
   }

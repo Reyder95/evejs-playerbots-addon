@@ -195,3 +195,31 @@ test("filetimes convert to wall-clock milliseconds", () => {
   assert.equal(training._testing.filetimeToMs(toFiletime(NOW)), NOW);
   assert.equal(training._testing.filetimeToMs(null), 0);
 });
+
+test("merge with provisioning: trimming never drops a skill the pilot trains or plans to train", () => {
+  const fs = require("node:fs");
+  const vm = require("node:vm");
+  const Module = require("node:module");
+  const file = path.join(__dirname, "../integration/server/server/src/services/playerbots/playerBotProvisioningRuntime.js");
+  const mocks = {
+    "../../gameStore/tableRepository": { createTableRepository: () => ({ ensureTable() {}, read: () => ({ success: false }) }) },
+    "../../utils/logger": { info() {}, warn() {} },
+    "./playerBotConfigurationRuntime": { getSettings: () => ({ skillInjectorsEnabled: false }) },
+    "../character/characterState": { peekCharacterRecord: () => ({ shipID: 0, shipTypeID: 0 }) },
+    "../fitting/liveFittingState": { getFittedModuleItems: () => [] },
+    "./playerBotOperationRuntime": { requiredSkillsForType: () => [] },
+    "./playerBotSkillTrainingRuntime": { getStats: () => ({ enabled: true }), planFor: () => [[5, 3], [7, 1]] },
+    "../skills/training/skillQueueRuntime": { getQueueSnapshot: () => ({ queueEntries: [{ trainingTypeID: 9, trainingToLevel: 2 }] }) },
+  };
+  const real = Module.createRequire(file);
+  const fake = (id) => (Object.hasOwn(mocks, id) ? mocks[id] : real(id));
+  const mod = { exports: {} };
+  new vm.Script(Module.wrap(fs.readFileSync(file, "utf8")), { filename: file }).runInThisContext()(mod.exports, fake, mod, file, path.dirname(file));
+  const map = new Map();
+  for (let i = 1; i <= 350; i += 1) map.set(i, { trainedSkillLevel: 5 });
+  let dropped = [];
+  const skills = { getCharacterSkillMap: () => map, removeCharacterSkillTypes: (id, drop) => { dropped = drop; } };
+  const count = mod.exports._testing.trimSkills({ characterID: 10, skillProfileVersion: 22 }, skills, new Map([[1, 5], [2, 5]]));
+  assert.equal(count, 345);
+  for (const kept of [1, 2, 5, 7, 9]) assert.ok(!dropped.includes(kept), `skill ${kept} kept`);
+});

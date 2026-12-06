@@ -744,6 +744,7 @@ const HELP = [
   "/bots corp deposit [corporationID] [status | on | off | auto | deliveries | hangar <1-7>] - deliver completed mining and PI output to the corporation HQ instead of selling it",
   "/bots corp ships [corporationID] [status | set <job> <styles...> | clear [job]] - what kind of ships the corporation flies (set/clear: CEO or staff)",
   "/bots corp voice [corporationID] [show | set <guide text> | clear | forget] - the corporation's brain guide: how its pilots talk and handle danger (set/clear/forget: CEO or staff)",
+  "/bots corp news [corporationID] [status | on | off] - post Galactic News on a player corporation's bulletin board (on/off: CEO or staff)",
   "Omit the corporation ID to use your own corporation. Staff/admin may use any corporation.",
 ].join("\n");
 
@@ -1075,6 +1076,7 @@ const BOTS_HELP_ADDENDUM = [
   "/bots corp ships [corporationID] clear [job] - back to the usual doctrine; /bots corp ships [corporationID] lists the choices",
   "/bots corp voice [corporationID] set <text> - the corporation's brain guide: how pilots talk to each other and strangers, and how they handle danger (CEO or staff; checked by the chat filter)",
   "/bots corp voice [corporationID] [show | clear | forget] - show the guide and what the brain learned; clear the guide; forget the learned lessons (CEO or staff)",
+  "/bots corp news [corporationID] [status | on | off] - Galactic News on the corporation bulletin board: off until the CEO or staff turns it on; a bot member with bulletin rights posts it",
   "/bots corp recall [corporationID] [station|structure <id>] - stop every pilot's work, send them to the corporation HQ, dock and hold (pause) them there",
   "/bots corp work [corporationID] [auto|mine|pi|explore|director] [trips <n>] [station|structure <id>] - release the hold, then start work. auto: planetary pilots set up PI, explorers explore, security/piracy/sovereignty pilots go back to the director, everyone else mines",
   "/bots corp status [corporationID] - pilots docked at the HQ, held, travelling, working (by operation) and idle, plus recall progress",
@@ -1151,6 +1153,18 @@ function commandVoice(corporationID, words, rawText) {
   return `Unknown /bots corp voice action: ${action}. Use show, set, clear or forget.`;
 }
 
+function commandNews(corporationID, words) {
+  const story = require("./playerBotStoryRuntime");
+  const action = String(words[0] || "status").toLowerCase();
+  if (action === "on" || action === "off") return story.setBulletins(corporationID, action === "on").message;
+  if (action === "status" || action === "show") {
+    return story.bulletinsOn(corporationID)
+      ? `Galactic News is posted on corporation ${corporationID}'s bulletin board. Turn it off with /bots corp news ${corporationID} off.`
+      : `Galactic News bulletins are off for corporation ${corporationID}. Turn them on with /bots corp news ${corporationID} on.`;
+  }
+  return `Unknown /bots corp news action: ${action}. Use status, on or off.`;
+}
+
 function handleStyleOrVoice(session, argumentText, reply) {
   const words = String(argumentText || "").trim().split(/\s+/).filter(Boolean);
   const subcommand = String(words.shift() || "").toLowerCase();
@@ -1161,11 +1175,12 @@ function handleStyleOrVoice(session, argumentText, reply) {
     return reply("You can only change your own corporation; staff/admin can change any corporation.");
   }
   const action = String(rest[0] || "").toLowerCase();
-  const changes = ["set", "clear", "forget"].includes(action);
+  const changes = ["set", "clear", "forget", "on", "off"].includes(action);
   if (changes && !canManageHeadquarters(session, corporationID)) {
-    return reply(`Only the CEO or staff can change the corporation's ${subcommand === "ships" ? "ship style" : "brain guide"}.`);
+    return reply(`Only the CEO or staff can change the corporation's ${subcommand === "ships" ? "ship style" : subcommand === "news" ? "Galactic News bulletins" : "brain guide"}.`);
   }
   try {
+    if (subcommand === "news") return reply(commandNews(corporationID, rest));
     return reply(subcommand === "ships" ? commandShips(corporationID, rest) : commandVoice(corporationID, rest, argumentText));
   } catch (error) {
     return reply(`Could not change it: ${error.message}`);
@@ -1175,7 +1190,7 @@ function handleStyleOrVoice(session, argumentText, reply) {
 function handle(session, argumentText, chatHub, options = {}) {
   const replies = state.deps.replies();
   const reply = (message) => replies.handledResult(chatHub, session, options, message);
-  if (/^\s*(ships|voice)\b/i.test(String(argumentText || ""))) return handleStyleOrVoice(session, argumentText, reply);
+  if (/^\s*(ships|voice|news)\b/i.test(String(argumentText || ""))) return handleStyleOrVoice(session, argumentText, reply);
   const parsed = parseArguments(argumentText);
   if (parsed.subcommand === "help" || parsed.error) {
     return reply(parsed.error ? `${parsed.error}\n${HELP}` : BOTS_HELP_ADDENDUM);
@@ -1428,6 +1443,11 @@ function runCorporationCommand(corporationID, action, args = {}) {
           : chains.queueClear(id, args.onlyDone === true);
     appendCommandLog(id, { source: "dashboard", action: name, message: result.message, success: result.success });
     return { success: result.success, message: result.message, orders: describeOrders(id), industry: chains.overview(id) };
+  }
+  if (name === "news-bulletins") {
+    const result = require("./playerBotStoryRuntime").setBulletins(id, args.on === true);
+    appendCommandLog(id, { source: "dashboard", action: name, message: result.message, success: result.success });
+    return { success: result.success, message: result.message, orders: describeOrders(id) };
   }
   if (name === "voice-roll") {
     const result = rollCorporationVoice(id, Number(args.roll) || Date.now());

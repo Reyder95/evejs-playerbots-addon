@@ -24,10 +24,15 @@ const KIND = {
   reply: "{attacker} said in local: \"{heard}\". Answer them.",
   pm: "{attacker} sent you a private message: \"{heard}\". Answer them privately.",
   mention: "{attacker} mentioned you by name in local: \"{heard}\". Answer them.",
+  "corp-reply": "{attacker}, a member of your corporation, said to you in corp chat: \"{heard}\". Answer them as a corp mate.",
+  "fleet-reply": "{attacker}, your fleet commander, said to you in fleet chat: \"{heard}\". Answer briefly, like a pilot in a gang.",
   gloat: "You just destroyed {attacker}'s ship. Rub it in.",
   salt: "{attacker} just destroyed your ship. React in local like a good sport or a sore loser, briefly; no crying.",
   mourn: "Your ship was just destroyed by {attacker}. Tell your corporation in corp chat in a few words: shrug it off, joke, or plan payback. No whining.",
   warn: "Warn your corporation in corp chat: hostile {attacker} spotted in {system}.",
+  structure: "Your corporation's structure {structure} in {system} is being shot by {attacker}. Raise the alarm in corp chat: tell everyone to undock and form up on it, urgently.",
+  "structure-taunt": "{attacker} is shooting your corporation's structure {structure}. Tell them in local what is coming for them.",
+  "structure-timer": "The reinforcement timer of your corporation's structure {structure} in {system} comes out soon. Tell your corporation in corp chat to form up on it.",
   briefing: "You are an aide of {corpName} writing to its leaders. Give them ONE useful talking point about the corporation's situation, in the corporation's own voice: a plan, a warning or an opportunity. The situation: {events}",
   propaganda: "You are {corpName}'s propagandist at its headquarters. Broadcast one line of rousing pro-corporation propaganda: praise its pilots and its cause. Its standing orders: {orders}. Lately: {events}. Make it sound like a corporation's own announcement, not an advert.",
 };
@@ -99,6 +104,14 @@ function chatPrompt(event, memory) {
     TONE[relationKind] || TONE.neutral,
     c.preferredName ? `${c.attacker} likes to be called ${c.preferredName}; call them that.` : "",
     c.job ? `You were busy with: ${c.job}.` : "",
+    c.nature ? `You are ${c.nature}${c.mood ? `, feeling ${c.mood}` : ""}.${c.lastThought ? ` On your mind: ${c.lastThought}` : ""}` : "",
+    c.feeling && c.attacker ? `How you feel about ${c.attacker}: ${c.feeling}.` : "",
+    Number.isFinite(Number(c.loyalty)) ? `Your loyalty to your corporation: ${Number(c.loyalty) >= 0.7 ? "strong" : Number(c.loyalty) >= 0.4 ? "middling" : "weak, you could be talked into leaving"}.` : "",
+    c.ship || c.where ? `You fly a ${c.ship || "ship"}${c.where ? `, ${c.where}` : ""}.` : "",
+    c.wallet ? `Your wallet: ${c.wallet}.` : "",
+    c.orders ? `Your corporation's standing orders: ${c.orders}.` : "",
+    c.enemies ? `Your corporation's enemies: ${c.enemies}.` : "",
+    memory.corpEvents && memory.corpEvents.length ? `Lately in your corporation:\n${memory.corpEvents.map((line) => `- ${line}`).join("\n")}` : "",
     memoryLines(memory.relation, memory.conversation, memory.intel),
     gossipLines(memory.gossip, c.attacker || "them"),
     Array.isArray(c.local) && c.local.length
@@ -163,4 +176,58 @@ function personaPrompt(bot) {
   ].join("\n");
 }
 
-module.exports = { BASE_SYSTEM, KIND, TONE, banterPrompt, chatPrompt, guidePrompt, personaPrompt, systemPrompt, standards, fill };
+// A fleet commander's order in plain words, turned into the actions the
+// game knows. Answered as JSON, never as chat.
+function orderPrompt(heard) {
+  return [
+    "You are a pilot in an EVE Online gang. Your fleet commander just said in fleet chat:",
+    `"${String(heard || "").slice(0, 240)}"`,
+    "Turn it into the actions the gang should take, in order, from: undock, follow (warp to and stay with the commander, dock and undock with them), escort (stay close and guard the commander), attack (target: the ship or pilot named, or empty for the commander's own target), stop (stop attacking or following), dock.",
+    "If it is not an order (chatter, a question), answer with no actions.",
+    'Answer JSON only: {"actions":[{"type":"undock"},{"type":"follow"}]} or {"actions":[{"type":"attack","target":"Bob"}]} or {"actions":[]}',
+  ].join("\n");
+}
+
+// The life loop: a few pilots' inner lives at once. Answered as JSON.
+function lifePrompt(pilots, universe) {
+  const world = universe ? {
+    news: (universe.recent || []).slice(0, 5).map((row) => row.text),
+    incursions: (universe.incursions || []).length, shocks: (universe.shocks || []).map((row) => `${row.kind} of ${row.name}`),
+  } : {};
+  const rows = pilots.map((p) => ({
+    id: p.characterID, name: p.name, job: p.specialty, corporation: p.corpKind === "npc" ? "none (corp-less)" : p.corpKind === "player" ? "a player's corporation" : "a bot corporation",
+    nature: p.nature, traits: p.traits, loyalty: p.loyalty, mood: p.mood || "", lastThought: p.thought || "", wallet: p.wallet, ship: p.ship || "", doing: p.job ? p.job.kind : "nothing",
+    playersHear: p.heard === true, feelings: (p.feelings || []).map((row) => ({ playerID: row.playerID, name: row.name || "a pilot", score: row.score, online: row.online })),
+    canAdvertise: p.can || {}, lately: p.corpEvents || [],
+  }));
+  return [
+    "You are the inner life of pilots in an EVE Online universe. For each pilot below, decide how they feel and whether they do anything, true to their nature, mood and what happened to them.",
+    "Most pilots simply carry on (intent none). Each pilot is consistent with itself but may surprise you sometimes.",
+    "For each: mood (1-3 words), thought (one private sentence), traits (small shifts -0.05..0.05 of risk, social, greed, loyalty, cunning, only when something warrants it: a loss makes a pilot more careful OR more cunning and better prepared, never just afraid), feelings (new scores -1..1 for players listed in its feelings, only when they change; big: true for things it will never forget), and intent: at most one of",
+    "  say {text}: a line in local (only when playersHear), about its life, the news, a player it knows, or EVE culture",
+    "  ad {ad: wts|wtb|recruit, text}: only what canAdvertise lists",
+    "  seek {playerID, text}: reach out to a player it likes (help, a deal, a warning)",
+    "  ask_help {playerID, text}: when it is in trouble",
+    "  offer_work {playerID, work: escort|mining|mercenary, pay, text}: hire a player it trusts",
+    "  apply {playerID, text}: a corp-less pilot asks a player it likes for a place",
+    "  grudge {playerID, text}: a player it hates (score -0.5 or less): its corporation will hunt them",
+    "  quit {why}: leave its corporation (only when its loyalty is low and things are bad)",
+    "  career {specialty: mining|industry|trade|security|piracy|planetary, why}: rare, only after big events",
+    "  retire {why}: very rare, only a pilot who has truly had enough",
+    "Lines are short EVE Online chat, in character, never mention being a bot or AI, no slurs.",
+    "The universe: " + JSON.stringify(world),
+    "Pilots: " + JSON.stringify(rows),
+    'Answer JSON only: {"pilots":[{"id":1,"mood":"restless","thought":"...","traits":{"cunning":0.02},"feelings":[{"playerID":9,"score":0.4}],"intent":{"kind":"none"}}]}',
+  ].join("\n");
+}
+
+// News headlines for the Galactic News channel. Answered as JSON.
+function newsPrompt(stories) {
+  return [
+    "You write the Galactic News, an in-character news broadcast for an EVE Online universe. Write each story as a short news report a newsreader would read: who, what and where first, then one line of context or reaction, 20 to 45 words, varied openings (never start two reports the same way). No ISK amounts or wealth. Do not invent facts beyond the story.",
+    "Stories: " + JSON.stringify(stories.map((row) => ({ storyID: row.storyID, story: row.text }))),
+    'Answer JSON only: {"headlines":[{"storyID":1,"text":"..."}]}',
+  ].join("\n");
+}
+
+module.exports = { lifePrompt, newsPrompt, orderPrompt, BASE_SYSTEM, KIND, TONE, banterPrompt, chatPrompt, guidePrompt, personaPrompt, systemPrompt, standards, fill };

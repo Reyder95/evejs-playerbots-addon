@@ -135,6 +135,8 @@ function hqHtml() {
       <p class="mb-8"><strong>${detail.deposit.enabled ? `Deposited to ${esc(detail.deposit.label)}` : "Sold on the market"}</strong> <span class="muted">${detail.deposit.explicit ? "(set by hand)" : "(automatic)"}</span></p>
       <div class="subform"><select class="field" data-deposit="mode" aria-label="Change where output goes"><option value="">Change where it goes…</option><option value="on">Deposit at HQ</option><option value="off">Sell</option><option value="auto">Automatic</option><option value="hangar">Deposit to one hangar division…</option><option value="deliveries">Deposit to Corporation Deliveries (not visible in EveJS)</option></select>
       <label class="muted">division <input class="field" type="number" min="1" max="7" value="${detail.deposit.division || 1}" data-deposit="division" class="w-60"></label></div>` : ""}
+    ${detail.news ? `<h3 class="section-label">Galactic News</h3>
+      <label><input type="checkbox" data-news-bulletins${detail.news.bulletins ? " checked" : ""}> <span>Post Galactic News on the corporation bulletin board (a bot member with bulletin rights posts it)</span></label>` : ""}
   </div>`;
 }
 
@@ -146,7 +148,7 @@ function shipsHtml() {
   const choices = [...info.makers.map((m) => [m.id, `${m.label} ships`]), ...info.weapons.map((w) => [w.id, `with ${w.label}`])];
   return `<div class="panel-head"><div><h2>${icon("ship")}Ship style</h2><p>What kind of ships its pilots fly. They get real community fits on those hulls and train the skills those fits need.</p></div></div>
   <div class="panel-body">
-    ${info.current.length ? info.current.map((row) => `<div class="strip order-row"><strong>${esc(row.text)}</strong><button class="btn small ghost" type="button" data-ships="clear" data-job="${esc(row.job)}" aria-label="Clear ${esc(row.job)}" title="Back to the usual doctrine">${icon("close", { size: 16 })}</button></div>`).join("")
+    ${info.current.length ? info.current.map((row) => `<div class="strip order-row"><strong>${esc(row.text)}</strong>${row.source === "race" ? "" : `<button class="btn small ghost" type="button" data-ships="clear" data-job="${esc(row.job)}" aria-label="Clear ${esc(row.job)}" title="${row.source === "brain" ? "Let the corporation choose again" : "Back to the usual doctrine"}">${icon("close", { size: 16 })}</button>`}</div>`).join("")
       : `<p class="muted mb-8">The usual doctrine: pilots fly what their race, skills and wallet suggest.</p>`}
     <div class="subform">
       <select class="field" data-ships="job" aria-label="Job">${info.jobs.map((job) => `<option value="${esc(job)}"${job === shipsJob ? " selected" : ""}>${esc(jobLabel[job] || job)}</option>`).join("")}</select>
@@ -154,7 +156,7 @@ function shipsHtml() {
       <datalist id="ship-style-choices">${choices.map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join("")}</datalist>
       <button class="btn primary" type="button" data-ships="set">${icon("check")}<span>Set</span></button>
     </div>
-    <p class="muted small mt-4">Makers: ${esc(info.makers.map((m) => m.id).join(", "))}. Weapons: ${esc(info.weapons.map((w) => w.id).join(", "))}. Combine a maker and a weapon, e.g. <code>gallente drones</code>. Pilots switch at their next refit.</p>
+    <p class="muted small mt-4">Makers: ${esc(info.makers.map((m) => m.id).join(", "))}. Weapons: ${esc(info.weapons.map((w) => w.id).join(", "))}. Combine a maker and a weapon, e.g. <code>gallente drones</code>. Security and piracy pilots fly only the named makers' hulls: in another maker's ship they go home and switch. Pilots switch at their next refit. Bot corporations without a setting choose their own (their race until then); yours is never changed.</p>
   </div>`;
 }
 
@@ -642,6 +644,7 @@ async function renderDetail(fresh) {
       if (event.target.dataset.hq === "id") hqDraft = event.target.value;
     });
     $("corp-hq").addEventListener("change", (event) => {
+      if ("newsBulletins" in event.target.dataset) { event.target.blur(); return void runCorp("news-bulletins", { on: event.target.checked }, null); }
       if (event.target.dataset.deposit !== "mode" || !event.target.value) return;
       const division = Number($("corp-hq").querySelector('[data-deposit="division"]').value) || 1;
       void runCorp("deposit", { deposit: event.target.value, division }, null);

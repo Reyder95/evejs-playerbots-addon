@@ -78,6 +78,14 @@ async function handleIncomingThreat(payload, dependencies = {}) {
       : operationRuntime.getOperation(id)
   );
   let operation = readOperation(bot.characterID);
+  // The corporation's security and piracy pilots answer every attack on a
+  // corp mate, by pilots or by rats (playerBotCorpHelpRuntime).
+  try { (dependencies.corpHelp || require("./playerBotCorpHelpRuntime")).request(bot, attacker, payload.scene); } catch (_) { /* help is best effort */ }
+  // A player who opens fire on a pilot is remembered (playerBotLifeRuntime).
+  try {
+    const shooter = positiveID(attacker && attacker.session && (attacker.session.characterID || attacker.session.charid));
+    if (shooter && !dependencies.corpHelp) require("./playerBotLifeRuntime").relate(bot.characterID, shooter, -0.15);
+  } catch (_) { /* life is a bonus */ }
   // A miner, shot by a rat or a pilot, fights with its combat drones and
   // calls for help; it leaves only when its tank runs low or it has nothing
   // to fight with (playerBotMinerDefenseRuntime).
@@ -113,6 +121,19 @@ async function handleIncomingThreat(payload, dependencies = {}) {
       if (operation && operation.kind === "combat") operationRuntime.setDefensiveCombatTarget(bot.characterID, attackerEntityID, "fighting back");
       wake(bot.characterID);
       return { handled: true, action: "fight-back", attackerEntityID };
+    }
+  }
+  // Security and piracy pilots shoot back at rats too, whatever job they are
+  // on (travelling, buying a ship, a mission), instead of only waking up or
+  // being sent home. A combat job keeps its own rat assessment below.
+  if (["security", "piracy"].includes(bot.specialty) && !attacker.session &&
+      require("./playerBotCombatPolicy").isPirateNpc(attacker) &&
+      !(operation && ["fleet-duty", "combat"].includes(operation.kind))) {
+    let fought = false;
+    try { fought = (dependencies.fightBack || require("./playerBotFightBackRuntime")).engage(bot, attackerEntityID).engaged === true; } catch (_) { fought = false; }
+    if (fought) {
+      wake(bot.characterID);
+      return { handled: true, action: "fight-back-rats", attackerEntityID };
     }
   }
   // Fleet duty answers its own attackers: combat and escort pilots shoot back,

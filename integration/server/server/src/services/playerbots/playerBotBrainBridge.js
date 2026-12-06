@@ -87,6 +87,53 @@ function setBrainOnline(online) {
   try { require("./playerBotChatRuntime").announceBrainState(online, oneBotPerWatchedSystem()); } catch (_) { /* best effort */ }
 }
 
+// The brain was late answering a player (Indra, 2026-12-05): the bot told
+// the player so (playerBotChatRuntime), the server log and the dashboard
+// (status().late) say so, and bots run on their own lines (the brain-offline
+// routine) until the brain answers a probe on time again.
+const PROBE_EVERY_MS = 60_000;
+function noteLate(bot, kind) {
+  state.stats.late = (state.stats.late || 0) + 1;
+  state.lastLate = { at: new Date().toISOString(), name: String(bot && bot.characterName || ""), kind: String(kind || "") };
+  state.lastError = `late: no answer for ${state.lastLate.name} (${state.lastLate.kind}) in ${Math.round(REPLY_WAIT_MS() / 1000)} s`;
+  try {
+    require("../../utils/logger").warn(`[PlayerBots] The brain did not answer ${state.lastLate.name} (${state.lastLate.kind}) within ${Math.round(REPLY_WAIT_MS() / 1000)} s; bots use their own lines until it answers on time again.`);
+  } catch (_) { /* no logger */ }
+  if (state.lateOffline) return;
+  state.lateOffline = true;
+  setBrainOnline(false);
+  scheduleProbe();
+}
+
+function scheduleProbe() {
+  if (state.probeTimer) return;
+  state.probeTimer = setTimeout(() => {
+    state.probeTimer = null;
+    probe().catch(() => {}).finally(() => { if (state.lateOffline) scheduleProbe(); });
+  }, PROBE_EVERY_MS);
+  if (state.probeTimer.unref) state.probeTimer.unref();
+}
+
+// One short line asked of the brain; answered within the reply wait, the
+// brain is back.
+async function probe() {
+  if (!state.lateOffline || !enabled()) return;
+  let bot = null;
+  try {
+    const bots = require("./playerBotRuntime");
+    bot = (typeof bots.getPlanningRoster === "function" ? bots.getPlanningRoster() : bots.listBots())[0] || null;
+  } catch (_) { bot = null; }
+  if (!bot) return;
+  const started = Date.now();
+  const text = await askLine(bot, "probe", { note: "a quick check that you are answering: one short line in character" }, REPLY_WAIT_MS());
+  if (text && Date.now() - started <= REPLY_WAIT_MS()) {
+    state.lateOffline = false;
+    state.stats.probesAnswered = (state.stats.probesAnswered || 0) + 1;
+    try { require("../../utils/logger").info("[PlayerBots] The brain answered on time again; bots use its words again."); } catch (_) { /* no logger */ }
+    setBrainOnline(true);
+  }
+}
+
 function oneBotPerWatchedSystem() {
   let watched = new Set();
   try { watched = require("./playerBotQuietTravelRuntime").playerSystems(); } catch (_) { return []; }
@@ -188,6 +235,13 @@ function onLocalMessage(event) {
   state.lastPlayerChatBySystem.set(systemID, Date.now());
   if (state.lastPlayerChatBySystem.size > 2_000) state.lastPlayerChatBySystem.delete(state.lastPlayerChatBySystem.keys().next().value);
   notePlayerName(authorID, event.message, authorName);
+  // Recruitment ads and WTB posts (playerBotSocialRuntime).
+  try { require("./playerBotSocialRuntime").onPlayerChat({ authorCharacterID: authorID, message: event.message, systemID }); } catch (_) { /* chat carries on */ }
+  // Intel and threats ("reds in X", "coming for your Astrahus").
+  try {
+    require("./playerBotChatIntelRuntime").onPlayerMessage({ authorCharacterID: authorID, message: event.message, channel: "local", systemID,
+      corporationIDs: [...new Set(botsInSystem(systemID).map((bot) => positive(bot.corporationID)))] });
+  } catch (_) { /* chat carries on */ }
   // A call for security ("security", "under attack") brings the player's
   // corporation's security pilots (playerBotSecurityCallRuntime).
   try {
@@ -244,15 +298,40 @@ function botsInSystem(systemID) {
 function onChannelMessage(event) {
   state.stats.rawChannel += 1;
   const roomName = String(event && event.roomName || "");
-  // Corp chat: a player's call for security is answered there too.
+  // Corp chat: a player's call for security is answered there too; intel
+  // and threats are acted on; a bot named there answers in corp chat.
   if (/^corp_\d+$/i.test(roomName)) {
     try {
       const entry = event.entry || event.record || {};
       const authorID = positive(entry.characterID || entry.authorCharacterID || entry.senderID);
       if (authorID && !require("./playerBotRuntime").getBotByCharacterID(authorID)) {
-        require("./playerBotSecurityCallRuntime").onPlayerMessage({ authorCharacterID: authorID, message: entry.message, botsInSystem });
+        state.stats.corpHeard = (state.stats.corpHeard || 0) + 1;
+        const corporationID = positive((/^corp_(\d+)$/i.exec(roomName) || [])[1]);
+        const call = require("./playerBotSecurityCallRuntime").onPlayerMessage({ authorCharacterID: authorID, message: entry.message, botsInSystem });
+        try { require("./playerBotChatIntelRuntime").onPlayerMessage({ authorCharacterID: authorID, message: entry.message, channel: "corp", corporationIDs: [corporationID] }); } catch (_) { /* intel is a bonus */ }
+        if (!(call && call.answered)) answerInRoom(roomName, authorID, entry.message, (bot) => positive(bot.corporationID) === corporationID, "corp-reply");
       }
     } catch (_) { /* corp chat carries on */ }
+    return;
+  }
+  // Fleet chat: the fleet commander's orders; intel; a bot named answers.
+  if (/^fleet_\d+$/i.test(roomName)) {
+    try {
+      const entry = event.entry || event.record || {};
+      const authorID = positive(entry.characterID || entry.authorCharacterID || entry.senderID);
+      if (authorID && !require("./playerBotRuntime").getBotByCharacterID(authorID)) {
+        state.stats.fleetHeard = (state.stats.fleetHeard || 0) + 1;
+        const order = require("./playerBotFleetOrdersRuntime").onFleetMessage({ roomName, authorCharacterID: authorID, message: entry.message });
+        let fleetBots = [];
+        try {
+          const fleet = require("../fleets/fleetRuntime").getFleetByID(positive((/^fleet_(\d+)$/i.exec(roomName) || [])[1]));
+          const bots = require("./playerBotRuntime");
+          fleetBots = fleet && fleet.members ? [...fleet.members.keys()].map((id) => bots.getBotByCharacterID(positive(id))).filter(Boolean) : [];
+        } catch (_) { fleetBots = []; }
+        try { require("./playerBotChatIntelRuntime").onPlayerMessage({ authorCharacterID: authorID, message: entry.message, channel: "fleet", corporationIDs: [...new Set(fleetBots.map((bot) => positive(bot.corporationID)))] }); } catch (_) { /* intel is a bonus */ }
+        if (!order) answerInRoom(roomName, authorID, entry.message, (bot) => fleetBots.includes(bot), "fleet-reply", fleetBots);
+      }
+    } catch (_) { /* fleet chat carries on */ }
     return;
   }
   const match = /^private_(\d+)_(\d+)$/i.exec(roomName);
@@ -266,10 +345,35 @@ function onChannelMessage(event) {
   const otherID = positive(match[1]) === authorID ? positive(match[2]) : positive(match[1]);
   const bot = bots.getBotByCharacterID(otherID);
   if (!bot) return;
+  // A pilot a player talks to in private is real for a while, wherever it is.
+  try { require("./playerBotSightRuntime").pin(bot.characterID); } catch (_) { /* stays data */ }
   if (Date.now() - Number(state.lastPmByRoom.get(roomName) || 0) < PM_EVERY_MS) return;
   state.lastPmByRoom.set(roomName, Date.now());
   if (state.lastPmByRoom.size > 5_000) state.lastPmByRoom.delete(state.lastPmByRoom.keys().next().value);
+  try { require("./playerBotChatIntelRuntime").onPlayerMessage({ authorCharacterID: authorID, message: entry.message, channel: "pm", corporationIDs: [positive(bot.corporationID)] }); } catch (_) { /* intel is a bonus */ }
+  // Talking builds an acquaintance (playerBotLifeRuntime); the brain's life
+  // loop reads what it becomes.
+  try { require("./playerBotLifeRuntime").relate(bot.characterID, authorID, 0.02); } catch (_) { /* life is a bonus */ }
   require("./playerBotChatRuntime").onPrivateMessage(bot, { authorCharacterID: authorID, message: entry.message, roomName }).catch(() => {});
+}
+
+// A player wrote in corp or fleet chat: a bot named there answers in the
+// room (with the brain's tools, like a private chat).
+const ROOM_REPLY_EVERY_MS = 20_000;
+function answerInRoom(roomName, authorID, message, belongs, kind, pool = null) {
+  const fold = (value) => String(value || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/ø/g, "o").replace(/æ/g, "ae");
+  const folded = fold(message);
+  if (folded.length < 3) return false;
+  const bots = require("./playerBotRuntime");
+  const candidates = pool || (typeof bots.getPlanningRoster === "function" ? bots.getPlanningRoster() : bots.listBots()).filter(belongs);
+  const named = candidates.find((bot) => namesBot(bot, folded, fold));
+  if (!named) return false;
+  if (Date.now() - Number(state.lastPmByRoom.get(`${roomName}:${named.characterID}`) || 0) < ROOM_REPLY_EVERY_MS) return false;
+  state.lastPmByRoom.set(`${roomName}:${named.characterID}`, Date.now());
+  notePlayerName(authorID, message);
+  try { require("./playerBotLifeRuntime").relate(named.characterID, authorID, 0.02); } catch (_) { /* life is a bonus */ }
+  require("./playerBotChatRuntime").onRoomMessage(named, { authorCharacterID: authorID, message, roomName, kind }).catch(() => {});
+  return true;
 }
 
 // New killmails since the last look: bots gloat over kills, salt over losses,
@@ -381,7 +485,7 @@ async function flush() {
     const result = await post("/v1/events", { events: batch, snapshot });
     state.stats.sent += batch.length;
     state.failures = 0;
-    if (result && result.brain && typeof result.brain.online === "boolean") setBrainOnline(result.brain.online);
+    if (result && result.brain && typeof result.brain.online === "boolean" && !state.lateOffline) setBrainOnline(result.brain.online);
     for (const line of (result && result.lines) || []) {
       state.stats.lines += 1;
       settle(line.eventID, String(line.text || ""));
@@ -402,7 +506,11 @@ async function flush() {
   } finally {
     // Lines still being written stay waiting (until LINE_WAIT_MS); the rest
     // of the batch is done.
-    for (const event of batch) if (event.type !== "line" || state.brainOnline === false || state.failures) settle(event.id, null);
+    for (const event of batch) {
+      if (event.type !== "line") { settle(event.id, null); continue; }
+      // A probe is waited on while the brain is "offline" for being late.
+      if ((state.brainOnline === false && event.kind !== "probe") || state.failures) settle(event.id, null);
+    }
     state.inFlight = false;
     if (state.waiting.size && enabled()) {
       if (!state.queue.some((event) => event.type === "poll")) state.queue.push({ id: state.nextID++, type: "poll", at: Date.now() });
@@ -429,10 +537,12 @@ function enqueue(event) {
 }
 
 // A line of chat for a bot; resolves to null when the brain cannot answer in time.
-// A player who talks to a bot expects an answer in seconds: replies wait at
-// most REPLY_WAIT_MS for the model, then the bot uses its own line.
-const REPLY_WAIT_MS = () => Math.max(250, Number(process.env.EVEJS_PLAYER_BOTS_BRAIN_REPLY_WAIT_MS) || 10_000);
-const REPLY_KINDS = new Set(["reply", "mention", "pm"]);
+// A player who talks to a bot expects an answer soon: replies wait at most
+// REPLY_WAIT_MS for the model. 10 s was shorter than one queued request on a
+// 24B model (the brain itself gives a line 8 s, then retries once), so
+// replies to players were dropped whenever the GPU was busy.
+const REPLY_WAIT_MS = () => Math.max(250, Number(process.env.EVEJS_PLAYER_BOTS_BRAIN_REPLY_WAIT_MS) || 25_000);
+const REPLY_KINDS = new Set(["reply", "mention", "pm", "corp-reply", "fleet-reply", "interpret"]);
 function corpVoice(corporationID) {
   try { return require("./playerBotCorpVoiceRuntime").voiceFor(corporationID); } catch (_) { return ""; }
 }
@@ -440,8 +550,12 @@ function corpVoice(corporationID) {
 function requestLine(bot, kind, values = {}) {
   if (!enabled()) return Promise.resolve(null);
   const waitMs = REPLY_KINDS.has(String(kind)) ? Math.min(REPLY_WAIT_MS(), LINE_WAIT_MS()) : LINE_WAIT_MS();
+  return askLine(bot, kind, values, waitMs);
+}
+
+function askLine(bot, kind, values, waitMs) {
   // A player is waiting on these: send the batch now, not on the next beat.
-  const urgent = REPLY_KINDS.has(String(kind));
+  const urgent = REPLY_KINDS.has(String(kind)) || kind === "probe";
   return new Promise((resolve) => {
     if (urgent && state.timer) { clearTimeout(state.timer); state.timer = null; }
     const id = enqueue({
@@ -461,6 +575,14 @@ function requestLine(bot, kind, values = {}) {
     if (timer.unref) timer.unref();
     state.waiting.set(id, { resolve, timer });
   });
+}
+
+// A fleet order the keyword parser did not know: the brain reads it and
+// answers with actions ({"actions":[{"type":"follow"}]}), or null in time.
+async function interpretOrder(bot, text) {
+  const raw = await requestLine(bot, "interpret", { heard: String(text || "").slice(0, 240), name: bot.characterName });
+  if (!raw) return null;
+  try { return JSON.parse(String(raw).replace(/^[^{]*/, "").replace(/[^}]*$/, "")); } catch (_) { return null; }
 }
 
 // Fire-and-forget game events the brain may react to with commands.
@@ -486,6 +608,13 @@ function noteEvent(type, payload = {}) {
 }
 
 // Bots near real players: the only ones whose behaviour a player can see.
+function walletBand(bot) {
+  try {
+    const balance = Number(require("../account/walletState").getCharacterWallet(positive(bot.characterID))?.balance) || 0;
+    return balance < 5e6 ? "broke" : balance < 1e8 ? "modest" : balance < 1e9 ? "comfortable" : "rich";
+  } catch (_) { return ""; }
+}
+
 function buildSnapshot() {
   const bots = require("./playerBotRuntime");
   const space = require("./playerBotSpaceRuntime");
@@ -516,6 +645,7 @@ function buildSnapshot() {
       ship: shipOf(bot),
       job: operation ? { kind: operation.kind, stage: operation.stage, status: operation.status } : null,
       idle: !operation || !["active", "holding"].includes(operation.status),
+      wallet: walletBand(bot),
     });
   }
   // A few pilots nobody can hear, in pairs from the same corporation, for
@@ -556,7 +686,20 @@ function buildSnapshot() {
     try { hostile = require("./playerBotGrievanceRuntime").hasActiveHostiles(row.corporationID); } catch (_) { hostile = false; }
     let name = "";
     try { name = String((require("../corporation/corporationState").getCorporationRecord(row.corporationID) || {}).corporationName || ""); } catch (_) { name = ""; }
-    return { ...row, hostile, ...(name ? { name } : {}) };
+    // A bot corporation's combat ship style, and whether the brain may
+    // choose it now (once; again only when the corporation keeps losing
+    // ships; never over a player's setting).
+    let shipStyle = null;
+    try {
+      const styles = require("./playerBotCorpShipStylesRuntime");
+      if (styles.isBotCorporation(row.corporationID)) {
+        shipStyle = { styles: styles.stylesFor(row.corporationID, "security"), source: styles.sourceOf(row.corporationID, "combat"),
+          canChoose: styles.brainMayChoose(row.corporationID), losses: styles.recentLosses(row.corporationID) };
+      }
+    } catch (_) { shipStyle = null; }
+    let coalition = null;
+    try { const found = require("./playerBotStoryRuntime").coalitionOf(row.corporationID); coalition = found ? found.name : null; } catch (_) { coalition = null; }
+    return { ...row, hostile, ...(name ? { name } : {}), ...(shipStyle ? { shipStyle } : {}), ...(coalition ? { coalition } : {}) };
   });
   const players = [];
   for (const session of require("../chat/sessionRegistry").getSessions()) {
@@ -596,7 +739,61 @@ function buildSnapshot() {
       if (view) industry[row.corporationID] = view;
     }
   } catch (_) { industry = {}; }
-  return { at: Date.now(), bots: out, offstage, players, corporations, gangs, capitals, voices, orders, industry };
+  // The life loop's pilots: everyone near a player first, then a slice of
+  // the roster in turn, each with its own self, feelings and situation
+  // (docs/living-universe.md).
+  let lives = [];
+  try { lives = lifeSlice(out, players); } catch (_) { lives = []; }
+  let story = null;
+  try { story = require("./playerBotStoryRuntime").brief(10); } catch (_) { story = null; }
+  return { at: Date.now(), bots: out, offstage, players, corporations, gangs, capitals, voices, orders, industry, lives, story };
+}
+
+const LIVES_PER_SNAPSHOT = 24;
+let lifeCursor = 0;
+function lifeSlice(sample, players) {
+  const bots = require("./playerBotRuntime");
+  const life = require("./playerBotLifeRuntime");
+  const roster = typeof bots.getPlanningRoster === "function" ? bots.getPlanningRoster() : bots.listBots();
+  const playerSystems = new Set(players.map((player) => positive(player.systemID)));
+  const picked = new Map();
+  for (const row of sample) {
+    if (picked.size >= LIVES_PER_SNAPSHOT / 2) break;
+    if (playerSystems.has(positive(row.systemID))) picked.set(positive(row.characterID), row);
+  }
+  for (let step = 0; step < roster.length && picked.size < LIVES_PER_SNAPSHOT; step += 1) {
+    const bot = roster[(lifeCursor + step) % roster.length];
+    if (bot && bot.status !== "paused" && !picked.has(positive(bot.characterID))) picked.set(positive(bot.characterID), null);
+    if (step === roster.length - 1 || picked.size >= LIVES_PER_SNAPSHOT) lifeCursor = (lifeCursor + step + 1) % Math.max(1, roster.length);
+  }
+  const names = new Map(players.map((player) => [positive(player.characterID), player.name]));
+  const out = [];
+  for (const [characterID, row] of picked) {
+    const bot = bots.getBotByCharacterID(characterID);
+    if (!bot) continue;
+    const record = readSharedRecord(characterID);
+    const systemID = positive(record.solarSystemID);
+    let facts = {};
+    try { facts = require("./playerBotSocialRuntime").adFacts(bot); } catch (_) { facts = {}; }
+    const operation = row ? row.job : (() => { try { const op = require("./playerBotOperationRuntime").peekOperation(characterID); return op ? { kind: op.kind, stage: op.stage } : null; } catch (_) { return null; } })();
+    out.push({
+      characterID, name: bot.characterName, corporationID: positive(record.corporationID || bot.corporationID), specialty: bot.specialty, systemID,
+      corpKind: life.corporationKind(positive(record.corporationID)),
+      ship: row ? row.ship : null, job: operation, wallet: walletBand(bot), heard: playerSystems.has(systemID),
+      ...life.selfOf(bot),
+      feelings: life.feelingsOf(characterID, 4).map((entry) => ({ ...entry, name: names.get(entry.playerID) || "" , online: names.has(entry.playerID) })),
+      can: { wts: (facts.wts || []).slice(0, 3), wtb: (facts.wtb || []).slice(0, 3), recruit: facts.recruit === true },
+    });
+  }
+  return out;
+}
+
+function readSharedRecord(characterID) {
+  try {
+    const characters = require("../character/characterState");
+    const read = characters.peekCharacterRecord || characters.readSharedCharacterRecord || characters.getCharacterRecord;
+    return read(positive(characterID)) || {};
+  } catch (_) { return {}; }
 }
 
 // Calls the brain made for gangs and capitals near players (2 minutes).
@@ -638,6 +835,46 @@ function applyCommands(commands) {
     }
     if (command && command.type === "corp-industry" && Array.isArray(command.build)) {
       try { require("./playerBotIndustryChainRuntime").brainQueue(positive(command.corporationID), command.build); } catch (_) { /* refused */ }
+      state.stats.commands += 1;
+      continue;
+    }
+    if (command && command.type === "corp-ship-style" && Array.isArray(command.styles)) {
+      try {
+        const result = require("./playerBotCorpShipStylesRuntime").applyBrainStyle(positive(command.corporationID), command.styles.map(String).slice(0, 3));
+        if (result && result.success && !result.unchanged) {
+          require("../../utils/logger").info(`[PlayerBots] Brain set corporation ${positive(command.corporationID)} ship style: ${command.styles.map(String).slice(0, 3).join(" ")}.`);
+        }
+      } catch (_) { /* refused */ }
+      state.stats.commands += 1;
+      continue;
+    }
+    // The life loop (docs/living-universe.md).
+    if (command && command.type === "life") {
+      try { require("./playerBotLifeRuntime").applyLife(command).catch(() => {}); } catch (_) { /* refused */ }
+      state.stats.commands += 1;
+      continue;
+    }
+    if (command && command.type === "news") {
+      try { require("./playerBotStoryRuntime").noteHeadline(positive(command.storyID), String(command.text || "")); } catch (_) { /* plain text then */ }
+      state.stats.commands += 1;
+      continue;
+    }
+    if (command && command.type === "corp-politics") {
+      try { require("./playerBotStoryRuntime").applyPolitics(command); } catch (_) { /* refused */ }
+      state.stats.commands += 1;
+      continue;
+    }
+    if (command && command.type === "regard") {
+      try { require("./playerBotLifeRuntime").setRegard(positive(command.characterID), positive(command.playerID), Number(command.score) || 0, command.big === true); } catch (_) { /* refused */ }
+      state.stats.commands += 1;
+      continue;
+    }
+    if (command && (command.type === "join-corp" || command.type === "accept-work")) {
+      try {
+        const bot = require("./playerBotRuntime").getBotByCharacterID(positive(command.characterID));
+        const social = require("./playerBotSocialRuntime");
+        if (bot) (command.type === "join-corp" ? social.joinPlayerCorp : social.acceptWork)(bot, positive(command.playerID));
+      } catch (_) { /* refused */ }
       state.stats.commands += 1;
       continue;
     }
@@ -702,6 +939,7 @@ function applyCommands(commands) {
         }
       } else if (command.type === "trade-deal") {
         // A player asked this pilot's corporation for a trade deal.
+        try { require("./playerBotSightRuntime").pin(bot.characterID); } catch (_) { /* stays data */ }
         const result = require("./playerBotTradeDealsRuntime").openFromChat(bot, positive(command.playerCharacterID));
         const chat = require("./playerBotChatRuntime");
         chat._testing.said.delete(positive(bot.characterID));
@@ -730,6 +968,7 @@ function applyCommands(commands) {
 
 function status() {
   return { enabled: enabled(), online: state.brainOnline, paused: paused(), listening: state.listening, lastError: state.lastError,
+    lateOffline: state.lateOffline === true, lastLate: state.lastLate || null,
     url: url() || null, queued: state.queue.length, ...state.stats,
     preferences: state.preferredWork.size, corpStrategies: state.corpPriorities.size, backingOffUntil: state.disabledUntil || null };
 }
@@ -744,6 +983,9 @@ function start() {
 }
 
 module.exports = {
+  noteLate,
+  REPLY_KINDS,
+  interpretOrder,
   corporationPriorities,
   enabled,
   noteEvent,

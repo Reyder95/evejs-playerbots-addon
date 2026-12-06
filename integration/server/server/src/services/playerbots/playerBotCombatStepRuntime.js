@@ -454,6 +454,7 @@ function stepInner(bot, targetEntityID, options = {}) {
     try { distance = deps.space().getSpaceState(bot).distanceTo(targetID); } catch (_) { distance = null; }
     if (!Number.isFinite(distance) || !profile || !profile.lockRange || distance <= profile.lockRange) {
       try { deps.space().lockTarget(bot, targetID); } catch (_) { /* locking */ }
+      fireWhenLocked(bot, attached, target);
     }
     // With the tactical AI on, firing goes through it (fleet kit fireWeapons)
     // and it picks charges by range and damage type; picking here too would
@@ -504,6 +505,28 @@ function stepInner(bot, targetEntityID, options = {}) {
   } catch (_) {
     return { handled: false };
   }
+}
+
+// Guns fire only at a locked target. A lock takes a few seconds (scan
+// resolution against signature), so the first volley used to wait for the
+// next step (4 s, or 15 s on a busy server). Step again as the lock lands.
+const LOCK_FOLLOW_UP_MAX_MS = 8_000;
+const lockFollowUps = new Set(); // `${botID}:${targetID}`
+function fireWhenLocked(bot, attached, target) {
+  const entity = attached && attached.entity;
+  const targetID = positive(target && target.itemID);
+  if (!entity || !targetID) return;
+  if (entity.lockedTargets instanceof Map && entity.lockedTargets.has(targetID)) return;
+  const key = `${positive(bot.characterID)}:${targetID}`;
+  if (lockFollowUps.has(key) || lockFollowUps.size > 5_000) return;
+  let ms = 2_500;
+  try { ms = Number(require("../../space/runtime/targeting").computeTargetLockDurationMs(entity, target)) || ms; } catch (_) { /* default */ }
+  lockFollowUps.add(key);
+  const timer = setTimeout(() => {
+    lockFollowUps.delete(key);
+    try { stepInner(bot, targetID, { force: true }); } catch (_) { /* the next step fires */ }
+  }, Math.max(600, Math.min(LOCK_FOLLOW_UP_MAX_MS, ms + 300)));
+  if (timer.unref) timer.unref();
 }
 
 function step(bot, targetEntityID, options = {}) {

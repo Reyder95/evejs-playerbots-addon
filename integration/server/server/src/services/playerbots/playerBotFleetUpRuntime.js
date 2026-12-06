@@ -20,6 +20,10 @@ const deps = {
   characters: lazy("../character/characterState"),
   operations: lazy("./playerBotOperationRuntime"),
   logger: lazy("../../utils/logger"),
+  bots: lazy("./playerBotRuntime"),
+  corporations: lazy("../corporation/corporationState"),
+  deals: lazy("./playerBotTradeDealsRuntime"),
+  life: lazy("./playerBotLifeRuntime"),
 };
 const STYLE_MS = 6 * 60 * 60_000;
 const styles = new Map(); // characterID -> { style, until }
@@ -94,4 +98,32 @@ function changeFit(bot, style = "") {
   return { success: true, style: wanted };
 }
 
-module.exports = { fleetUp, changeFit, styleFor, _testing: { deps, styles } };
+// Who may bring a bot into a fleet: its own corporation, its alliance and
+// its corporation's trade-deal partners, other bots (the fleets bots form
+// among themselves), and any player it counts as a friend. Anyone else's
+// invitation is turned down.
+function mayAcceptInvite(bot, inviterCharacterID) {
+  const inviterID = positive(inviterCharacterID);
+  if (!bot || !inviterID) return false;
+  try { if (deps.bots().getBotByCharacterID(inviterID)) return true; } catch (_) { /* below */ }
+  const read = (id) => {
+    const characters = deps.characters();
+    const fn = characters.peekCharacterRecord || characters.getCharacterRecord;
+    return (typeof fn === "function" ? fn(positive(id)) : null) || {};
+  };
+  const botRecord = read(bot.characterID);
+  const inviter = read(inviterID);
+  const botCorp = positive(botRecord.corporationID || bot.corporationID);
+  const inviterCorp = positive(inviter.corporationID);
+  // A friend is welcome from anywhere (playerBotLifeRuntime relations).
+  try { if (deps.life().isFriend(bot, inviterID)) return true; } catch (_) { /* no history */ }
+  if (!botCorp || !inviterCorp) return false;
+  if (botCorp === inviterCorp) return true;
+  const allianceOf = (id) => { try { return positive((deps.corporations().getCorporationRecord(id) || {}).allianceID); } catch (_) { return 0; } };
+  const botAlliance = positive(botRecord.allianceID) || allianceOf(botCorp);
+  const inviterAlliance = positive(inviter.allianceID) || allianceOf(inviterCorp);
+  if (botAlliance && botAlliance === inviterAlliance) return true;
+  try { return deps.deals().isPartner(botCorp, inviterCorp) === true; } catch (_) { return false; }
+}
+
+module.exports = { fleetUp, changeFit, styleFor, mayAcceptInvite, _testing: { deps, styles } };

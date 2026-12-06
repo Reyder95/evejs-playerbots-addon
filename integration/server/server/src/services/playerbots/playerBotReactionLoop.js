@@ -20,6 +20,23 @@ function beat() {
   const now = Date.now();
   try { require("./playerBotBrainBridge").start(); } catch (error) { state.lastError = `bridge: ${error.message}`; }
   try { require("./playerBotFightBackRuntime").scanIntruders(now); } catch (error) { state.lastError = `scan: ${error.message}`; }
+  // Security and piracy pilots shoot lawful targets and home rats on sight.
+  try { require("./playerBotProactiveEngageRuntime").sweep(now); } catch (error) { state.lastError = `proactive: ${error.message}`; }
+  // Fleet chat orders: retries and standing follow/escort orders.
+  if (state.ticks % 2 === 0) {
+    try { require("./playerBotFleetOrdersRuntime").tick(now); } catch (error) { state.lastError = `fleet orders: ${error.message}`; }
+  }
+  // The universe's story and events, and paid work coming due.
+  if (state.ticks % 15 === 7) {
+    try { require("./playerBotStoryRuntime").tick(now); } catch (error) { state.lastError = `story: ${error.message}`; }
+    try { require("./playerBotSocialRuntime").tickJobs(now); } catch (error) { state.lastError = `jobs: ${error.message}`; }
+    // Freight convoys: public courier contracts for corporation hauling.
+    require("./playerBotConvoyRuntime").tick(now).catch((error) => { state.lastError = `convoys: ${error.message}`; });
+  }
+  // Defense fleets for bot structures' reinforcement timers.
+  if (state.ticks % 15 === 0) {
+    try { require("./playerBotStructureDefenseRuntime").tickTimers(now); } catch (error) { state.lastError = `timers: ${error.message}`; }
+  }
   try { require("./playerBotBrainBridge").pollKillmails(now); } catch (error) { state.lastError = `killmails: ${error.message}`; }
   if (state.ticks % 15 === 0) {
     try { require("./playerBotGangRuntime").maintain(now); } catch (error) { state.lastError = `gangs: ${error.message}`; }

@@ -96,6 +96,17 @@ function measuredJobHandler(handler) {
   };
 }
 
+// The durable scheduler's dispatch: handlers running, jobs queued for a
+// slot, handler entries waiting for a turn (perf record).
+function schedulerStats() {
+  try {
+    const stats = durableScheduler && typeof durableScheduler.getStats === "function" ? durableScheduler.getStats() : null;
+    if (!stats) return null;
+    return { dispatch: stats.dispatch || null, entries: stats.entries || null, supervisor: stats.supervisor ? { state: stats.supervisor.state, restarts: stats.supervisor.restarts } : null,
+      ...(stats.due !== undefined ? { due: stats.due } : {}), ...(stats.pending !== undefined ? { pending: stats.pending } : {}) };
+  } catch (error) { return { error: String(error && error.message || error).slice(0, 120) }; }
+}
+
 function stableHash32(value) {
   let hash = 2166136261;
   for (const character of String(value)) {
@@ -886,9 +897,16 @@ async function handleIndustryCycleJob(job = {}) {
     connectionSpace.releaseAdmission(characterID);
     // A nap keeps the step's own time (it runs when the scheduler gets to
     // it); a sleep moves the step to its wake time.
-    const dueAtMs = sleep.napOnly
+    let dueAtMs = sleep.napOnly
       ? Date.now() + delayMs + staggerMs
       : require("./playerBotDormancyRuntime").nextStepAtMs(sleep, Date.now(), delayMs) + staggerMs;
+    // A data pilot (asleep, out of sight) steps in coarse time: 1 min apart
+    // while the server keeps up, up to 10 min as it falls behind
+    // (playerBotSightRuntime.dataStepMs).
+    try {
+      const sight = require("./playerBotSightRuntime");
+      if (sight.enabled()) dueAtMs = Math.max(dueAtMs, Date.now() + sight.dataStepMs() + staggerMs);
+    } catch (_) { /* its own time */ }
     await scheduleIndustryCycleStep(characterID, dueAtMs);
     return { processed: true, delayMs: dueAtMs - Date.now(), sleeping: true };
   }
@@ -2061,6 +2079,7 @@ function formatAutonomyStatus(options = {}) {
 }
 
 module.exports = {
+  schedulerStats,
   stepLatenessMs: () => stepLatenessMs,
   ensureActiveBotStep,
   wakeStep,

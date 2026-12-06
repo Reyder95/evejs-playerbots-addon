@@ -127,7 +127,10 @@ function commandFleetAttack(session, query = "", dependencies = {}) {
   if (/^stop(?:\s|$)/i.test(queryText)) return stopFleetAttack(session, queryText, dependencies);
   const fleetBots = listFleetBots(fleet, playerBots);
   let selected = fleetBots;
-  if (queryText && !/^all$/i.test(queryText)) {
+  if (Array.isArray(dependencies.botIDs)) {
+    const chosen = new Set(dependencies.botIDs.map(positive));
+    selected = fleetBots.filter((bot) => chosen.has(positive(bot.characterID)));
+  } else if (queryText && !/^all$/i.test(queryText)) {
     selected = fleetBots.filter((bot) => String(bot.characterName || "").trim().toLowerCase() === queryText.toLowerCase());
     if (selected.length !== 1) {
       return { success: false, message: `No unique bot named "${queryText}" is in fleet ${fleet.fleetID}; use /attack all or an exact bot name.` };
@@ -136,7 +139,8 @@ function commandFleetAttack(session, query = "", dependencies = {}) {
   if (!selected.length) return { success: false, message: `There are no playerbots in fleet ${fleet.fleetID}.` };
 
   const commanderSession = sessionRegistry.findSessionByCharacterID(requesterID) || session;
-  const captured = resolveCommandTarget(commanderSession, spaceRuntime);
+  // A named primary (fleet chat orders) instead of the FC's latest lock.
+  const captured = dependencies.captured || resolveCommandTarget(commanderSession, spaceRuntime);
   if (captured.error) return { success: false, message: captured.error };
   const combatPolicy = dependencies.combatPolicy || require("./playerBotCombatPolicy");
   const targetCharacterID = combatPolicy.isPirateNpc(captured.target)

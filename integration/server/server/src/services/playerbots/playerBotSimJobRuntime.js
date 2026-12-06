@@ -191,16 +191,30 @@ async function paperLoss(bot, { systemID, reason = "simulated loss", attackerCha
   const shipTypeID = positive(record.shipTypeID);
   if (!id || !shipTypeID || shipTypeID === 670) return null;
   // The whole ship goes: hull, fitted modules, drones, charges and cargo.
+  // With real losses (the default) the ship is destroyed for real and about
+  // half of what it carried drops as loot for the killer, as from a wreck:
+  // it lands in the killer's hangar where it is docked (a pilot fighting on
+  // paper is docked between its steps). Otherwise the pilot pays for a
+  // replacement and keeps its ship (the old rule).
   const items = [];
+  const plan = []; // { itemID, typeID, units, dropped }
   let value = shipValue(shipTypeID);
+  // Only a fight with another pilot destroys the ship; losses to rats on a
+  // simulated mining, mission or PI trip keep the replacement rule (those
+  // jobs carry on in the same ship).
+  const real = realLosses() && positive(attackerCharacterID) > 0;
+  const killerRecord = positive(attackerCharacterID) && typeof readChar === "function" ? readChar(positive(attackerCharacterID)) || {} : {};
+  const lootLocationID = positive(killerRecord.stationID || killerRecord.structureID);
+  const shipID = positive(record.shipID);
   try {
-    const shipID = positive(record.shipID);
     for (const item of shipID ? require("../inventory/itemStore").listCharacterItems(id, { locationID: shipID }) : []) {
       const typeID = positive(item.typeID);
       if (!typeID) continue;
       const units = Number(item.singleton) > 0 ? 1 : Math.max(1, Math.trunc(Number(item.stacksize ?? item.quantity) || 1));
       value += shipValue(typeID) * units;
-      items.push({ typeID, flag: Number(item.flagID) || 0, singleton: Number(item.singleton) > 0 ? 1 : 0, qtyDropped: 0, qtyDestroyed: units });
+      const dropped = real && lootLocationID ? dropCount(positive(item.itemID), units) : 0;
+      plan.push({ itemID: positive(item.itemID), typeID, units, dropped });
+      items.push({ typeID, flag: Number(item.flagID) || 0, singleton: Number(item.singleton) > 0 ? 1 : 0, qtyDropped: dropped, qtyDestroyed: units - dropped });
     }
   } catch (_) { /* hull only */ }
   value = Math.round(value);
@@ -229,6 +243,13 @@ async function paperLoss(bot, { systemID, reason = "simulated loss", attackerCha
     charged.set(String(killmail.killID), 0);
     if (charged.size > 5_000) charged.delete(charged.keys().next().value);
   }
+  if (real && shipID && killmail && killmail.killID) {
+    const destroyed = destroyOnPaper(id, shipID, plan, positive(attackerCharacterID), lootLocationID);
+    if (destroyed) {
+      charged.set(String(killmail.killID), 0);
+      return { killID: killmail.killID, value, charged: 0, shipTypeID, destroyed: true, looted: destroyed.looted };
+    }
+  }
   if (value > 0) {
     // A pilot short of ISK pays what it has; the ship is still replaced.
     let balance = value;
@@ -245,6 +266,49 @@ async function paperLoss(bot, { systemID, reason = "simulated loss", attackerCha
     charged.set(String(killmail.killID), chargedISK);
   }
   return { killID: killmail && killmail.killID || null, value, charged: chargedISK, shipTypeID };
+}
+
+// EVEJS_PLAYER_BOTS_PAPER_LOSS_REAL=0: a paper loss charges for a
+// replacement instead of destroying the ship.
+function realLosses() {
+  return String(process.env.EVEJS_PLAYER_BOTS_PAPER_LOSS_REAL || "1").trim() !== "0";
+}
+
+// About half of each stack drops, the same way every time for an item.
+function dropCount(itemID, units) {
+  let seed = (Number(itemID) || 1) % 2_147_483_647;
+  let dropped = 0;
+  const draws = Math.min(units, 64);
+  for (let index = 0; index < draws; index += 1) {
+    seed = (seed * 48_271) % 2_147_483_647;
+    if (seed % 2 === 0) dropped += 1;
+  }
+  return units > 64 ? Math.round(units * dropped / draws) : dropped;
+}
+
+// The ship and what it carried are gone; the drops go to the killer's
+// hangar. The pilot then flies whatever it owns (EveJS boards another of its
+// ships, or a capsule).
+function destroyOnPaper(characterID, shipID, plan, killerID, lootLocationID) {
+  let store;
+  try { store = require("../inventory/itemStore"); } catch (_) { return null; }
+  let looted = 0;
+  if (killerID && lootLocationID) {
+    for (const row of plan) {
+      if (!row.dropped || !row.itemID) continue;
+      try {
+        const moved = store.transferItemToOwnerLocation(row.itemID, killerID, lootLocationID, store.ITEM_FLAGS.HANGAR,
+          row.units > 1 ? row.dropped : null);
+        if (moved && moved.success !== false) looted += row.dropped;
+      } catch (_) { /* destroyed with the ship */ }
+    }
+  }
+  try {
+    const removed = store.removeInventoryItem(shipID);
+    if (removed && removed.success === false) return null;
+  } catch (_) { return null; }
+  try { store.ensureCharacterActiveShipItem(characterID); } catch (_) { /* repaired on next read */ }
+  return { looted };
 }
 
 // What a paper loss actually charged the pilot, by killmail: the corp never
@@ -295,5 +359,5 @@ function status() {
   }).sort((a, b) => (b.simRuns + b.liveRuns) - (a.simRuns + a.liveRuns));
 }
 
-module.exports = { plan, numbers, observeLive, noteSimulated, paperLoss, chargedFor, pay, earnings, status, band,
+module.exports = { plan, numbers, observeLive, noteSimulated, paperLoss, dropCount, realLosses, chargedFor, pay, earnings, status, band,
   _testing: { deps, reset: () => { data = {}; }, PRIORS, CALIBRATED_AFTER } };

@@ -87,12 +87,31 @@ function recordLoss(victimCharacterID, shipTypeID, killerCharacterID, totalValue
   const killerCorp = corpOf(killerCharacterID);
   if (killerCorp) { add(killerCorp, "kills", 1); add(killerCorp, "iskDestroyed", lost); }
   replaceLoss(victimCharacterID, corporationID, shipTypeID, value, refundCap);
+  lifeEvents(victimCharacterID, killerCharacterID, lost);
+  // Every loss goes into the six-hourly kill report (no ISK figures).
+  try { require("./playerBotStoryRuntime").noteKill({ victimCharacterID, killerCharacterID, shipTypeID }); } catch (_) { /* the news is a bonus */ }
+}
+
+// A loss and a kill change the pilots (playerBotLifeRuntime): the loser grows
+// careful or cunning, the winner bolder; a player who killed a pilot is
+// remembered (a big thing), and a big loss makes the story.
+function lifeEvents(victimCharacterID, killerCharacterID, lost) {
+  try {
+    const life = require("./playerBotLifeRuntime");
+    const bots = require("./playerBotRuntime");
+    const victimBot = bots.getBotByCharacterID(positive(victimCharacterID));
+    const killerBot = bots.getBotByCharacterID(positive(killerCharacterID));
+    if (victimBot) life.onLoss(victimBot.characterID);
+    if (killerBot) life.onWin(killerBot.characterID);
+    if (victimBot && positive(killerCharacterID) && !killerBot) life.relate(victimBot.characterID, positive(killerCharacterID), -0.5, true);
+  } catch (_) { /* life is a bonus */ }
 }
 
 function recordKill(killerCharacterID, shipTypeID) {
   const corporationID = corpOf(killerCharacterID);
   add(corporationID, "kills", 1);
   add(corporationID, "iskDestroyed", price(shipTypeID));
+  try { if (require("./playerBotRuntime").getBotByCharacterID(positive(killerCharacterID))) require("./playerBotLifeRuntime").onWin(positive(killerCharacterID)); } catch (_) { /* life is a bonus */ }
 }
 
 // `refundCap`: what a simulated loss actually charged the pilot (never
@@ -180,5 +199,18 @@ function overview() {
   return { days: days.map((day) => ({ day, ...all.days[day].total })), today: today.total, corporations: topCorps };
 }
 
-module.exports = { overview, recordAmmo, recordFight, recordFuel, recordIssue, recordKill, recordLoss, replaceLoss,
+// One corporation's ships lost and kills over its last `days` days.
+function corpTotals(corporationID, days = 3) {
+  const all = load();
+  const key = String(positive(corporationID));
+  let lost = 0;
+  let kills = 0;
+  for (const day of Object.keys(all.days).sort().slice(-days)) {
+    const row = (all.days[day].corps || {})[key];
+    if (row) { lost += Number(row.shipsLost) || 0; kills += Number(row.kills) || 0; }
+  }
+  return { lost, kills };
+}
+
+module.exports = { corpTotals, overview, recordAmmo, recordFight, recordFuel, recordIssue, recordKill, recordLoss, replaceLoss,
   _testing: { load, reset() { data = { days: {} }; }, blank } };

@@ -1,5 +1,59 @@
 # EveJS Playerbots
 
+> **What this repository is, for now.** `eveC-playerbots-addon` currently holds
+> the **live, working version** of the Playerbots add-on: the JavaScript code
+> running on Luna's (@ubermidas) EveJS 261130.2 server today, published as it
+> is. It stays that way **until the conversion to C starts**; from then on this
+> repository becomes the home of the C version. Until that happens, treat
+> everything here as the current EveJS add-on, not as a C port.
+>
+> Much of the newest work (hiring, trade deals, moon mining, ship SKINs, the
+> memory relief) is fresh from the live server and still being proven in play.
+> For the love of the Emperor, please open an issue on GitHub if something is
+> not working as intended, rather than reporting it in Discord.
+>
+> **Install with Docker.** Docker Compose is the only suggested way to install
+> this version. The EVEJS Launcher / native Windows route is still in the
+> repository but is **not really supported** here: it is not what the live
+> server runs and it is not tested with each change.
+
+## Install or update in three commands (Docker)
+
+You need EveJS **261130.2** set up with Docker, Docker with the Compose v2
+plugin, Python 3.10+ and Git.
+
+**Fresh install**
+
+```sh
+git clone https://github.com/kroryan/eveC-playerbots-addon
+cd eveC-playerbots-addon
+python3 install.py /path/to/evejs --start
+```
+
+**Update** (same folder, any time this repository changes)
+
+```sh
+cd eveC-playerbots-addon
+git pull
+python3 install.py /path/to/evejs --start
+```
+
+On Windows use `python` in place of `python3`, and your EveJS folder (for
+example `C:\EVE\evejs-261130.2`) in place of `/path/to/evejs`.
+
+The installer checks your EveJS version and every file it will replace before
+it writes anything, backs up what it replaces, never touches the game
+database, rebuilds the EveJS image, starts the server, waits until it is
+healthy and starts the bots. An update is the same command: it recognises what
+the last install wrote and only stops to ask about server files someone
+changed by hand (rerun with `--replace-conflicts` to take the new ones). Add
+`--dry-run` to see what it would do without changing anything. Expect 20 to
+30 minutes for the rebuild, then open the dashboard at
+`http://127.0.0.1:8080`.
+
+**Give it time after every install or update:** bots take about an hour to
+look busy and up to a day to settle, and each restart starts that over.
+
 **A living population for your EveJS server.** Playerbots are real EveJS
 characters, in real corporations, who play the game on their own. They mine,
 build, trade, run planetary colonies, patrol, fight wars and claim space, and
@@ -39,8 +93,9 @@ On Windows, double-click `install.cmd`, or run `python install.py`.
 
 It asks for your EveJS folder and how you run EveJS:
 
-1. **Docker Compose**
+1. **Docker Compose** (the suggested route)
 2. **Native**: Node.js on this PC, through EVEJS Launcher or `StartServer.bat`
+   (not really supported in this repository; see the note at the top)
 
 Every route checks your EveJS version and every file it will replace before
 writing anything, backs up what it replaces, and never touches the game
@@ -67,6 +122,10 @@ mode or Server Panel? Give the installer your extra Compose files once; see
 [Other Compose setups](GUIDE.md#other-compose-setups).
 
 ### Native: EVEJS Launcher or StartServer.bat (no Docker - only semi-supported.)
+
+> **Not really supported here.** Docker is the only suggested way to install
+> this version. The native route below is kept for reference and may lag
+> behind the Docker add-on.
 
 You need EveJS **261130.2** run natively with **Node.js 26.13+** (what EveJS 261130.2 requires), and Python
 3.10+ for the installer. The native package is
@@ -285,6 +344,7 @@ fleet; staff can command any bot. Every command, with examples:
 | `/bots corp recall` / `corp work` | Recall your corporation home / send it back to work |
 | `/bots corp ships set <job> <styles>` | What kind of ships the corporation flies, e.g. `set security concord` (CEO/staff) |
 | `/bots corp voice set <text>` | The corporation's brain guide: how its pilots talk and handle danger (CEO/staff) |
+| `/bots corp news on` / `off` | Post Galactic News on your corporation's bulletin board (CEO/staff; off until turned on) |
 | `call me <name>` | Said in local or to a bot: every bot calls you that from then on |
 | `/bots corp inviteall` | Invite every eligible bot into the recruitment corporation (your own corporation when none is set) |
 
@@ -308,6 +368,7 @@ restarts, and win over `.env`. On EVEJS Launcher, values saved under
 | Online rotation | 8 hours | 5 minutes – 7 days |
 | Most bots per system | 30 | 1 – 300 |
 | Work slots | 5,000 | 1 – 5,000 |
+| Living floor (% of roster) | 50 | 0 – 100 (never under 500 pilots, never over Work slots) |
 | Relocations at once | 100 | 1 – 1,000 |
 | PI colony setups at once | 10 | 1 – 500 |
 | Stay within (jumps of HQ) | 5 | 0 – 30 (0 lets pilots roam) |
@@ -432,7 +493,13 @@ and so on; see [Roster and population](GUIDE.md#roster-and-population)).
 | `EVEJS_PLAYER_BOTS_RAID_EVERY_MS` | 10800000 | How often a corporation raids a rival (hourly under a "Raid our rivals" order; low/null or war targets only) |
 | `BRAIN_BANTER_MS` | 360000 | Brain: how often bots banter in a system where a player can read local |
 | `BRAIN_OFFSTAGE_BANTER_MS` | 1200000 | Brain: how often two pilots no player can hear have an exchange that is remembered but not posted (0: never; at least 300000) |
-| `EVEJS_PLAYER_BOTS_LIVE_BUDGET` | 0 | Working pilots kept fully live out of sight, in the busiest systems. 0 (default): out of sight is simulated and only a player's area is live. Grows with headroom up to Most pilots online |
+| `EVEJS_PLAYER_BOTS_LIVE_BUDGET` | 0 | Working pilots kept fully live out of sight, in the busiest systems; also set on the dashboard (Settings → Live budget). 0 (default): out of sight is simulated and only a player's area is live. Grows with headroom up to Most pilots online |
+| `EVEJS_PLAYER_BOTS_COMBAT_JOBS_ONLY` | 1 | Security, piracy and sovereignty pilots only guard, patrol and fight; no sell, hauling, courier or PI chores (0: off) |
+| `EVEJS_PLAYER_BOTS_COLONY_SEARCH_HOPS` | 5 | How many jumps a pilot looks for a quiet high-sec system to set up a planetary colony (0–10) |
+| `EVEJS_PLAYER_BOTS_DIRECTOR_MAX_OLD_SPACE_MB` | 128 | Memory cap for the director's helper process |
+| `EVEJS_GAMESTORE_DIGEST_BASELINES` | 1 | Keep a short fingerprint of each saved table instead of a full copy (0: full copies) |
+| `EVEJS_GAMESTORE_PRELOAD_STATIC` | 0 | 1 loads static reference tables at boot instead of on first use |
+| `EVEJS_SQLITE_STMT_CACHE` | 1 | Reuse prepared database statements (0: off) |
 | `EVEJS_PLAYER_BOTS_FLEET_NAP` | 1 | `0` keeps docked fleet pilots out of sight connected between steps |
 | `EVEJS_PLAYER_BOTS_LIVE_MAX_P95_MS` / `_MAX_HEAP_PERCENT` | 600 / 78 | Game-loop delay and heap share above which the live budget shrinks |
 | `EVEJS_PLAYER_BOTS_MINER_DEFENSE` | 1 | Miners fight back with combat drones and call for help (0: retreat at once) |
@@ -474,11 +541,17 @@ rest. This keeps the server's space simulation for the systems players are in.
 Bot-run corporations with a headquarters office build the full production
 tree, from minerals and planetary goods through reactions, components,
 invention and T2/T3 to capitals, for their own pilots' ship ladders first and
-for profit second. Industry pilots work the plan at headquarters with
-corporation blueprints and the Industry hangar (division 3); miners, PI
-pilots, patrols (salvage) and gatherers (gas, moon materials, relics,
-datacores) feed it, and anything short is bought. Output is sold at
-headquarters. `/bots` corp deposit settings still apply.
+for profit second. Industry pilots work the plan at the corporation's own
+engineering complex (Raitaru, Azbel or Sotiyo) nearest headquarters, with a
+manufacturing plant online: it is the industry hub, with the corporation
+blueprints and the Industry hangar (division 3) in the corporation's office
+there (the first builder to arrive opens it). A corporation without one
+buys and anchors a Raitaru in its headquarters system, cores it and fits
+the manufacturing plant; its builders wait meanwhile and the floor calls in
+other pilots. Miners, PI pilots, patrols (salvage) and gatherers (gas, moon
+materials, relics, datacores) deliver to the complex, and anything short is
+bought. Player corporations' queues are still built at their headquarters.
+`/bots` corp deposit settings still apply.
 
 **The Industry tab** (dashboard, Manage) shows one corporation's production:
 targets and why, jobs by state, raw materials still owed, purchases, its plan
@@ -500,6 +573,23 @@ open at most; it never touches what you queued).
 | `EVEJS_PLAYER_BOTS_INDUSTRY_SPEED` | `10` | How much faster bot industry jobs finish (1 – 1000); player jobs are unchanged |
 | `EVEJS_PLAYER_BOTS_GATHER_ISK_PER_HOUR` | `20000000` | Value a gathering trip returns per hour of work |
 
+### Freight convoys
+
+Bot-run corporations haul with **public courier contracts**: finished goods
+from their engineering complex to headquarters (sold there on arrival) and
+their industry stock from headquarters to the complex, stockpiled even when
+nothing is short; an alliance mate without a complex sends its stock to one
+that has one, and fuel blocks go to the corporation's structures in low and
+null security. Their own and their alliance's freighter pilots take them;
+the cargo is real and a lost freighter drops by the game's rules. The
+escort grows with the cargo's value (none under 300 million ISK, 2 pilots
+under 1 billion, 4 under 3 billion, a full fleet above), a few convoys run
+per region at once (`EVEJS_PLAYER_BOTS_CONVOYS_PER_REGION`, 3), and
+`EVEJS_PLAYER_BOTS_CONVOYS=0` turns them off. Players find them on the
+contract board, in leaked news and Local talk, from departure and cynosural
+field sightings, and
+on the Territory Map (`tradeRoutes` in the map API).
+
 ### Offline simulation
 
 The same rule covers work. A miner or a PvE security patrol about to undock
@@ -508,7 +598,15 @@ returns what a live trip returns, on average: ore for its hold at its lasers'
 rate, or a replay of a recent live patrol's kills, bounty and loot. Live trips
 keep calibrating it. The trip then continues through the normal docked steps.
 A player arriving ends the trip early with its share; the next one is flown
-live. `EVEJS_PLAYER_BOTS_OFFLINE_SIM=0` turns it off. "Nearby" uses
+live.
+
+Trades that work in space do it on paper out of sight and count as undocked
+(station guest lists leave them out): mining, security patrols and mission
+sites, gathering, PI pickups and sovereignty. Sovereignty pilots run their
+Entosis capture through the game's own capture rules without a loaded
+system (warm-up, scoring, one strontium per five-minute cycle); a player
+coming within a jump stops the paper link, the progress stays, and the pilot
+flies the rest live. Sellers and builders work docked. `EVEJS_PLAYER_BOTS_OFFLINE_SIM=0` turns it off. "Nearby" uses
 `EVEJS_PLAYER_BOTS_QUIET_BUFFER_JUMPS`.
 
 Out of sight, a bot-led fleet works on paper together (the FC's trip is
