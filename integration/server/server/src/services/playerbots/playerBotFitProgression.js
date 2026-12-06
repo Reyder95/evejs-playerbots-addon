@@ -782,6 +782,13 @@ function readPilotSystemSecurity(bot) {
   }
 }
 
+// The answer depends only on the pilot's home system and station; it was
+// worked out for every candidate fit of every pilot (structure docking checks
+// read every structure's fitted modules): 23% of the main thread (6 Dec
+// profile). Remembered for five minutes per system and station.
+const capitalEnvCache = new Map();
+const CAPITAL_ENV_MS = 5 * 60_000;
+
 function isCapitalEligibleEnvironment(bot) {
   try {
     const loc = readPilotSystemSecurity(bot);
@@ -798,6 +805,20 @@ function isCapitalEligibleEnvironment(bot) {
       }
     } catch (_) { /* optional home runtime */ }
     if (!checkSystemID) return false;
+    const cacheKey = `${checkSystemID}:${homeStationID || 0}`;
+    const cached = capitalEnvCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < CAPITAL_ENV_MS) return cached.ok;
+    const ok = capitalEnvironmentFor(checkSystemID, homeStationID);
+    if (capitalEnvCache.size > 20_000) capitalEnvCache.clear();
+    capitalEnvCache.set(cacheKey, { at: Date.now(), ok });
+    return ok;
+  } catch (_) {
+    return false;
+  }
+}
+
+function capitalEnvironmentFor(checkSystemID, homeStationID) {
+  try {
     const worldData = require("../../space/worldData");
     const sys = worldData.getSolarSystemByID(checkSystemID) || {};
     if (!Number.isFinite(Number(sys.security)) || Number(sys.security) >= 0.45) {
