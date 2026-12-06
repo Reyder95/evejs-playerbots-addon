@@ -3079,10 +3079,13 @@ async function runDirectorInternal(bots = [], options = {}) {
     // Nothing found: a job from the pilot's own trade (Indra, 2026-12-06:
     // the floor must hold; half the director's tries came back empty).
     if (!assignment && !humanControlled) {
+      // Never mining as a fallback (everyone ends up mining): the pilot's own
+      // trade, else a part in someone else's job (an escort) or a gathering run.
       const fallbackKinds = {
-        mining: ["mining"], industry: ["industry"], trade: ["trade", "mining"], planetary: ["planetary", "mining"],
-        security: ["combat"], piracy: ["combat"], sovereignty: ["sovereignty", "combat"],
-      }[String(bot.specialty || "").toLowerCase()] || ["mining"];
+        mining: ["mining"], industry: ["industry", "gather"], trade: ["trade", "escort", "gather"],
+        planetary: ["planetary", "gather"], security: ["combat", "escort"], piracy: ["combat", "escort"],
+        sovereignty: ["sovereignty", "combat", "escort"],
+      }[String(bot.specialty || "").toLowerCase()] || ["gather", "escort"];
       let balance = 0;
       try { balance = Number(require("../account/walletState").getCharacterWallet(bot.characterID)?.balance) || 0; } catch (_) { balance = 0; }
       const fallbackContext = { operations: operationRuntime, balance, lastCycle: null, structureRuntime };
@@ -3093,7 +3096,14 @@ async function runDirectorInternal(bots = [], options = {}) {
           !require("./playerBotEngineeringRuntime").complexFor(corp);
       } catch (_) { builderWaits = false; }
       for (const kind of builderWaits ? [] : fallbackKinds) {
-        const picked = tryWorkKind(kind, bot, { autonomous: true }, fallbackContext);
+        let picked = null;
+        if (kind === "gather") {
+          try { const plan = require("./playerBotGatheringRuntime").chooseGathering(bot); picked = plan ? { kind: "gather", plan } : null; } catch (_) { picked = null; }
+        } else if (kind === "escort") {
+          try { picked = chooseMiningEscortAssignment(bot); } catch (_) { picked = null; }
+        } else {
+          picked = tryWorkKind(kind, bot, { autonomous: true }, fallbackContext);
+        }
         if (picked) { assignment = picked; break; }
       }
     }
