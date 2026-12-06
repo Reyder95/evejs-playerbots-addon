@@ -167,7 +167,8 @@ function extras() {
       sent: brain.sent, lines: brain.lines, errors: brain.errors, heard: brain.heard, rawLocal: brain.rawLocal, replies: brain.replies,
       named: brain.named, noBots: brain.noBots, throttled: brain.throttled, queued: brain.queued }, ...require("./playerBotChatRuntime").chatStats() };
   }, null);
-  return { sessions, work: split, liveBudget, director, memory, heap, profile, chat };
+  const scheduler = safe(() => require("./playerBotAutonomyRuntime").schedulerStats(), null);
+  return { sessions, work: split, liveBudget, director, memory, heap, profile, chat, scheduler };
 }
 
 function fileFor(date = new Date()) {

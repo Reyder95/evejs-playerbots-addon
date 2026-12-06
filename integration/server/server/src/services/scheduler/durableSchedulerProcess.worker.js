@@ -302,8 +302,46 @@ async function leaseDueJobs() {
   return leasedJobs;
 }
 
+// EveJS Playerbots: a bot's step is published as soon as it is leased, and
+// its lease is saved with the flush that follows, instead of after it. Each
+// dispatch pass waited for a durable flush of the whole job table (seconds,
+// up to half a minute next to a large group save), so bot steps ran up to
+// 30 minutes late while the game thread sat mostly idle. A bot step handed
+// out twice after a crash is re-read from the bot's saved work and is
+// harmless. EVEJS_SCHEDULER_PLAYERBOTS_FAST_PUBLISH=0 restores the strict
+// order for them too; every other job keeps it.
+const PLAYERBOTS_FAST_PUBLISH = String(process.env.EVEJS_SCHEDULER_PLAYERBOTS_FAST_PUBLISH || "1").trim() !== "0";
+function publishesBeforeSave(job) {
+  return PLAYERBOTS_FAST_PUBLISH && String(job && job.type || "").startsWith("playerbots.");
+}
+
+// One background save at a time; leases made while it runs go with the next.
+let leaseSave = null;
+let leaseSaveAgain = false;
+function saveLeasesSoon() {
+  if (leaseSave) { leaseSaveAgain = true; return; }
+  leaseSave = commitJobs().catch(() => {}).finally(() => {
+    leaseSave = null;
+    if (leaseSaveAgain) { leaseSaveAgain = false; saveLeasesSoon(); }
+  });
+}
+
 async function publishLeasedJobs(leasedJobs) {
   if (leasedJobs === null) return;
+  const early = leasedJobs.filter(publishesBeforeSave);
+  if (early.length > 0) {
+    for (const leased of early) {
+      const current = readJob(leased.jobID);
+      if (!current || current.state !== "running" || current.leaseToken !== leased.leaseToken) continue;
+      if (publishEvent) publishEvent("scheduler.due", cloneValue(leased));
+    }
+    leasedJobs = leasedJobs.filter((job) => !publishesBeforeSave(job));
+    if (leasedJobs.length === 0) {
+      saveLeasesSoon();
+      armTimer();
+      return;
+    }
+  }
   // A lease reaches disk, with the store's next group, before the game hears of it: after a
   // crash a delivered job is never handed out again under a lease nobody saved.
   if (leasedJobs.length > 0) await commitJobs();

@@ -196,7 +196,9 @@ function checkLag() {
   const lateLimit = Number(process.env.EVEJS_PLAYER_BOTS_AUTOSCALE_LATENESS_MS) || 60_000;
   const now = Date.now();
   const window = Math.max(1, Math.round(AUTO_AFTER_MS / CHECK_MS));
-  lagChecks.push(lag > limit || late > lateLimit * 5);
+  // Late steps count only on a busy thread (lateness on an idle one is the
+  // scheduler's queue, which a CPU profile does not show).
+  lagChecks.push(lag > limit || (late > lateLimit * 5 && lag > 50));
   if (lagChecks.length > window) lagChecks = lagChecks.slice(-window);
   if (lagChecks.length < window || now - lastAutoAt < AUTO_EVERY_MS) return;
   const above = lagChecks.filter(Boolean).length;

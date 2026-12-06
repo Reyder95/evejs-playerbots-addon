@@ -49,6 +49,26 @@ the Windows launcher package adds a fourth number for its own releases.
   checks tethering distance before access (21%) and reads one system's ESS
   bank instead of all (5%). Systems with no player in them rebuild their
   structures' scene entities every 30 s instead of every 4 s (8%).
+- **Regression fixes (2026-12-06 night).**
+  - *Almost no bots worked.* Bot jobs ran ~30 minutes late with the game
+    thread 70% idle, and the autoscale read that as load and cut the cap to
+    its floor. Late jobs now count only while the thread is busy too
+    (event loop p95 over half the lag limit), and the cap grows whenever
+    the thread is not busy.
+  - *Why jobs were late.* The scheduler process handed out each batch of
+    leased jobs only after a durable save of its whole job table (seconds,
+    up to half a minute next to a large save), 64 at a time. Bot steps
+    (`playerbots.*` jobs) are now handed out as soon as they are leased and
+    saved with the save that follows; every other job keeps the strict
+    order. `EVEJS_SCHEDULER_PLAYERBOTS_FAST_PUBLISH=0` restores it. The perf
+    record now shows the scheduler's dispatch (running, queued, waiting).
+  - *Chat and brain decisions empty.* The brain was switched to qwen3:30b,
+    a reasoning model: on Ollama it spent each request's token budget
+    thinking, so chat lines and JSON decisions came back empty or late.
+    Reasoning models (qwen3, deepseek-r1, ...) are now asked not to think
+    (`think: false`; `BRAIN_THINK=1` lets them), and leftover thinking is
+    stripped from answers.
+  - Profiles on late steps only while the thread is busy too.
 - **CONCORD corporations fly Marshals** (Indra, 2026-12-05). Their pilots
   had never got one: a Marshal needs Black Ops (itself on a Battleship V),
   the catalog's Marshal fits carry officer and deadspace modules over the

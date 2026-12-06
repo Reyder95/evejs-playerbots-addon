@@ -85,9 +85,14 @@ function createPlanner(options = {}) {
         // jobs start on time (lateness under autoscale.latenessMs). Either
         // one failing cuts the cap below what is working now; both well
         // inside lets it grow.
+        // Late jobs count only while the game thread is busy too: with the
+        // event loop idle, lateness comes from elsewhere (the scheduler's own
+        // queue), and cutting pilots does not help; the first live night cut
+        // the cap to its floor that way while the server sat 70% idle.
         const lateness = Number(snapshot.latenessMs) || 0;
-        const over = load.pauseLowPriorityWork === true || lag > auto.lagMs || lateness > auto.latenessMs;
-        const under = lag < auto.lagMs * 0.5 && lateness < auto.latenessMs * 0.25;
+        const busy = lag > auto.lagMs * 0.5;
+        const over = load.pauseLowPriorityWork === true || lag > auto.lagMs || (busy && lateness > auto.latenessMs);
+        const under = !busy;
         const working = positive(snapshot.working);
         if (over) cap = Math.max(floor, Math.floor(Math.min(cap, working || cap) * 0.9));
         else if (under) cap = Math.ceil(cap * 1.1) + 20;

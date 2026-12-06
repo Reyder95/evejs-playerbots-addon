@@ -115,7 +115,9 @@ function capAfter(snapshot, ticks = 6) {
 test("the working cap falls when players would feel lag or jobs start late, and grows when both are well inside", () => {
   const auto = { enabled: true, lagMs: 100, latenessMs: 60_000 };
   const base = { maxOnline: 25_000, capFloor: 200, working: 1_000, autoscale: auto };
-  assert.equal(capAfter({ ...base, load: { eventLoopP95Ms: 30 }, latenessMs: 120_000 }), 900, "late jobs cut below what is working");
+  assert.equal(capAfter({ ...base, load: { eventLoopP95Ms: 70 }, latenessMs: 120_000 }), 900, "late jobs on a busy thread cut below what is working");
+  assert.ok(capAfter({ ...base, maxOnline: 25_000, load: { eventLoopP95Ms: 30 }, latenessMs: 1_800_000 }) >= 1_000,
+    "late jobs on an idle thread do not cut (the lateness is not load)");
   assert.equal(capAfter({ ...base, load: { eventLoopP95Ms: 300 }, latenessMs: 0 }), 900, "lag cuts too");
   assert.equal(capAfter({ ...base, load: { eventLoopP95Ms: 30 }, latenessMs: 1_000 }), 25_000, "both inside: no cut");
   assert.equal(capAfter({ ...base, autoscale: { ...auto, enabled: false }, load: { eventLoopP95Ms: 300 }, latenessMs: 120_000 }), 25_000,

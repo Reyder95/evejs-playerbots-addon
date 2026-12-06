@@ -94,3 +94,25 @@ test("a chat line that timed out behind a longer request is tried once more", as
     assert.equal(brain.state.lineRetries, 1);
   } finally { global.fetch = realFetch; }
 });
+
+test("reasoning models (qwen3 and the like) are asked not to think, and leftover thinking is dropped", async () => {
+  const providers = require("../addons/playerbots/brain/providers.js");
+  assert.equal(providers.thinkOff("qwen3:30b"), true);
+  assert.equal(providers.thinkOff("mistral-small3.2"), false);
+  assert.equal(providers.withoutThinking("<think>plan the line</think>\nfly safe o7"), "fly safe o7");
+  assert.equal(providers.withoutThinking("half a thought</think> o7"), "o7");
+  const bodies = [];
+  const realFetch = global.fetch;
+  global.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    if (body.think === false && bodies.length === 1) return { ok: false, status: 400, text: async () => '{"error":"think value \\"false\\" is not supported for this model"}', json: async () => ({ error: "think value not supported" }) };
+    return { ok: true, status: 200, json: async () => ({ response: "<think>x</think>o7" }) };
+  };
+  try {
+    const text = await providers.generate({ provider: "ollama", url: "http://x" }, { model: "qwen3:30b", prompt: "hi", maxTokens: 64 });
+    assert.equal(text, "o7");
+    assert.equal(bodies[0].think, false);
+    assert.equal(bodies[1].think, undefined, "asked again without the field");
+  } finally { global.fetch = realFetch; }
+});

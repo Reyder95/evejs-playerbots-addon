@@ -55,6 +55,31 @@ async function request(target, path, body, timeoutMs, method = "POST") {
   return response.json();
 }
 
+// Reasoning models (qwen3, deepseek-r1, ...) think before they answer: on
+// Ollama the thinking takes the token budget (a 64-token chat line came back
+// empty) and the time. The brain asks them not to think (BRAIN_THINK=1 lets
+// them), and drops any thinking that still comes back in the text.
+const THINKING_MODELS = /qwen3|deepseek-r1|qwq|magistral|gpt-oss|reasoning|cogito|exaone-deep/i;
+function thinkOff(model) {
+  return String(process.env.BRAIN_THINK || "").trim() !== "1" && THINKING_MODELS.test(String(model || ""));
+}
+function withoutThinking(text) {
+  return String(text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/^[\s\S]*?<\/think>/i, "").trim();
+}
+// An Ollama request with think: false; an Ollama too old (or a model) that
+// refuses the field is asked again without it.
+async function ollamaRequest(target, path, body, timeoutMs) {
+  if (!thinkOff(body.model)) return request(target, path, body, timeoutMs);
+  try {
+    return await request(target, path, { ...body, think: false }, timeoutMs);
+  } catch (error) {
+    // Ollama answers 400 to a field it (or the model) does not take.
+    const refused = Number(error && (error.status ?? error.statusCode)) === 400 || /think/i.test(String(error && error.message || ""));
+    if (!refused) throw error;
+    return request(target, path, body, timeoutMs);
+  }
+}
+
 // One completion. options: { system, prompt, model, maxTokens, temperature,
 // json, timeoutMs, keepAlive }. Returns the text.
 async function generate(target, options) {
@@ -71,7 +96,7 @@ async function generate(target, options) {
       temperature,
     }, options.timeoutMs);
     const choice = result && Array.isArray(result.choices) ? result.choices[0] : null;
-    return String(choice && choice.message && choice.message.content || "");
+    return withoutThinking(choice && choice.message && choice.message.content);
   }
   if (provider === "anthropic") {
     const result = await request(target, "/v1/messages", {
@@ -84,7 +109,7 @@ async function generate(target, options) {
     return (result && Array.isArray(result.content) ? result.content : [])
       .filter((part) => part && part.type === "text").map((part) => part.text).join("");
   }
-  const result = await request(target, "/api/generate", {
+  const result = await ollamaRequest(target, "/api/generate", {
     model: options.model,
     prompt,
     ...(system ? { system } : {}),
@@ -93,7 +118,7 @@ async function generate(target, options) {
     options: { num_predict: maxTokens, temperature },
     ...(options.keepAlive ? { keep_alive: options.keepAlive } : {}),
   }, options.timeoutMs);
-  return String(result && result.response || "");
+  return withoutThinking(result && result.response);
 }
 
 // The models a server offers, with sizes where it says (Ollama only). With
@@ -160,7 +185,7 @@ async function chatWithTools(target, options) {
       toolCalls: (message.tool_calls || []).map((call) => ({ name: String(call.function && call.function.name || ""), arguments: parseArgs(call.function && call.function.arguments) })),
     };
   }
-  const result = await request(target, "/api/chat", {
+  const result = await ollamaRequest(target, "/api/chat", {
     model: options.model, messages, stream: false,
     ...(openaiTools.length ? { tools: openaiTools } : {}),
     options: { num_predict: maxTokens, temperature },
@@ -168,7 +193,7 @@ async function chatWithTools(target, options) {
   }, options.timeoutMs);
   const message = (result && result.message) || {};
   return {
-    text: String(message.content || ""),
+    text: withoutThinking(message.content),
     toolCalls: (message.tool_calls || []).map((call) => ({ name: String(call.function && call.function.name || ""), arguments: parseArgs(call.function && call.function.arguments) })),
   };
 }
@@ -184,4 +209,4 @@ function parseJSON(text) {
   try { return JSON.parse(value.slice(start, end + 1)); } catch (_) { return null; }
 }
 
-module.exports = { DEFAULT_URLS, PROVIDERS, ProviderError, baseUrl, chatWithTools, generate, headersFor, listModels, parseJSON };
+module.exports = { DEFAULT_URLS, PROVIDERS, ProviderError, baseUrl, chatWithTools, generate, headersFor, listModels, parseJSON, thinkOff, withoutThinking };

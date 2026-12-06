@@ -95,6 +95,17 @@ function measuredJobHandler(handler) {
   };
 }
 
+// The durable scheduler's dispatch: handlers running, jobs queued for a
+// slot, handler entries waiting for a turn (perf record).
+function schedulerStats() {
+  try {
+    const stats = durableScheduler && typeof durableScheduler.getStats === "function" ? durableScheduler.getStats() : null;
+    if (!stats) return null;
+    return { dispatch: stats.dispatch || null, entries: stats.entries || null, supervisor: stats.supervisor ? { state: stats.supervisor.state, restarts: stats.supervisor.restarts } : null,
+      ...(stats.due !== undefined ? { due: stats.due } : {}), ...(stats.pending !== undefined ? { pending: stats.pending } : {}) };
+  } catch (error) { return { error: String(error && error.message || error).slice(0, 120) }; }
+}
+
 function stableHash32(value) {
   let hash = 2166136261;
   for (const character of String(value)) {
@@ -2066,6 +2077,7 @@ function formatAutonomyStatus(options = {}) {
 }
 
 module.exports = {
+  schedulerStats,
   stepLatenessMs: () => stepLatenessMs,
   ensureActiveBotStep,
   wakeStep,
