@@ -68,6 +68,15 @@ let rosterIndexCache = null;
 // A pilot with no work in any priority is looked at again after this long,
 // instead of on every pass (each look is a full assignment search).
 const NO_WORK_RECHECK_MS = 90_000;
+// What the no-job fallback tried and found, and who was left with nothing,
+// for the perf log (read and cleared there each minute).
+let fallbackStats = {};
+function noteFallback(key, picked) {
+  const row = fallbackStats[key] || (fallbackStats[key] = { tried: 0, picked: 0 });
+  row.tried += 1;
+  if (picked) row.picked += 1;
+}
+function takeFallbackStats() { const out = fallbackStats; fallbackStats = {}; return out; }
 // How far a PI pilot looks for a colony site when none is within its normal range.
 const COLONY_WIDE_SEARCH_HOPS = 12;
 const COLONY_WIDE_RETRY_MS = 15 * 60_000;
@@ -3177,6 +3186,7 @@ async function runDirectorInternal(bots = [], options = {}) {
           // A colony the planner just failed to place is not retried here.
           if (picked && picked.kind === "colony" && colonyQueueReason) picked = null;
         }
+        noteFallback(kind, Boolean(picked));
         if (picked) { assignment = picked; break; }
       }
     }
@@ -3206,6 +3216,7 @@ async function runDirectorInternal(bots = [], options = {}) {
         const entry = { ...getBotDirectorAssignment(bot.characterID) };
         entry.noWorkUntil = now + NO_WORK_RECHECK_MS;
         entry.lastMessage = "No work in any of its corporation's priorities right now; looking again shortly.";
+        noteFallback(`no-job:${String(bot.specialty || "other")}`, false);
         saveBotDirectorAssignment(bot.characterID, entry);
       } else skipped(bot, "crowded system, no station with room nearby");
       continue;
@@ -3668,6 +3679,7 @@ function formatPlayerOrders() {
 }
 
 module.exports = {
+  takeFallbackStats,
   clearAssignmentCooldowns,
   forgetRemovedPilotDirectorState,
   _testing: { chooseRearmAssignment, chooseDowntimeAssignment, fighterOnly, saveState, saveStateDurable, flushDirectorTableDurable, industryCoolingDown, marketOrderCapacityCoolingDown, emptySaleCoolingDown, upgradeCoolingDown, combatCoolingDown, countProductiveBots, onlineHumanCorporationIDs,
