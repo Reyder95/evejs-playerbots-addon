@@ -1081,8 +1081,8 @@
     "server/src/services/playerbots/playerBotMarketDatabase.js": {
       "baseSha256": null,
       "subsystem": "playerbots-core",
-      "sourceSha256": "151b0df872c3bbac997f0f2f4e2bb7841b8a9eb2cd5e505881523c70a35096c6",
-      "overlaySha256": "151b0df872c3bbac997f0f2f4e2bb7841b8a9eb2cd5e505881523c70a35096c6"
+      "sourceSha256": "f3b1c4fecb3c295a715d5854800017ec4f6bad46c515c412101de8071276f625",
+      "overlaySha256": "f3b1c4fecb3c295a715d5854800017ec4f6bad46c515c412101de8071276f625"
     },
     "server/src/services/playerbots/playerBotMarketMakerRuntime.js": {
       "baseSha256": null,
@@ -1750,7 +1750,7 @@
     "addons/playerbots/dashboard/js/view-world.js": "29994513d3f32c059d399001c974bbdd84f0f49c6740574276f9d7c45042dd61",
     "addons/playerbots/dashboard/styles.css": "d29cb8dbf602df195f087834759e8c92769e88e79d438b46a7af7f98e1ddcb27",
     "addons/playerbots/dashboard-server.js": "c5d57d433ea46d93ec8240ae0db215bac74bb77160738ea9099d65e2e943175d",
-    "addons/playerbots/index.js": "74ed5a23d2f76b351061137789c0ae3949fd35abda6363a3045654c741b173f9",
+    "addons/playerbots/index.js": "a2127c74988f4994061ca61d0f453f35eca7d3f3a2fa301876a44917c5b212d8",
     "addons/playerbots/manifest.json": "9ab945bd7813cc542ac34c9f1e5fc3d2e7023dd31f91be2c938619a1c8b24d42",
     "addons/playerbots/playerbots.py": "f375e4dc136b61ded768214fde7240ce914e8a6be5b334e8d51291e83af41660"
   }

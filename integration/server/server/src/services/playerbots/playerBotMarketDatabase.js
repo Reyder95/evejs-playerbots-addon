@@ -83,6 +83,11 @@ function createMarketReader(options) {
       retryAt = now() + 5_000;
       if (now() - logAt >= 30_000) {
         logAt = now();
+        // A read-only open of the market's WAL database fails with "unable
+        // to open database file" while the market daemon is stopped (it
+        // removes its shared-memory file on exit); it opens once the
+        // daemon is back.
+        if (/unable to open database file/i.test(String(error && error.message))) error.message += " (the market daemon is stopped or still starting)";
         warn(`[PlayerBots] Market planning database unavailable; retry in 5s: ${error.message}`);
       }
       throw error;
