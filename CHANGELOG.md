@@ -69,6 +69,10 @@ the Windows launcher package adds a fourth number for its own releases.
     (`think: false`; `BRAIN_THINK=1` lets them), and leftover thinking is
     stripped from answers.
   - Profiles on late steps only while the thread is busy too.
+  - *Bots in a player's fleet are always real*, docked too (they were data
+    while docked, so the fleet window, fleet chat orders and warps could
+    miss them). A bot that accepts a player's invitation is registered at
+    once; such bots are never cut by the autoscale.
 - **CONCORD corporations fly Marshals** (Indra, 2026-12-05). Their pilots
   had never got one: a Marshal needs Black Ops (itself on a Battleship V),
   the catalog's Marshal fits carry officer and deadspace modules over the

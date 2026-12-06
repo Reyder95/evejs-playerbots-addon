@@ -141,3 +141,17 @@ test("over the cap, the pilots longest at their jobs stop first and rest; pilots
   assert.equal(isResting(4, options.now + 31 * 60_000), false);
   resetCuts();
 });
+
+test("bots in a fleet with a player are real wherever they are, docked too", () => {
+  stubSight({ players: [30000142], records: { 21: { solarSystemID: 30002187, stationID: 60000001 }, 22: { solarSystemID: 30002187, stationID: 60000001 } } });
+  const d = sight._testing.deps;
+  d.bots = () => ({ getBotByCharacterID: (id) => (id > 20 && id < 30 ? { characterID: id } : null) });
+  d.fleets = () => ({ runtimeState: { fleets: new Map([
+    [1, { members: new Map([[90000001, {}], [21, {}]]) }], // a player and a bot
+    [2, { members: new Map([[22, {}], [23, {}]]) }], // bots only
+  ]) } });
+  assert.equal(sight.needsSession(21), true);
+  assert.equal(sight.needsSession(22), false);
+  assert.deepEqual(sight.pinnedIDs(), [21]);
+  sight._testing.reset();
+});

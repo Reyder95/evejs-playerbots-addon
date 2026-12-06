@@ -33,6 +33,8 @@ const deps = {
   quiet: lazy("./playerBotQuietTravelRuntime"),
   characters: lazy("../character/characterState"),
   load: () => require("./playerBotLoadController").getPlayerBotLoadController().getStatus() || {},
+  fleets: lazy("../fleets/fleetRuntime"),
+  bots: lazy("./playerBotRuntime"),
   settings: () => require("./playerBotConfigurationRuntime").getSettings() || {},
 };
 
@@ -78,17 +80,21 @@ function pin(characterID, ms = PIN_MS, now = Date.now()) {
   if (pins.size > 10_000) pins.delete(pins.keys().next().value);
   return true;
 }
+// Pinned pilots (a player talked or traded with them lately) and bots in a
+// fleet with a player: real wherever they are.
 function pinnedIDs(now = Date.now()) {
-  const out = [];
+  const out = new Set();
   for (const [id, until] of pins) {
     if (until <= now) pins.delete(id);
-    else out.push(id);
+    else out.add(id);
   }
-  return out;
+  for (const id of playerFleetBotIDs(now)) out.add(id);
+  return [...out];
 }
 function isPinned(characterID, now = Date.now()) {
-  const until = Number(pins.get(positive(characterID))) || 0;
-  return until > now;
+  const id = positive(characterID);
+  const until = Number(pins.get(id)) || 0;
+  return until > now || playerFleetBotIDs(now).has(id);
 }
 
 function readRecord(characterID) {
@@ -101,11 +107,33 @@ function isDocked(record) {
   return Boolean(positive(record && (record.stationID || record.structureID)));
 }
 
+// Bots in a fleet with a player are real wherever they are, docked too: the
+// player's fleet window, fleet chat orders ("undock and follow"), warps and
+// broadcasts treat them as connected pilots.
+const FLEET_TTL_MS = 5_000;
+let fleetCache = null;
+function playerFleetBotIDs(now = Date.now()) {
+  if (fleetCache && now - fleetCache.at < FLEET_TTL_MS && now >= fleetCache.at) return fleetCache.ids;
+  const ids = new Set();
+  try {
+    const fleets = deps.fleets();
+    const bots = deps.bots();
+    for (const fleet of (fleets.runtimeState && fleets.runtimeState.fleets ? fleets.runtimeState.fleets.values() : [])) {
+      const members = fleet && fleet.members ? [...fleet.members.keys()].map(positive).filter(Boolean) : [];
+      const isBot = (id) => Boolean(bots.getBotByCharacterID(id));
+      if (!members.some((id) => !isBot(id))) continue;
+      for (const id of members) if (isBot(id)) ids.add(id);
+    }
+  } catch (_) { /* no fleets */ }
+  fleetCache = { at: now, ids };
+  return ids;
+}
+
 // Whether this pilot should hold a registered session now.
 function needsSession(characterID, record = null, now = Date.now()) {
   const id = positive(characterID);
   if (!id) return false;
-  if (isPinned(id, now)) return true;
+  if (isPinned(id, now) || playerFleetBotIDs(now).has(id)) return true;
   const row = record || readRecord(id);
   if (isDocked(row)) return false;
   return playerArea(now).near.has(positive(row.solarSystemID));
@@ -131,10 +159,10 @@ function dataStepMs() {
   return Math.round(DATA_STEP_MIN_MS + share * (DATA_STEP_MAX_MS - DATA_STEP_MIN_MS));
 }
 
-function reset() { playersCache = null; pins.clear(); }
+function reset() { playersCache = null; fleetCache = null; pins.clear(); }
 
 module.exports = {
-  enabled, playerArea, pin, pinnedIDs, isPinned, needsSession, isDockedPilot, dataStepMs,
+  enabled, playerArea, pin, pinnedIDs, isPinned, needsSession, isDockedPilot, dataStepMs, playerFleetBotIDs,
   PIN_MS, DATA_STEP_MIN_MS, DATA_STEP_MAX_MS,
   _testing: { deps, pins, reset },
 };

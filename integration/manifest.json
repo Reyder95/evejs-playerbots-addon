@@ -430,8 +430,8 @@
     },
     "server/src/services/fleets/fleetRuntime.js": {
       "baseSha256": "ba51d3e7513477c93659e67b8584d855c7115c45b7571131395e070a02b61bd4",
-      "sourceSha256": "9886fef2ff95986b88bc951ce1aa14809fcdbbdb997811eed1482b77afbceb02",
-      "overlaySha256": "9886fef2ff95986b88bc951ce1aa14809fcdbbdb997811eed1482b77afbceb02",
+      "sourceSha256": "9e6e8ad051e903f0dd9819d241f4981d23975657755c7b81159f13612b6018f4",
+      "overlaySha256": "9e6e8ad051e903f0dd9819d241f4981d23975657755c7b81159f13612b6018f4",
       "subsystem": "fleets"
     },
     "server/src/services/inventory/itemStore.js": {
@@ -1296,8 +1296,8 @@
     "server/src/services/playerbots/playerBotSightRuntime.js": {
       "baseSha256": null,
       "subsystem": "playerbots-core",
-      "sourceSha256": "9692c1f9d1dafd693c59ae38ef6acb97af0f72fcee9d063766d268c45cd09d6c",
-      "overlaySha256": "9692c1f9d1dafd693c59ae38ef6acb97af0f72fcee9d063766d268c45cd09d6c"
+      "sourceSha256": "2dbf6a66accd40313fdb6c5127c4e57396bef917857cd57ce57cca2619bf0f94",
+      "overlaySha256": "2dbf6a66accd40313fdb6c5127c4e57396bef917857cd57ce57cca2619bf0f94"
     },
     "server/src/services/playerbots/playerBotSimJobRuntime.js": {
       "baseSha256": null,
