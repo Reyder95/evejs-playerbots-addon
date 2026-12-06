@@ -368,3 +368,30 @@ test("CPU/PG: the game's fitting engine decides whether a fit goes online for th
   assert.equal(resources.fitsResources(bot, { hullTypeID: 587, moduleTypeIDs: [1, 1, 2, 3] }), true, "no fitting data: onlining decides");
   assert.equal(resources.fitCheckStats.refused, 1);
 });
+
+test("CPU/PG answers are kept by a fingerprint of the pilot's skills, never by holding the game's skill maps", () => {
+  const resources = require(`${root}playerBotFitResources`);
+  let calls = 0;
+  resources._testing.deps.fitting = () => ({
+    getRequiredSlotFamily: () => "high",
+    buildShipResourceState: () => { calls += 1; return { cpuOutput: 100, powerOutput: 100, cpuLoad: 10, powerLoad: 10 }; },
+  });
+  const skills = (level) => new Map([[3426, { trainedSkillLevel: level }], [3413, { trainedSkillLevel: 4 }]]);
+  let map = skills(3);
+  resources._testing.deps.skillMap = () => map;
+  resources._testing.answers.clear();
+  const bot = { characterID: 5 };
+  const rung = { hullTypeID: 587, moduleTypeIDs: [1] };
+  assert.equal(resources.fitsResources(bot, rung), true);
+  map = skills(3); // the game rebuilt every map (someone else trained): same skills
+  assert.equal(resources.fitsResources(bot, rung), true);
+  assert.equal(calls, 1, "same skills, new map object: the answer is reused");
+  map = skills(4); // this pilot trained
+  resources.fitsResources(bot, rung);
+  assert.equal(calls, 2);
+  for (const row of resources._testing.answers.values()) {
+    assert.ok(!Object.values(row).some((value) => value instanceof Map), "no skill map is kept");
+  }
+  assert.equal(resources.skillPrint(skills(3)), resources.skillPrint(skills(3)));
+  assert.notEqual(resources.skillPrint(skills(3)), resources.skillPrint(skills(4)));
+});

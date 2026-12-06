@@ -12,10 +12,30 @@ const deps = {
     return typeof skills.getCachedCharacterSkillMap === "function" ? skills.getCachedCharacterSkillMap(characterID) : null;
   },
 };
-// One answer per pilot and fit until the pilot's skills change (the shared
-// skill map is replaced when they do).
+// One answer per pilot and fit until the pilot's own skills change. The game
+// replaces every pilot's shared skill map whenever any pilot's skills change
+// (one global version), so the answers keep a small fingerprint of the
+// pilot's skills, never the map: keeping maps held every superseded copy
+// alive (5 GB in 11 hours, 6 Dec perf log).
 const answers = new Map();
 const MAX_ANSWERS = 20_000;
+const prints = new WeakMap(); // skill map -> fingerprint (computed once per map)
+
+function skillPrint(map) {
+  if (!map || typeof map.forEach !== "function") return null;
+  const known = prints.get(map);
+  if (known) return known;
+  let sum = 0;
+  let mix = 0;
+  map.forEach((record, typeID) => {
+    const level = Number(record && (record.trainedSkillLevel ?? record.skillLevel)) || 0;
+    sum += level;
+    mix = (mix + (Number(typeID) || 0) * (level + 1)) % 2_147_483_647;
+  });
+  const print = `${map.size}:${sum}:${mix}`;
+  prints.set(map, print);
+  return print;
+}
 const FLAG_BY_FAMILY = { low: 11, med: 19, high: 27, rig: 92, subsystem: 125 };
 const fitCheckStats = { checks: 0, ms: 0, refused: 0, unknown: 0 };
 
@@ -26,12 +46,13 @@ function fitsResources(bot, rung) {
   const key = `${characterID}:${Number(rung.hullTypeID)}:${modules.join(",")}`;
   let map = null;
   try { map = deps.skillMap(characterID); } catch (_) { map = null; }
+  const print = skillPrint(map);
   const known = answers.get(key);
-  if (known && map && known.map === map) return known.ok;
+  if (known && print && known.print === print) return known.ok;
   const ok = evaluate(bot, rung, modules);
-  if (map && ok !== null) {
+  if (print && ok !== null) {
     if (answers.size >= MAX_ANSWERS) answers.clear();
-    answers.set(key, { map, ok });
+    answers.set(key, { print, ok });
   }
   return ok !== false;
 }
@@ -70,4 +91,4 @@ function evaluate(bot, rung, modules) {
   }
 }
 
-module.exports = { fitsResources, fitCheckStats, _testing: { deps, answers } };
+module.exports = { fitsResources, fitCheckStats, skillPrint, _testing: { deps, answers } };

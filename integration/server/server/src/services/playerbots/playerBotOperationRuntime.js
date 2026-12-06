@@ -2551,27 +2551,30 @@ function listShipLadderItemDemand() {
 }
 
 // Asked for every candidate fit of every pilot the director weighs: the
-// answer is kept per fit and pilot until the pilot's skills change (the
-// skill map is versioned), which was 5 GB of garbage an hour.
-const rungUseCache = new WeakMap(); // rung -> Map(characterID -> { map, ok })
+// answer is kept per fit and pilot until the pilot's skills change, which was
+// 5 GB of garbage an hour. It keeps a fingerprint of the pilot's skills, not
+// the skill map: the game replaces every pilot's map whenever anyone's skills
+// change, and holding the old maps kept them all alive.
+const rungUseCache = new WeakMap(); // rung -> Map(characterID -> { print, ok })
 function canUseRung(bot, rung) {
   const id = Number(bot && bot.characterID) || 0;
-  let map = null;
+  let print = null;
   try {
     const skillState = require("../skills/skillState");
-    map = skillState.getCachedCharacterSkillMap ? skillState.getCachedCharacterSkillMap(id) : null;
-  } catch (_) { map = null; }
-  const perRung = map && rung && typeof rung === "object" ? rungUseCache.get(rung) : null;
+    const map = skillState.getCachedCharacterSkillMap ? skillState.getCachedCharacterSkillMap(id) : null;
+    print = map ? require("./playerBotFitResources").skillPrint(map) : null;
+  } catch (_) { print = null; }
+  const perRung = print && rung && typeof rung === "object" ? rungUseCache.get(rung) : null;
   const hit = perRung && perRung.get(id);
-  if (hit && hit.map === map) return hit.ok;
+  if (hit && hit.print === print) return hit.ok;
   const ammoIDs = typeof fitDoctrines === "function" && fitDoctrines() ? fitDoctrines().ammunitionTypeIDs(rung) : [];
   const ok = [rung.hullTypeID, ...(rung.moduleTypeIDs || []), ...(rung.droneTypeIDs || []), ...(rung.fighterTypeIDs || []), ...ammoIDs]
     .every((typeID) => hasSkills(bot, requiredSkillsForType(typeID))) && fitsResources(bot, rung);
-  if (map && rung && typeof rung === "object") {
+  if (print && rung && typeof rung === "object") {
     let rows = perRung;
     if (!rows) { rows = new Map(); rungUseCache.set(rung, rows); }
     if (rows.size > 8_000) rows.clear();
-    rows.set(id, { map, ok });
+    rows.set(id, { print, ok });
   }
   return ok;
 }

@@ -706,7 +706,9 @@ function buildNetworkStream(commandCenterItemID, spotOrSpots, plan = PLAN) {
 }
 
 function hasColonySkill(bot) {
-  const map = require("../skills/skillState").getCharacterSkillMap(bot.characterID);
+  // Read only: the shared skill map, not a fresh copy of every skill.
+  const skillState = require("../skills/skillState");
+  const map = (skillState.getCachedCharacterSkillMap || skillState.getCharacterSkillMap)(bot.characterID);
   const record = map && (map.get ? map.get(COMMAND_CENTER_UPGRADES_SKILL) : map[COMMAND_CENTER_UPGRADES_SKILL]);
   return (Number(record && (record.trainedSkillLevel ?? record.skillLevel)) || 0) >= COMMAND_CENTER_LEVEL;
 }
