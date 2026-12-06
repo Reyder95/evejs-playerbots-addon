@@ -173,6 +173,7 @@ function rungFor(position, tier, role = "security", options = {}) {
           maxWaveThreatScore: tier * 12,
           maxSiteWaves: 4 + tier * 2,
           catalogIndex: position,
+          ...(record.plain ? { plain: true } : {}),
           tier: 2,
           weapons: WORK_ROLES.has(role) ? 0 : weapons,
         });
@@ -300,6 +301,28 @@ function ladderRungFor(bot, role, shipTypeID) {
   return rung && entry.plain ? Object.freeze({ ...rung, plain: true }) : rung;
 }
 
+// A pilot whose catalog fit does not go online (CPU or powergrid) on its hull
+// keeps the hull and takes the fit's plain-module twin. Returns the twin, or
+// null when the fit has none (or is already plain).
+function usePlain(bot, hullTypeID) {
+  const all = load();
+  const key = String(positive(bot && bot.characterID));
+  const hull = String(positive(hullTypeID));
+  const hulls = hullsOf(all[key]);
+  const entry = hulls[hull];
+  if (!entry || entry.plain === true || !Number.isInteger(Number(entry.index))) return null;
+  const role = entry.role === "sovereignty" ? "security" : entry.role || "security";
+  const original = rungFor(positive(entry.index), Number(entry.tier) || 0, role);
+  const twin = original && plainOf(entry.styled ? { ...original, styled: true, doctrine: entry.doctrine || role, family: entry.family,
+    tier: Number(entry.tier) || original.maxSiteDifficulty } : original, role);
+  if (!twin) return null;
+  hulls[hull] = { ...entry, plain: true };
+  const main = positive(all[key].hullTypeID) === positive(hullTypeID) ? { ...all[key], plain: true } : all[key];
+  all[key] = { ...main, hulls };
+  try { deps.repo().write("playerBots", STORE_ROW, all); } catch (_) { /* in memory */ }
+  return twin;
+}
+
 // Drop a pilot's catalog fit (it could not be restocked); the next GM pass
 // picks a fresh one.
 function forget(bot, shipTypeID = 0) {
@@ -396,7 +419,7 @@ function plainTypeOf(typeID) {
 function plainOf(rung, role = "security") {
   if (!rung || rung.plain === true || !Number.isInteger(rung.catalogIndex)) return null;
   const twin = rungFor(rung.catalogIndex, rung.maxSiteDifficulty || 1, role, { plain: true });
-  if (!twin || !/plain modules/.test(twin.name) ) return null;
+  if (!twin || twin.plain !== true) return null;
   if (!rung.styled) return Object.freeze({ ...twin, plain: true });
   return Object.freeze({ ...twin, plain: true, doctrine: rung.doctrine, family: rung.family, styled: true, score: rung.score,
     tier: rung.tier, maxSiteDifficulty: rung.maxSiteDifficulty, name: `${rung.name.replace(/\)$/, "")}, plain modules)` });
@@ -780,6 +803,7 @@ function fitParts(position) {
 module.exports = {
   mixHull,
   plainOf,
+  usePlain,
   plainTypeOf,
   plainRecord,
   listFits,

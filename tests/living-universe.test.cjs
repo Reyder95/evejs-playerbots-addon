@@ -246,3 +246,86 @@ test("news: a six-hourly kill report without ISK, no two stories of a kind in a 
   for (let i = 1; i < posted.length; i += 1) if (posted[i] === posted[i - 1]) assert.fail(`same kind twice: ${posted}`);
   assert.equal(posted.length, 4, posted.join(","));
 });
+
+test("an absorbed corporation is fully wound up: pilots, every wallet, hangars, structures, then the game's liquidation", async () => {
+  const story = pb("playerBotStoryRuntime.js");
+  const d = story._testing.deps;
+  d.repo = () => memoryRepo();
+  story._testing.reset();
+  d.brain = () => ({ noteEvent() {} });
+  d.mail = () => ({ send() {} });
+  d.styles = () => ({ isBotCorporation: () => true });
+  d.logger = () => ({ info() {}, warn() {} });
+  const corps = { 10: { corporationName: "Old", ceoID: 1, stationID: 60003760 }, 20: { corporationName: "Big", ceoID: 5, allianceID: 99 } };
+  const members = { 10: [1, 2], 20: [5, 6, 7, 8] };
+  d.corporations = () => ({
+    getCorporationRecord: (id) => corps[id] || null,
+    getCharacterIDsInCorporation: (id) => members[id] || [],
+    getAllianceCorporationIDs: () => [],
+  });
+  d.grievance = () => ({ hostilesOf: () => [] });
+  story._testing.joinCoalition(10, [20], "Pact");
+  const wallets = { "10:1000": 1e6, "10:1003": 2e6, "20:1000": 1e9 };
+  d.corpWallet = () => ({
+    getCorporationWalletBalance: (id, div = 1000) => wallets[`${id}:${div}`] || 0,
+    adjustCorporationWalletDivisionBalance: (id, div, delta) => { wallets[`${id}:${div}`] = (wallets[`${id}:${div}`] || 0) + delta; return { success: true }; },
+  });
+  const roster = [1, 2, 5].map((characterID) => ({ characterID, characterName: `P${characterID}` }));
+  const joined = [];
+  d.bots = () => ({
+    getBotByCharacterID: (id) => roster.find((b) => b.characterID === id) || null,
+    createBotSession: (bot) => ({ characterID: bot.characterID }),
+    acceptBotCorporationInvitation: (reg, session, bot, to) => {
+      members[10] = members[10].filter((id) => id !== bot.characterID); members[to].push(bot.characterID); joined.push(bot.characterID); return { success: true };
+    },
+  });
+  let resigned = null;
+  d.registry = () => ({ Handle_ResignFromCEO: (args, session) => {
+    resigned = { args, by: session.characterID };
+    corps[10].deleted = 1; members[10] = [];
+    return Promise.resolve(null);
+  } });
+  d.corpRuntime = () => ({ getCorporationOffices: (id) => (id === 10 ? [{ stationID: 60003760, officeID: 700 }, { stationID: 60008494, officeID: 701 }] : [{ stationID: 60003760, officeID: 800 }]) });
+  const stacks = { "700": [{ itemID: 1, flagID: 116 }], "701": [{ itemID: 2, flagID: 115 }], "60003760:62": [{ itemID: 3, flagID: 62 }] };
+  const transfers = [];
+  d.itemStore = () => ({
+    listContainerItems: (owner, loc, flag) => (owner === 10 ? stacks[flag === null ? String(loc) : `${loc}:${flag}`] || [] : []),
+    transferItemToOwnerLocationIdempotent: (itemID, owner, loc, flag) => { transfers.push([itemID, owner, loc, flag]); return { success: true }; },
+  });
+  const structureMoves = [];
+  d.structures = () => ({
+    listOwnedStructures: (id) => (id === 10 ? [{ structureID: 1035000000001, ownerCorpID: 10 }] : []),
+    updateStructureRecord: (sid, fn) => { structureMoves.push(fn({ structureID: sid, ownerCorpID: 10, ownerID: 10, allianceID: null })); return { success: true }; },
+  });
+  const out = story._testing.absorb(10);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(out.into, 20);
+  assert.equal(out.closed, true);
+  assert.deepEqual(resigned, { args: [], by: 1 }, "the old CEO resigns alone: the game liquidates the corporation");
+  assert.deepEqual(joined.sort(), [1, 2], "every pilot, the old CEO last, ends up in the absorber");
+  assert.equal(wallets["10:1000"] + wallets["10:1003"], 0, "every wallet division is emptied");
+  assert.equal(wallets["20:1000"], 1e9 + 3e6);
+  assert.deepEqual(transfers.sort((a, b) => a[0] - b[0]), [
+    [1, 20, 800, 116], // same station, the absorber's office, same division
+    [2, 20, 60008494, 62], // no office there: the absorber's deliveries
+    [3, 20, 60003760, 62],
+  ]);
+  assert.deepEqual(structureMoves.map((s) => [s.ownerCorpID, s.ownerID, s.allianceID]), [[20, 20, 99]]);
+  assert.equal(corps[10].deleted, 1);
+});
+
+test("an absorption whose hangars cannot move leaves the corporation open and tells no story", () => {
+  const story = pb("playerBotStoryRuntime.js");
+  const d = story._testing.deps;
+  const items = d.itemStore;
+  d.itemStore = () => ({ listContainerItems: (owner, loc, flag) => (owner === 10 && flag === null ? [{ itemID: 9, flagID: 115 }] : []), transferItemToOwnerLocationIdempotent: () => ({ success: false }) });
+  const before = story._testing.stats.absorbed;
+  d.corporations = () => ({ getCorporationRecord: (id) => ({ 10: { corporationName: "Old", ceoID: 1 }, 20: { corporationName: "Big", ceoID: 5 } }[id]), getCharacterIDsInCorporation: (id) => (id === 10 ? [1] : [5, 6, 7]), getAllianceCorporationIDs: () => [] });
+  d.registry = () => ({ Handle_ResignFromCEO: () => { throw new Error("must not resign"); } });
+  d.corpRuntime = () => ({ getCorporationOffices: (id) => (id === 10 ? [{ stationID: 1, officeID: 700 }] : []) });
+  d.structures = () => ({ listOwnedStructures: () => [] });
+  const out = story._testing.absorb(10);
+  assert.equal(out, null);
+  assert.equal(story._testing.stats.absorbed, before);
+  d.itemStore = items;
+});

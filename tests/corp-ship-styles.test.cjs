@@ -318,3 +318,53 @@ test("a fit the pilot cannot take as it is falls back to its plain-module twin, 
   const original = catalog.styledPick(bot, "security", {});
   assert.ok(original && !original.plain, "a pilot that can take the original gets it");
 });
+
+test("a fit that does not go online (CPU/PG) on the pilot's hull switches to its plain-module twin, keeping the hull", () => {
+  setup();
+  setupCatalog();
+  const deps = catalog._testing.deps;
+  const types = {
+    100: { name: "Pithum A-Type Medium Shield Booster", groupID: 40, metaGroupID: 6 },
+    101: { name: "Medium Shield Booster II", groupID: 40, metaGroupID: 2 },
+  };
+  const baseRegistry = deps.registry();
+  deps.fitall().forEach((fit) => { fit.fitData = [[100, 19, 1]]; });
+  deps.registry = () => ({
+    resolveItemByTypeID: (typeID) => types[typeID] || baseRegistry.resolveItemByTypeID(typeID),
+    resolveItemByName: (name) => (name === "Medium Shield Booster II" ? { success: true, match: { typeID: 101 } } : { success: false }),
+  });
+  deps.fittingRuntime = () => ({ getTypeAttributeValue: (typeID, name) => (name === "metaGroupID" ? (types[typeID] || {}).metaGroupID || 0 : 0) });
+  let saved = {};
+  deps.repo = () => ({ ensureTable() {}, read: () => ({ success: true, data: saved }), write: (t, k, v) => { saved = JSON.parse(JSON.stringify(v)); return { success: true }; } });
+  catalog._testing.reset();
+  styles.setStyles(98000009, "combat", ["concord"], { source: "user" });
+  const bot = { characterID: 4, corporationID: 98000009 };
+  const original = catalog.styledPick(bot, "security", {});
+  assert.ok(original && !original.plain);
+  catalog.remember(bot, "security", original);
+  const twin = catalog.usePlain(bot, original.hullTypeID);
+  assert.ok(twin && twin.plain === true && twin.hullTypeID === original.hullTypeID, "same hull, plain modules");
+  assert.equal(catalog.assignment(bot, original.hullTypeID).plain, true, "remembered for restocking");
+  assert.equal(catalog.usePlain(bot, original.hullTypeID), null, "already plain: nothing lower to switch to");
+});
+
+test("CPU/PG: the game's fitting engine decides whether a fit goes online for this pilot; unknown counts as fitting", () => {
+  const resources = require(`${root}playerBotFitResources`);
+  const seen = [];
+  let output = { cpuOutput: 100, powerOutput: 50 };
+  resources._testing.deps.fitting = () => ({
+    getRequiredSlotFamily: (typeID) => ({ 1: "high", 2: "med", 3: "low", 4: "rig" }[typeID] || null),
+    buildShipResourceState: (charID, ship, options) => {
+      seen.push({ charID, hull: ship.typeID, flags: options.fittedItems.map((item) => item.flagID) });
+      const load = options.fittedItems.length * 30;
+      return { ...output, cpuLoad: load, powerLoad: load / 3 };
+    },
+  });
+  const bot = { characterID: 77 };
+  assert.equal(resources.fitsResources(bot, { hullTypeID: 587, moduleTypeIDs: [1, 1, 2] }), true, "90 CPU of 100");
+  assert.deepEqual(seen[0], { charID: 77, hull: 587, flags: [27, 28, 19] }, "the pilot's own skills, real slot flags");
+  assert.equal(resources.fitsResources(bot, { hullTypeID: 587, moduleTypeIDs: [1, 1, 2, 3] }), false, "120 CPU of 100");
+  output = { cpuOutput: 0, powerOutput: 0 };
+  assert.equal(resources.fitsResources(bot, { hullTypeID: 587, moduleTypeIDs: [1, 1, 2, 3] }), true, "no fitting data: onlining decides");
+  assert.equal(resources.fitCheckStats.refused, 1);
+});

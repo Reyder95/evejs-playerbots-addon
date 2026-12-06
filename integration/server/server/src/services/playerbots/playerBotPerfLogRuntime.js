@@ -170,7 +170,8 @@ function extras() {
   const scheduler = safe(() => require("./playerBotAutonomyRuntime").schedulerStats(), null);
   // Shots on bots' ships that did no damage, by reason (since start).
   const blockedBotHits = safe(() => require("../../space/runtime/targetDamageApplication").getBlockedBotHits(), null);
-  return { sessions, work: split, liveBudget, director, memory, heap, profile, chat, scheduler, blockedBotHits };
+  const fitChecks = safe(() => ({ ...require("./playerBotFitResources").fitCheckStats }), null);
+  return { sessions, work: split, liveBudget, director, memory, heap, profile, chat, scheduler, blockedBotHits, fitChecks };
 }
 
 function fileFor(date = new Date()) {

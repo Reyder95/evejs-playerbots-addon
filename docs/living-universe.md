@@ -85,7 +85,12 @@ far as a player's would, within game law.
 - Bot corps rise and fall; pilots move between them; politics (alliances
   form and split, betrayals, mergers); the CEO's personality shapes the
   corp and CEOs get replaced. A corp that goes broke or empty is absorbed
-  by a bigger friendly corp (pilots and assets).
+  by a bigger friendly corp: its pilots, every wallet division, its
+  hangars (into the absorber's office at the same station, or its
+  Corporation Deliveries there) and its structures move over, then the old
+  CEO resigns alone and the game liquidates the corporation (closed,
+  offices and alliance cleared). A corp whose hangars do not all move stays
+  open and is tried again on the next pass.
 - Careers change rarely: only after big events.
 - Population: keep about 5,000; bots retire and rookies appear.
 - Hours: each bot has a home timezone and keeps human hours, and more bots
@@ -128,6 +133,5 @@ All at once.
   environment, so this was not benchmarked.
 
 Not built (no game support found): bounties, player-to-player private
-convo invitations from bots (they use local or EVE mail), moving corp
-hangar assets when a corp is absorbed (pilots and money move).
+convo invitations from bots (they use local or EVE mail).
 

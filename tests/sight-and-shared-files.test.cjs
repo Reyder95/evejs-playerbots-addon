@@ -58,9 +58,12 @@ test("data pilots step 1 min apart while the server keeps up, up to 10 min as it
   assert.equal(sight.dataStepMs(), 330_000);
 });
 
-test("shared files: Playerbots and EveJS performance patch stock EveJS to the native package's file, in either order", () => {
-  const performance = path.resolve(repo, "..", "evejs-performance");
-  if (!fs.existsSync(path.join(performance, "install.py"))) return; // checked out without its sibling
+test("shared files: Playerbots and EveJS performance patch stock EveJS to the native package's file, in either order", (t) => {
+  const performance = process.env.EVEJS_PERFORMANCE_DIR || path.resolve(repo, "..", "evejs-performance");
+  if (!fs.existsSync(path.join(performance, "install.py"))) {
+    t.skip("evejs-performance is not checked out next to this repository (set EVEJS_PERFORMANCE_DIR)");
+    return;
+  }
   const script = `
 import json, sys, importlib.util
 from pathlib import Path

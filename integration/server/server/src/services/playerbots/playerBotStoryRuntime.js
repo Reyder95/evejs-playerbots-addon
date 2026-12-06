@@ -62,6 +62,9 @@ const deps = {
   brain: lazy("./playerBotBrainBridge"),
   space: lazy("./playerBotSpaceRuntime"),
   registry: () => new (require("../corporation/corpRegistryRuntime"))(),
+  corpRuntime: lazy("../corporation/corporationRuntimeState"),
+  itemStore: lazy("../inventory/itemStore"),
+  structures: lazy("../structure/structureState"),
   logger: lazy("../../utils/logger"),
   now: () => Date.now(),
 };
@@ -660,32 +663,141 @@ function absorberFor(corporationID) {
     .sort((a, b) => b.members - a.members || b.money - a.money)[0] || null;
 }
 
+const WALLET_DIVISIONS = Object.freeze([1000, 1001, 1002, 1003, 1004, 1005, 1006]);
+const FLAG_CORP_DELIVERIES = 62;
+
+function officeLocation(office) {
+  return office ? positive(office.officeID) || positive(office.officeFolderID) || positive(office.itemID) : 0;
+}
+
+function officesOf(corporationID) {
+  try {
+    const offices = deps.corpRuntime().getCorporationOffices(positive(corporationID)) || [];
+    return Array.isArray(offices) ? offices : Object.values(offices);
+  } catch (_) { return []; }
+}
+
+// Every stack the absorbed corporation owns in its offices and deliveries
+// goes to the absorber at the same station: its office there when it has
+// one (same division), its Corporation Deliveries otherwise.
+function moveHangars(fromID, toID) {
+  const items = deps.itemStore();
+  const theirs = new Map(officesOf(toID).filter((o) => !o.impounded).map((o) => [positive(o.stationID), officeLocation(o)]));
+  const stations = new Set(officesOf(fromID).map((o) => positive(o.stationID)).filter(Boolean));
+  const hq = positive((deps.corporations().getCorporationRecord(fromID) || {}).stationID);
+  if (hq) stations.add(hq);
+  const sources = [];
+  for (const office of officesOf(fromID)) {
+    const loc = officeLocation(office);
+    if (loc) sources.push({ stationID: positive(office.stationID), locationID: loc, flagID: null });
+  }
+  for (const stationID of stations) sources.push({ stationID, locationID: stationID, flagID: FLAG_CORP_DELIVERIES });
+  let moved = 0;
+  let failed = 0;
+  for (const source of sources) {
+    let stacks = [];
+    try { stacks = items.listContainerItems(fromID, source.locationID, source.flagID) || []; } catch (_) { stacks = []; }
+    for (const stack of stacks) {
+      const office = theirs.get(source.stationID);
+      const target = office && source.flagID === null
+        ? { locationID: office, flagID: Number(stack.flagID) }
+        : { locationID: source.stationID, flagID: FLAG_CORP_DELIVERIES };
+      let result = null;
+      try {
+        result = items.transferItemToOwnerLocationIdempotent(Number(stack.itemID), toID, target.locationID, target.flagID, null, {
+          receiptKey: `playerbot-absorb:${fromID}:${stack.itemID}`,
+          fingerprint: { itemID: Number(stack.itemID), corporationID: toID, locationID: target.locationID, flagID: target.flagID },
+          reownContents: true,
+        });
+      } catch (error) { result = { success: false, errorMsg: error.message }; }
+      if (result && result.success) moved += 1; else failed += 1;
+    }
+  }
+  return { moved, failed };
+}
+
+// The absorber takes over the structures of the corporation it absorbs.
+function moveStructures(fromID, toID) {
+  const allianceID = positive((deps.corporations().getCorporationRecord(toID) || {}).allianceID) || null;
+  let moved = 0;
+  let owned = [];
+  try { owned = deps.structures().listOwnedStructures(fromID, { refresh: false }) || []; } catch (_) { owned = []; }
+  for (const structure of owned) {
+    if (structure.destroyedAt) continue;
+    try {
+      const out = deps.structures().updateStructureRecord(positive(structure.structureID), (row) => ({ ...row, ownerCorpID: toID, ownerID: toID, allianceID }));
+      if (out && out.success !== false) moved += 1;
+    } catch (_) { /* stays */ }
+  }
+  return moved;
+}
+
+function moveWallets(fromID, toID) {
+  let total = 0;
+  for (const division of WALLET_DIVISIONS) {
+    let money = 0;
+    try { money = Number(deps.corpWallet().getCorporationWalletBalance(fromID, division)) || 0; } catch (_) { money = 0; }
+    if (money <= 0) continue;
+    try {
+      const out = deps.corpWallet().adjustCorporationWalletDivisionBalance(fromID, division, -money, { description: `Absorbed by ${corpName(toID)}`.slice(0, 100) });
+      if (out && out.success !== false) {
+        deps.corpWallet().adjustCorporationWalletDivisionBalance(toID, 1000, money, { description: `Absorbed ${corpName(fromID)}`.slice(0, 100) });
+        total += money;
+      }
+    } catch (_) { /* the money stays */ }
+  }
+  return total;
+}
+
+// The last step: the old CEO, alone now, resigns. The game liquidates a
+// corporation whose only member resigns (closed, offices and alliance
+// cleared, the CEO sent to an NPC corporation); the CEO then joins the absorber.
+function closeAbsorbed(fromID, toID, oldCeo, absorberSession) {
+  const left = membersOf(fromID);
+  if (!oldCeo || left.length !== 1 || left[0] !== positive(oldCeo.characterID)) return false;
+  let pending;
+  try { pending = deps.registry().Handle_ResignFromCEO([], deps.bots().createBotSession(oldCeo)); } catch (error) {
+    deps.logger().warn(`[PlayerBots] Absorbed corporation ${fromID} could not be closed: ${String(error && (error.message || error)).slice(0, 160)}`);
+    return false;
+  }
+  Promise.resolve(pending).then(() => {
+    const record = deps.corporations().getCorporationRecord(fromID) || {};
+    if (!record.deleted) deps.logger().warn(`[PlayerBots] Absorbed corporation ${fromID} is not closed yet; its liquidation is still pending.`);
+    try { deps.bots().acceptBotCorporationInvitation(deps.registry(), absorberSession, oldCeo, toID); } catch (_) { /* stays in the NPC corporation */ }
+  }).catch(() => null);
+  return true;
+}
+
 function absorb(corporationID) {
-  const target = absorberFor(corporationID);
+  const fromID = positive(corporationID);
+  const target = absorberFor(fromID);
   if (!target) return null;
   const absorber = deps.corporations().getCorporationRecord(target.id) || {};
   const ceo = deps.bots().getBotByCharacterID(positive(absorber.ceoID));
   if (!ceo) return null;
+  const oldCeoID = positive((deps.corporations().getCorporationRecord(fromID) || {}).ceoID);
   const session = deps.bots().createBotSession(ceo);
   const registry = deps.registry();
   let moved = 0;
-  for (const memberID of membersOf(corporationID)) {
+  for (const memberID of membersOf(fromID)) {
+    if (memberID === oldCeoID) continue;
     const bot = deps.bots().getBotByCharacterID(memberID);
     if (!bot) continue;
-    try { if (deps.bots().acceptBotCorporationInvitation(registry, session, bot, target.id).success) moved += 1; } catch (_) { /* the CEO stays */ }
+    try { if (registry && deps.bots().acceptBotCorporationInvitation(registry, session, bot, target.id).success) moved += 1; } catch (_) { /* tried again next pass */ }
   }
-  const money = walletOf(corporationID);
-  if (money > 0) {
-    try {
-      const out = deps.corpWallet().adjustCorporationWalletDivisionBalance(corporationID, 1000, -money, { description: `Absorbed by ${corpName(target.id)}`.slice(0, 100) });
-      if (out && out.success !== false) deps.corpWallet().adjustCorporationWalletDivisionBalance(target.id, 1000, money, { description: `Absorbed ${corpName(corporationID)}`.slice(0, 100) });
-    } catch (_) { /* the money stays */ }
-  }
+  moveWallets(fromID, target.id);
+  const hangars = moveHangars(fromID, target.id);
+  const structures = moveStructures(fromID, target.id);
+  const oldCeo = deps.bots().getBotByCharacterID(oldCeoID);
+  const closed = hangars.failed === 0 && closeAbsorbed(fromID, target.id, oldCeo, session);
+  if (closed) moved += 1;
+  if (hangars.failed) deps.logger().warn(`[PlayerBots] Absorbed corporation ${fromID}: ${hangars.failed} hangar stacks did not move; it stays open until they do.`);
+  if (!closed) return moved || hangars.moved || structures ? { into: target.id, moved, closed, items: hangars.moved, structures } : null;
   stats.absorbed += 1;
-  record({ kind: "absorbed", text: told(corporationID, [`${corpName(target.id)} has absorbed the failing ${corpName(corporationID)}: ${moved} pilots change hands.`,
-    `${corpName(corporationID)} is no more; its ${moved} remaining pilots now fly for ${corpName(target.id)}.`,
-    `Merger: ${corpName(target.id)} takes in what is left of ${corpName(corporationID)}.`]), corporationIDs: [target.id, positive(corporationID)], importance: 3 });
-  return { into: target.id, moved };
+  record({ kind: "absorbed", text: told(fromID, [`${corpName(target.id)} has absorbed the failing ${corpName(fromID)}: ${moved} pilots change hands.`,
+    `${corpName(fromID)} is no more; its ${moved} remaining pilots now fly for ${corpName(target.id)}.`,
+    `Merger: ${corpName(target.id)} takes in what is left of ${corpName(fromID)}.`]), corporationIDs: [target.id, fromID], importance: 3 });
+  return { into: target.id, moved, closed, items: hangars.moved, structures };
 }
 
 // A bot CEO whose corporation keeps losing hands over to its most loyal pilot.

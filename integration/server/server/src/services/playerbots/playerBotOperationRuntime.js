@@ -2566,7 +2566,7 @@ function canUseRung(bot, rung) {
   if (hit && hit.map === map) return hit.ok;
   const ammoIDs = typeof fitDoctrines === "function" && fitDoctrines() ? fitDoctrines().ammunitionTypeIDs(rung) : [];
   const ok = [rung.hullTypeID, ...(rung.moduleTypeIDs || []), ...(rung.droneTypeIDs || []), ...(rung.fighterTypeIDs || []), ...ammoIDs]
-    .every((typeID) => hasSkills(bot, requiredSkillsForType(typeID)));
+    .every((typeID) => hasSkills(bot, requiredSkillsForType(typeID))) && fitsResources(bot, rung);
   if (map && rung && typeof rung === "object") {
     let rows = perRung;
     if (!rows) { rows = new Map(); rungUseCache.set(rung, rows); }
@@ -2574,6 +2574,11 @@ function canUseRung(bot, rung) {
     rows.set(id, { map, ok });
   }
   return ok;
+}
+
+// Loaded on first use (tests load this runtime with a fixed set of modules).
+function fitsResources(bot, rung) {
+  return require("./playerBotFitResources").fitsResources(bot, rung);
 }
 
 function hasSkills(bot, requiredSkills = []) {
@@ -4221,6 +4226,14 @@ async function advanceUpgrade(operation, bot) {
               // read again: try on the next step before retiring the fit.
               return failFit("holding", `GM assistance plugged in ${shortage === "cpu" ? "CPU" : "powergrid"} implants; module ${typeID} is tried again next step.`);
             }
+          }
+          if (!retried && shortage) {
+            // Too much for this pilot's skills: the same fit with plain
+            // modules on the same hull (Indra, 2026-12-05: plain fits when the
+            // original does not fit CPU/PG either).
+            let twin = null;
+            try { twin = require("./playerBotFitCatalogRuntime").usePlain(bot, operation.hullTypeID); } catch (_) { twin = null; }
+            if (twin) return failFit("blocked", `Could not online required module ${typeID} (${shortage} short); the pilot refits with the plain-module twin.`);
           }
           if (!retried && shortage) {
             // Too much for the hull even with every skill (and implants with
@@ -8342,6 +8355,7 @@ module.exports = {
   },
   _testing: {
     canUseRung,
+    fitsResources,
     advanceMining,
     sellMiningOutput,
     pickBelt,

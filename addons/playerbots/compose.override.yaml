@@ -59,6 +59,9 @@ services:
       EVEJS_PLAYER_BOTS_ENGAGEMENT_FAST_SLOTS: ${EVEJS_PLAYER_BOTS_ENGAGEMENT_FAST_SLOTS:-12}
       EVEJS_PLAYER_BOTS_WILDFIRE: ${EVEJS_PLAYER_BOTS_WILDFIRE:-1}
       EVEJS_PLAYER_BOTS_MARKET_MAKING: ${EVEJS_PLAYER_BOTS_MARKET_MAKING:-1}
+      # Read prices from the database the Docker market daemon actually serves
+      # (its own config), not the host-side default under externalservices.
+      EVEJS_PLAYERBOTS_MARKET_CONFIG: ${EVEJS_PLAYERBOTS_MARKET_CONFIG:-/app/docker/market-server.toml}
       # Corporation recruitment, member limits, corporation income and portraits.
       EVEJS_PLAYER_BOTS_RECRUITMENT_CORPORATION: ${EVEJS_PLAYER_BOTS_RECRUITMENT_CORPORATION:-}
       EVEJS_PLAYER_BOTS_AUTO_RECRUIT_CORPORATION: ${EVEJS_PLAYER_BOTS_AUTO_RECRUIT_CORPORATION:-0}

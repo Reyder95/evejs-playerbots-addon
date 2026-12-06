@@ -1174,8 +1174,9 @@ function reconcileActorConnections(options = {}) {
   const finish = () => {
     syncLocalPresence();
     syncScopedChannelPresence();
-    syncListedPresence(bots);
-    syncListedGuests(bots);
+    // Listings of docked data pilots never stop a reconcile.
+    try { syncListedPresence(bots); } catch (_) { /* next pass */ }
+    try { syncListedGuests(bots); } catch (_) { /* next pass */ }
     return {
       selected: plan.selectedCount,
       connected: getConnectedBotCharacterIDs().size,

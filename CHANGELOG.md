@@ -5,6 +5,27 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **Absorbed corporations are wound up for good.** A failing bot corp taken
+  over by a friendly one used to keep its CEO, its hangars, six of its seven
+  wallet divisions and its structures, and stayed open with one member. Now
+  every pilot, every wallet division, every hangar stack (to the absorber's
+  office at the same station, or its Corporation Deliveries there) and every
+  structure moves to the absorber, then the old CEO resigns alone and the
+  game's own liquidation closes the corporation; the CEO then joins the
+  absorber. The news story runs once, when the corporation is closed.
+- **Fits that do not fit CPU/PG take their plain twin.** Choosing a fit now
+  asks the game's fitting engine whether every module goes online on the
+  hull with that pilot's skills and implants; when it does not, the pilot
+  gets the same fit with plain modules (as for a fit it lacks skills for). A
+  module that still will not go online at fitting time switches the pilot
+  to the plain twin on the same hull before the fit is retired. The perf
+  log counts these checks (`fitChecks`).
+- **Market prices in Docker.** The server read prices from the host-side
+  market database path, which does not exist in the container, so every
+  price fell back to the item's base price (ship values, GM costs, budgets
+  and loss values were all off). The compose override now points it at the
+  database the Docker market daemon serves (`EVEJS_PLAYERBOTS_MARKET_CONFIG`,
+  default `/app/docker/market-server.toml`).
 - **Data pilots** (step 1 of the performance plan, docs/performance-options.md).
   A pilot is real (a registered session, a ship in space) only in space in a
   player's system or one jump away, or for 30 minutes after a player talked
