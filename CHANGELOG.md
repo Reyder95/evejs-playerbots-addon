@@ -5,6 +5,11 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **Made-job explorers range further.** A pilot given exploration as a made
+  job will fly the whole exploration range (6 jumps) for a stale scan, not
+  just 2, so each corporation has well over a handful of targets (live, about
+  10, one explorer each). The gate ring around a base and the wormhole index
+  are cached for the choice.
 - **A plain `docker compose` keeps the bots.** The installer sets
   `COMPOSE_FILE` in `.env` to compose.yaml plus the bots' override (keeping
   any files already listed), so restarting the server by hand no longer

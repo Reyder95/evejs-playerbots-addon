@@ -503,6 +503,17 @@ function chainSystems(startSystemID) {
 }
 
 // Active wormhole pairs indexed by every system they touch.
+// The wormhole index is read for every candidate system of every choice;
+// built once per PAIRS_CACHE_MS (holes open and close over hours).
+const PAIRS_CACHE_MS = 30_000;
+let pairsCache = { at: -Infinity, index: null };
+function cachedPairsBySystem(now = deps.now()) {
+  if (pairsCache.index && now - pairsCache.at < PAIRS_CACHE_MS) return pairsCache.index;
+  const index = pairsBySystem();
+  pairsCache = { at: now, index };
+  return index;
+}
+
 function pairsBySystem() {
   let pairs = [];
   try { pairs = deps.wormholes().listPairViews({ includeUndiscovered: true }) || []; } catch (_) { pairs = []; }
@@ -537,27 +548,20 @@ function scoreSystem(systemID, chart, pairs, now) {
 }
 
 // The best system within range (breadth-first over gates) from the base.
-function findTarget(bot, base, now = deps.now()) {
-  const start = stationSystem(base.stationID);
-  if (!start) return null;
-  const corporationID = positive(bot.corporationID);
-  const chart = chartFor(corporationID);
-  const pairs = pairsBySystem();
+// The known-space systems with a station around a base, by jumps (gates do
+// not change): built once per base.
+const ringCache = new Map(); // baseSystemID:maxJumps -> [{ systemID, stationID, hops }]
+function systemsAround(start, jumps) {
+  const key = `${start}:${jumps}`;
+  if (ringCache.has(key)) return ringCache.get(key);
+  const ring = [];
   const seen = new Set([start]);
   let frontier = [start];
-  let best = null;
-  for (let hop = 0; hop <= maxJumps() && frontier.length; hop += 1) {
+  for (let hop = 0; hop <= jumps && frontier.length; hop += 1) {
     for (const systemID of frontier) {
       if (isWormholeSpace(systemID)) continue;
-      const claim = claims.get(systemID);
-      if (claim && claim.until > now && claim.characterID !== positive(bot.characterID)) continue;
       const stationID = stationIn(systemID);
-      if (!stationID) continue;
-      const score = scoreSystem(systemID, chart, pairs, now);
-      // Only worth flying for: a fresh hole, a site to hack, or (close by) a stale scan.
-      if (!score.holes && !score.sites && !(score.stale && hop <= 2)) continue;
-      const weighted = score.value - hop * 0.35;
-      if (!best || weighted > best.weighted) best = { systemID, stationID, hops: hop, weighted, ...score };
+      if (stationID) ring.push({ systemID, stationID, hops: hop });
     }
     const next = [];
     for (const systemID of frontier) {
@@ -566,6 +570,32 @@ function findTarget(bot, base, now = deps.now()) {
       }
     }
     frontier = next;
+  }
+  if (ringCache.size > 2_000) ringCache.clear();
+  ringCache.set(key, ring);
+  return ring;
+}
+
+// The best system within range from the base. options.staleHops: how far a
+// stale scan alone is worth flying for (2 for explorers by trade, who go
+// where the finds are; the whole range for pilots given exploration as a made
+// job, so each corporation has more than a handful of targets).
+function findTarget(bot, base, now = deps.now(), options = {}) {
+  const start = stationSystem(base.stationID);
+  if (!start) return null;
+  const corporationID = positive(bot.corporationID);
+  const chart = chartFor(corporationID);
+  const pairs = cachedPairsBySystem(now);
+  const staleHops = Number.isFinite(options.staleHops) ? options.staleHops : 2;
+  let best = null;
+  for (const { systemID, stationID, hops: hop } of systemsAround(start, maxJumps())) {
+    const claim = claims.get(systemID);
+    if (claim && claim.until > now && claim.characterID !== positive(bot.characterID)) continue;
+    const score = scoreSystem(systemID, chart, pairs, now);
+    // Only worth flying for: a fresh hole, a site to hack, or (close enough) a stale scan.
+    if (!score.holes && !score.sites && !(score.stale && hop <= staleHops)) continue;
+    const weighted = score.value - hop * 0.35;
+    if (!best || weighted > best.weighted) best = { systemID, stationID, hops: hop, weighted, ...score };
   }
   return best;
 }
@@ -581,7 +611,7 @@ function chooseExploration(bot, options = {}) {
   const base = baseFor(bot);
   if (!base) return null;
   const now = deps.now();
-  const target = findTarget(bot, base, now);
+  const target = findTarget(bot, base, now, options.ordered === true ? { staleHops: maxJumps() } : {});
   if (!target) return null;
   claims.set(target.systemID, { characterID: positive(bot.characterID), corporationID, until: now + CLAIM_MS });
   return {
@@ -1622,6 +1652,8 @@ module.exports = {
       claims.clear();
       skillIDs.clear();
       candidateCache.clear();
+      pairsCache = { at: -Infinity, index: null };
+      ringCache.clear();
       filamentType = null;
       filamentDestinations = null;
       state = null;

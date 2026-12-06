@@ -580,3 +580,26 @@ test("exploration: the right tools open more containers", () => {
   assert.ok(hackChance(levels, "data", 1, false) >= 0.1);
   assert.ok(hackChance(levels, "data", 1, true) <= 0.95);
 });
+
+test("a pilot given exploration as a made job flies further for a stale scan than an explorer by trade", () => {
+  // Base 1 - 2 - 3 - 5 - 6 (station at 6, four jumps out); nothing to find
+  // but stale scans, and 1 and 2 are taken by other explorers.
+  Object.assign(GATES, { 3: [2, 5], 5: [3, 6], 6: [5] });
+  Object.assign(STATIONS, { 6: 60006 });
+  Object.assign(STATION_SYSTEM, { 60006: 6 });
+  Object.assign(SYSTEMS, { 5: { solarSystemID: 5, security: 0.5, regionID: 10000002 }, 6: { solarSystemID: 6, security: 0.5, regionID: 10000002 } });
+  try {
+    install();
+    pairs = [];
+    instances = {};
+    const { claims } = exploration._testing;
+    claims.set(1, { characterID: 900, corporationID: 77, until: now + 3_600_000 });
+    claims.set(2, { characterID: 901, corporationID: 77, until: now + 3_600_000 });
+    assert.equal(exploration.chooseExploration(scout), null);
+    const made = exploration.chooseExploration({ ...scout, characterID: 5, specialty: "trade" }, { ordered: true });
+    assert.equal(made && made.targetSystemID, 6);
+  } finally {
+    GATES[3] = [2]; delete GATES[5]; delete GATES[6]; delete STATIONS[6]; delete STATION_SYSTEM[60006]; delete SYSTEMS[5]; delete SYSTEMS[6];
+    exploration._testing.reset();
+  }
+});
