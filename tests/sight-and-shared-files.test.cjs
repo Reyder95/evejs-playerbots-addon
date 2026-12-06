@@ -169,7 +169,7 @@ test("a late brain is marked offline until it answers on time again", () => {
   assert.equal(status.late >= 1, true);
 });
 
-test("at least 500 pilots work: pilots outside their play hours are called in, from the least-working corporations first", () => {
+test("half the roster works: pilots outside their play hours are called in, from the least-working corporations first", () => {
   const director = require(path.join(repo, "integration/server/server/src/services/playerbots/playerBotDirectorProcessRuntime.js"));
   const curve = require(path.join(repo, "integration/server/server/src/services/playerbots/playerBotOnlineCurveRuntime.js"));
   const d = director._testing.deps;
@@ -189,4 +189,25 @@ test("at least 500 pilots work: pilots outside their play hours are called in, f
     // Corp B (none working) is called in first.
     assert.ok(snapshot.idle.slice(0, 300).every((pilot) => pilot.corporationID === 98000002));
   } finally { Object.assign(d, saved); Object.assign(curve, savedCurve); }
+});
+
+test("the living floor is half the roster (never under 500), and the settings still override it", () => {
+  const director = require(path.join(repo, "integration/server/server/src/services/playerbots/playerBotDirectorProcessRuntime.js"));
+  const keys = ["EVEJS_PLAYER_BOTS_LIVING_SHARE", "EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR", "EVEJS_PLAYER_BOTS_MIN_WORKING"];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    keys.forEach((key) => delete process.env[key]);
+    assert.equal(director._testing.livingFloor(5_028), 2_514);
+    assert.equal(director._testing.autoscale(5_028).floor, 2_514);
+    assert.equal(director._testing.minWorking(5_028), 2_514);
+    assert.equal(director._testing.minWorking(600), 500, "small rosters keep 500");
+    process.env.EVEJS_PLAYER_BOTS_LIVING_SHARE = "0.7";
+    assert.equal(director._testing.minWorking(5_000), 3_500);
+    process.env.EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR = "1200";
+    process.env.EVEJS_PLAYER_BOTS_MIN_WORKING = "900";
+    assert.equal(director._testing.autoscale(5_000).floor, 1_200);
+    assert.equal(director._testing.minWorking(5_000), 900);
+  } finally {
+    for (const key of keys) { if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; }
+  }
 });

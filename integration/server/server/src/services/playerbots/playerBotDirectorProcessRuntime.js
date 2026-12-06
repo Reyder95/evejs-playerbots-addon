@@ -60,7 +60,22 @@ const CUT_PER_TICK = 10;
 const CUT_AFTER_TICKS = 3;
 const resting = new Map(); // characterID -> until (ms)
 let overCapTicks = 0;
-function autoscale() {
+// The living floor: half the roster works at all times (Indra, 2026-12-06:
+// 500 is nowhere near enough). Half is about the share of pilots inside
+// their play hours at any moment (54% measured with 5,028 pilots), so every
+// pilot awake works and each corporation keeps about half its pilots busy.
+// Docked pilots are data, so working pilots cost little: 1,000 working took
+// 22% of the main thread with 17 real sessions (perf log, 6 Dec). Set
+// EVEJS_PLAYER_BOTS_LIVING_SHARE (0 to 1), or a fixed number with
+// EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR / EVEJS_PLAYER_BOTS_MIN_WORKING.
+const LIVING_SHARE_DEFAULT = 0.5;
+let lastRoster = 0;
+function livingFloor(roster = lastRoster) {
+  const raw = Number(process.env.EVEJS_PLAYER_BOTS_LIVING_SHARE);
+  const share = Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : LIVING_SHARE_DEFAULT;
+  return Math.ceil(Math.max(0, Number(roster) || 0) * share);
+}
+function autoscale(roster = lastRoster) {
   const env = process.env;
   const number = (name, fallback) => {
     const value = Number(env[name]);
@@ -70,12 +85,12 @@ function autoscale() {
     enabled: String(env.EVEJS_PLAYER_BOTS_AUTOSCALE || "1").trim() !== "0",
     lagMs: number("EVEJS_PLAYER_BOTS_AUTOSCALE_LAG_MS", 100),
     latenessMs: number("EVEJS_PLAYER_BOTS_AUTOSCALE_LATENESS_MS", 60_000),
-    floor: number("EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR", 500),
+    floor: number("EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR", Math.max(500, livingFloor(roster))),
   };
 }
-function minWorking() {
+function minWorking(roster = lastRoster) {
   const value = Number(process.env.EVEJS_PLAYER_BOTS_MIN_WORKING);
-  return Number.isFinite(value) && value >= 0 ? Math.trunc(value) : 500;
+  return Number.isFinite(value) && value >= 0 ? Math.trunc(value) : Math.max(500, livingFloor(roster));
 }
 
 function isResting(id, now = Date.now()) {
@@ -242,12 +257,13 @@ function buildSnapshot(now = Date.now()) {
     if (!near && isResting(id, now)) { restingCount += 1; reserve.push({ id, specialty, corporationID: positive(bot.corporationID) }); continue; }
     idle.push({ id, specialty, corporationID: positive(bot.corporationID), ...(near ? { near: true } : {}) });
   }
-  // At least MIN_WORKING pilots work at all times (Indra, 2026-12-05: about
-  // 500 on, corporations populated and working when no player is online).
+  // At least the living floor works at all times (half the roster; Indra,
+  // 2026-12-05/06: corporations populated and working when no player is on).
   // Short of that, pilots outside their play hours or resting from a cut
   // are called in, from the corporations with the smallest share of their
   // pilots working first.
-  const shortfall = minWorking() - working.size - idle.length;
+  lastRoster = bots.length;
+  const shortfall = minWorking(bots.length) - working.size - idle.length;
   let calledIn = 0;
   if (shortfall > 0 && reserve.length) {
     const share = (corp) => (workingByCorp[String(corp)] || 0) / Math.max(1, rosterByCorp[String(corp)] || 1);
@@ -282,7 +298,7 @@ function buildSnapshot(now = Date.now()) {
   }
   for (const id of holding.keys()) if (!seen.has(id)) holding.delete(id);
   // Over the autoscale cap for long enough: pilots take turns (pickCuts).
-  const scale = autoscale();
+  const scale = autoscale(bots.length);
   let cuts = [];
   if (scale.enabled) {
     let protectedIDs = new Set();
@@ -356,7 +372,7 @@ function buildSnapshot(now = Date.now()) {
     workingBySpecialty,
     rosterByCorp,
     workingByCorp,
-    _summary: { roster: bots.length, idle: idle.length, offHours, resting: restingCount, cutNow: cuts.length, calledIn, minWorking: minWorking(), working: working.size, simulated, sleeping, kinds, autowork,
+    _summary: { roster: bots.length, idle: idle.length, offHours, resting: restingCount, cutNow: cuts.length, calledIn, minWorking: minWorking(bots.length), working: working.size, simulated, sleeping, kinds, autowork,
       stages: Object.fromEntries(Object.entries(stages).sort((a, b) => b[1] - a[1]).slice(0, 20)),
       unseenTotal, unseenInSpace: Object.fromEntries(Object.entries(unseenInSpace).sort((a, b) => b[1] - a[1]).slice(0, 10)),
       holding: seen.size, holdReasons: Object.fromEntries(Object.entries(holdReasons).sort((a, b) => b[1] - a[1]).slice(0, 8)) },
@@ -578,4 +594,4 @@ function status() {
   };
 }
 
-module.exports = { start, stop, enabled, noteIdle, status, _testing: { offJobForFighter, pickCuts, resting, autoscale, isResting, resetCuts: () => { overCapTicks = 0; resting.clear(); }, state, deps, buildSnapshot, classify, execute, onMessage, skipReason, spawn, tick } };
+module.exports = { start, stop, enabled, noteIdle, status, _testing: { offJobForFighter, pickCuts, resting, autoscale, livingFloor, minWorking, isResting, resetCuts: () => { overCapTicks = 0; resting.clear(); }, state, deps, buildSnapshot, classify, execute, onMessage, skipReason, spawn, tick } };

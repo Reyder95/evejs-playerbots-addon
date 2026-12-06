@@ -70,12 +70,18 @@ the Windows launcher package adds a fourth number for its own releases.
   checks tethering distance before access (21%) and reads one system's ESS
   bank instead of all (5%). Systems with no player in them rebuild their
   structures' scene entities every 30 s instead of every 4 s (8%).
-- **At least 500 pilots work** (`EVEJS_PLAYER_BOTS_MIN_WORKING`, 500), players
-  online or not. When fewer would, pilots outside their play hours or
-  resting from an autoscale cut are called in, from the corporations with
-  the smallest share of their pilots working first, so every corporation
-  stays busy. The autoscale never cuts below it either (its floor is 500).
-  The perf record shows how many were called in.
+- **Half the roster works** (the living floor; 2,514 of 5,028 pilots), players
+  online or not. Half is about the share of pilots inside their play hours
+  at any moment (54% measured), so every pilot awake works and each
+  corporation keeps about half its pilots busy; docked pilots are data, so
+  this costs little (1,000 working took 22% of the main thread). When fewer
+  would work, pilots outside their play hours or resting from an autoscale
+  cut are called in, from the corporations with the smallest share of their
+  pilots working first. The autoscale never cuts below it either. It never
+  goes under 500, and is capped by the dashboard's maximum concurrent work.
+  `EVEJS_PLAYER_BOTS_LIVING_SHARE` (0 to 1, default 0.5) changes the share;
+  `EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR` and `EVEJS_PLAYER_BOTS_MIN_WORKING`
+  still set fixed numbers. The perf record shows how many were called in.
 - **Review round (Indra's answers, 2026-12-06).**
   - *A late brain:* when the brain misses a player's wait (a PM, an
     @mention, corp or fleet chat aimed at a bot), the bot says in character
@@ -84,7 +90,7 @@ the Windows launcher package adds a fourth number for its own releases.
     (the brain-offline routine) until the brain answers a probe on time
     again (one a minute). Chatter a bot was not asked stays quiet.
   - *Brain bursts:* 5 minutes out of every 30 (was 2 of 15).
-  - *Autoscale floor:* 500 working pilots (was 100).
+  - *Autoscale floor:* half the roster (was 100, then 500).
   - *Delayed Local:* a docked bot is listed once it has spoken there, as
     players are.
   - *Plain fits for every bot:* a catalog fit a pilot cannot take as it is
