@@ -20,6 +20,7 @@ const ROLE_CAPABILITY_GAPS = Object.freeze({
   security: "patrols asteroid belts for supported pirate NPCs with drones, repair, and retreat; does not run agent missions",
   piracy: "uses Crimewatch-legal targets and loot rights, avoids bubbles, and retreats; does not gate-camp or attack protected pilots",
   sovereignty: "joins eligible sovereignty campaigns with a fueled Entosis Link; qualifying bot CEOs or persisted playerbot Directors can found alliances while preserving the initial seed reserve",
+  exploration: "scans live sites and wormhole pairs into the corporation's wormhole map and hacks data and relic sites; probing, scouting jumps and the hacking minigame are resolved on paper",
 });
 
 let durableScheduler = null;
@@ -1004,7 +1005,8 @@ async function handleDirectorThinkJob(job = {}) {
 
 function summarizeSpecialties(bots, piSummary, tradeSummary, industrySummary) {
   const summary = {};
-  for (const specialty of getPlayerBotRuntime().SPECIALTIES) {
+  const runtime = getPlayerBotRuntime();
+  for (const specialty of runtime.JOB_SPECIALTIES || runtime.SPECIALTIES) {
     const team = bots.filter((bot) => bot.specialty === specialty.id);
     summary[specialty.id] = {
       bots: team.length,

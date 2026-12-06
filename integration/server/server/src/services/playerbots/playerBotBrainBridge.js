@@ -934,7 +934,7 @@ function applyCommands(commands) {
         // Pull a bot out of danger: stop the job and dock at home.
         const operations = require("./playerBotOperationRuntime");
         const job = typeof operations.peekOperation === "function" ? operations.peekOperation(bot.characterID) : operations.getOperation(bot.characterID);
-        if (job && ["mine", "haul", "sell", "pi-collect", "gather", "trade-run"].includes(job.kind)) {
+        if (job && ["mine", "haul", "sell", "pi-collect", "gather", "explore", "trade-run"].includes(job.kind)) {
           operations.requestThreatRetreat(bot.characterID, 0, String(command.reason || "corp recall").slice(0, 80));
         }
       } else if (command.type === "trade-deal") {

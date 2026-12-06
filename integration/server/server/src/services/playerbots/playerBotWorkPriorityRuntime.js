@@ -21,6 +21,7 @@ const SPECIALTY_KIND = Object.freeze({
   security: "combat",
   piracy: "combat",
   sovereignty: "sovereignty",
+  exploration: "exploration",
   mining: "mining",
 });
 
@@ -33,6 +34,7 @@ const PRIORITY_KINDS = Object.freeze({
   patrols: ["combat"],
   wars: ["combat"],
   sovereignty: ["sovereignty"],
+  exploration: ["exploration"],
   stations: ["industry"],
   ships: [],
 });

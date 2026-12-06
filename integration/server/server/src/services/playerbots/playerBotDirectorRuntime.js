@@ -68,6 +68,12 @@ let rosterIndexCache = null;
 // A pilot with no work in any priority is looked at again after this long,
 // instead of on every pass (each look is a full assignment search).
 const NO_WORK_RECHECK_MS = 90_000;
+// Exploration as a made job for jobless pilots is held to this share of the
+// roster, counting every trip under way.
+function fallbackExploreShare() {
+  const value = Number(process.env.EVEJS_PLAYER_BOTS_FALLBACK_EXPLORE_SHARE);
+  return Number.isFinite(value) && value >= 0 && value <= 1 ? value : 0.25;
+}
 // Initial rosters and recovery can place many pilots in one station system.
 // Relocation itself is durable, paced navigation; cap it at the fleet size so
 // over-limit pilots do not have to wait through repeated small waves.
@@ -693,7 +699,7 @@ function clearColonySetupAssignment(characterID) {
 
 function isProductiveWorkEntry(entry) {
   return entry.source === "cycle" ||
-    ["mine", "sell", "haul", "fulfill", "trade-run", "pi-collect", "combat", "sovereignty", "alliance-courier", "structure-procurement", "structure-deployment", "structure-core-install", "structure-service-provision", "industry-chain", "gather"]
+    ["mine", "sell", "haul", "fulfill", "trade-run", "pi-collect", "combat", "sovereignty", "alliance-courier", "structure-procurement", "structure-deployment", "structure-core-install", "structure-service-provision", "industry-chain", "gather", "explore"]
       .includes(entry.kind);
 }
 
@@ -706,7 +712,7 @@ function isFiniteDestinationWork(entry) {
     return Boolean(entry.work && (entry.work.deliverTo || entry.work.relistOnly));
   }
   return ["relocate", "sell", "haul", "fulfill", "pi-collect", "colony", "upgrade",
-    "combat", "sovereignty", "alliance-courier", "alliance-founding", "structure-procurement", "structure-deployment", "structure-core-install", "structure-service-provision", "order-build", "order-courier"]
+    "combat", "sovereignty", "alliance-courier", "alliance-founding", "structure-procurement", "structure-deployment", "structure-core-install", "structure-service-provision", "order-build", "order-courier", "explore"]
     .includes(String(entry.kind || ""));
 }
 
@@ -1909,6 +1915,11 @@ function chooseAssignment(bot, options = {}) {
     const planetary = tryWorkKind("planetary", bot, options, workContext);
     if (planetary) return planetary;
   }
+  // Explorers scan, chart wormholes and hack sites (playerBotExplorationRuntime).
+  if (primaryKind === "exploration") {
+    const exploration = tryWorkKind("exploration", bot, options, workContext);
+    if (exploration) return exploration;
+  }
   // Raw materials mining and PI do not cover (gas, moon materials, relics,
   // datacores) for a corporation's industry plan (playerBotGatheringRuntime).
   // Both are optional layers: a failure there never blocks ordinary work.
@@ -2161,6 +2172,11 @@ function tryWorkKind(kind, bot, options, context) {
         const objective = require("./playerBotSovereigntyRuntime").findClaimedObjective(bot);
         return objective ? { kind: "sovereignty", objective } : null;
       }
+      case "exploration": {
+        if (options.prioritizeHeadquarters) return null;
+        const plan = require("./playerBotExplorationRuntime").chooseExploration(bot);
+        return plan ? { kind: "explore", plan } : null;
+      }
       default:
         return null;
     }
@@ -2195,7 +2211,7 @@ function getProductiveBotCountsByCorporation(corporationIDs, entries = listActiv
   const productiveKinds = new Set([
     "mine", "sell", "haul", "fulfill", "trade-run", "pi-collect", "combat", "agent-mission", "sovereignty",
     "alliance-courier", "structure-procurement", "structure-deployment",
-    "structure-core-install", "structure-service-provision", "industry-chain", "gather",
+    "structure-core-install", "structure-service-provision", "industry-chain", "gather", "explore",
   ]);
   for (const entry of entries) {
     const corporationID = Number(entry.corporationID) || 0;
@@ -2213,7 +2229,7 @@ function isProductiveAssignment(assignment) {
   if (!assignment) return false;
   return assignment.headquarters === true || assignment.headquartersStructureUpgrade === true ||
     ["mine", "industry", "sell", "haul", "fulfill", "trade-run", "pi-collect", "combat", "sovereignty",
-      "alliance-courier", "alliance-founding", "structure-procurement", "structure-deployment", "structure-core-install", "structure-service-provision", "order-build", "order-courier", "industry-chain", "gather"]
+      "alliance-courier", "alliance-founding", "structure-procurement", "structure-deployment", "structure-core-install", "structure-service-provision", "order-build", "order-courier", "industry-chain", "gather", "explore"]
       .includes(assignment.kind);
 }
 
@@ -2228,7 +2244,7 @@ async function runDirectorInternal(bots = [], options = {}) {
   const summary = { enabled: isEnabled(), active: 0, assigned: 0, mine: 0, industry: 0, upgrade: 0,
     sell: 0, "trade-run": 0, "order-courier": 0, "order-build": 0, "alliance-courier": 0, "structure-procurement": 0, "structure-deployment": 0, "structure-core-install": 0, "structure-service-provision": 0, colony: 0,
     "alliance-founding": 0, combat: 0, "agent-mission": 0, sovereignty: 0, relocate: 0, activeRelocations: 0,
-    "industry-chain": 0, gather: 0, "gm-outfit": 0, "corp-issue": 0,
+    "industry-chain": 0, gather: 0, explore: 0, "gm-outfit": 0, "corp-issue": 0,
     recoveredColonyReviews: 0, recoveredLegacyPIExports: 0, capsuleRecoveries: 0, structureConflictWarsDeclared: 0,
     firstWarGrants: 0, warShipBudgetsFunded: 0, warPilotsRecruited: 0, failures: 0 };
   const skipGlobalMaintenance = options.skipGlobalMaintenance === true;
@@ -3080,12 +3096,18 @@ async function runDirectorInternal(bots = [], options = {}) {
     // the floor must hold; half the director's tries came back empty).
     if (!assignment && !humanControlled) {
       // Never mining as a fallback (everyone ends up mining): the pilot's own
-      // trade, else a part in someone else's job (an escort) or a gathering run.
-      const fallbackKinds = {
-        mining: ["mining"], industry: ["industry", "gather"], trade: ["trade", "escort", "gather"],
-        planetary: ["planetary", "gather"], security: ["combat", "escort"], piracy: ["combat", "escort"],
-        sovereignty: ["sovereignty", "combat", "escort"],
-      }[String(bot.specialty || "").toLowerCase()] || ["gather", "escort"];
+      // trade, else a made job. The made jobs (an escort for security pilots,
+      // a gathering run, an exploration trip) are tried in an order set by
+      // the pilot's ID, so the jobless spread across them instead of piling
+      // into the first. Exploration is held to a share of the roster.
+      const specialtyKey = String(bot.specialty || "").toLowerCase();
+      const ownKinds = {
+        mining: ["mining"], industry: ["industry"], trade: ["trade"], planetary: ["planetary"],
+        security: ["combat"], piracy: ["combat"], sovereignty: ["sovereignty", "combat"], exploration: ["exploration"],
+      }[specialtyKey] || [];
+      const made = ["gather", "explore", "escort"];
+      const turn = (Number(bot.characterID) || 0) % made.length;
+      const fallbackKinds = specialtyKey === "mining" ? ownKinds : [...ownKinds, ...made.slice(turn), ...made.slice(0, turn)];
       let balance = 0;
       try { balance = Number(require("../account/walletState").getCharacterWallet(bot.characterID)?.balance) || 0; } catch (_) { balance = 0; }
       const fallbackContext = { operations: operationRuntime, balance, lastCycle: null, structureRuntime };
@@ -3101,6 +3123,14 @@ async function runDirectorInternal(bots = [], options = {}) {
           try { const plan = require("./playerBotGatheringRuntime").chooseGathering(bot); picked = plan ? { kind: "gather", plan } : null; } catch (_) { picked = null; }
         } else if (kind === "escort") {
           try { picked = chooseMiningEscortAssignment(bot); } catch (_) { picked = null; }
+        } else if (kind === "explore") {
+          try {
+            const exploration = require("./playerBotExplorationRuntime");
+            const roster = Array.isArray(options.allBots) ? options.allBots.length : 0;
+            const room = exploration.enabled() && (!roster || exploration.activeTrips() < Math.ceil(roster * fallbackExploreShare()));
+            const plan = room ? exploration.chooseExploration(bot, { ordered: true }) : null;
+            picked = plan ? { kind: "explore", plan } : null;
+          } catch (_) { picked = null; }
         } else {
           picked = tryWorkKind(kind, bot, { autonomous: true }, fallbackContext);
         }
@@ -3239,6 +3269,8 @@ async function runDirectorInternal(bots = [], options = {}) {
       ? require("./playerBotCorpShipStockRuntime").start(bot, assignment)
       : assignment.kind === "gather"
       ? operationRuntime.startGathering(bot.characterName, assignment.plan)
+      : assignment.kind === "explore"
+      ? operationRuntime.startExploration(bot.characterName, assignment.plan)
       : assignment.kind === "combat"
       ? require("./playerBotOperationRuntime").startCombat(bot.characterName, assignment.mode, {
         autonomous: true,

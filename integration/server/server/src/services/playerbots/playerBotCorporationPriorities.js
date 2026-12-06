@@ -47,6 +47,10 @@ const PRIORITIES = Object.freeze({
     label: "Ship upgrades and fitting",
     matches: /upgrade|fit|ship/i,
   },
+  exploration: {
+    label: "Exploration and wormhole mapping",
+    matches: /explor|wormhole|scan|hack|relic|data site/i,
+  },
 });
 // Hulls a pilot under the ship-upgrade priority should leave first.
 const STARTER_HULL_TYPE_IDS = new Set([601, 670]); // Ibis, Capsule
@@ -60,6 +64,7 @@ const SPECIALTY_PRIORITY_IDS = Object.freeze({
   planetary: new Set(["planetary", "industry"]),
   security: new Set(["security", "piracy", "sovereignty"]),
   ships: new Set(["security", "piracy", "sovereignty", "industry", "trade", "mining", "planetary", "logistics"]),
+  exploration: new Set(["exploration"]),
 });
 
 let repo = null;

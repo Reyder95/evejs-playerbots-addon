@@ -163,6 +163,17 @@ const SPECIALTIES = Object.freeze([
   { id: "piracy", name: "Piracy", corpName: "Freebooters" },
   { id: "sovereignty", name: "Sovereignty", corpName: "Frontier Compact" },
 ]);
+// Jobs a pilot can hold inside any bot corporation without a founding
+// corporation of their own (playerBotCorpMixRuntime moves pilots into them).
+const JOB_ONLY_SPECIALTIES = Object.freeze([
+  { id: "exploration", name: "Exploration" },
+]);
+const JOB_SPECIALTIES = Object.freeze([...SPECIALTIES, ...JOB_ONLY_SPECIALTIES]);
+
+function specialtyName(id) {
+  const entry = JOB_SPECIALTIES.find((candidate) => candidate.id === id);
+  return entry ? entry.name : String(id || "Pilot");
+}
 const CORP_INVITED_BY_CORPORATION = 8;
 const CORP_ACCEPTED_BY_CHARACTER = 2;
 const CORP_ACCEPTED_BY_CORPORATION = 6;
@@ -392,7 +403,7 @@ function removeBotRecord(characterID) {
 // A pilot taking up another job inside its corporation (playerBotCorpMixRuntime).
 function setBotSpecialty(characterID, specialty) {
   const id = Number(characterID) || 0;
-  if (!SPECIALTIES.some((entry) => entry.id === specialty)) return { success: false, message: "PLAYERBOT_SPECIALTY_UNKNOWN" };
+  if (!JOB_SPECIALTIES.some((entry) => entry.id === specialty)) return { success: false, message: "PLAYERBOT_SPECIALTY_UNKNOWN" };
   repo.ensureTable(TABLE);
   const row = repo.read(TABLE, `/${id}`);
   const current = row.success ? row.data : null;
@@ -827,10 +838,13 @@ function buildRosterSeedContext(target) {
     const corporationID = Number(bot.corporationID) || 0;
     if (characterID) botByCharacterID.set(characterID, bot);
     if (corporationID) corporationBotCounts.set(corporationID, (corporationBotCounts.get(corporationID) || 0) + 1);
-    if (specialtyBotCounts.has(bot.specialty)) specialtyBotCounts.set(bot.specialty, specialtyBotCounts.get(bot.specialty) + 1);
-    if (bot.specialty && corporationID && Number(bot.specialtyCorporationID) === corporationID) {
-      corporationIDsBySpecialty.get(bot.specialty)?.add(corporationID);
-      const countKey = `${bot.specialty}:${corporationID}`;
+    // A pilot in a job-only specialty (exploration) still fills the founding
+    // specialty it was seeded for.
+    const seedSpecialty = specialtyBotCounts.has(bot.specialty) ? bot.specialty : bot.originalSpecialty;
+    if (specialtyBotCounts.has(seedSpecialty)) specialtyBotCounts.set(seedSpecialty, specialtyBotCounts.get(seedSpecialty) + 1);
+    if (seedSpecialty && corporationID && Number(bot.specialtyCorporationID) === corporationID) {
+      corporationIDsBySpecialty.get(seedSpecialty)?.add(corporationID);
+      const countKey = `${seedSpecialty}:${corporationID}`;
       specialtyCorporationBotCounts.set(countKey, (specialtyCorporationBotCounts.get(countKey) || 0) + 1);
     }
   }
@@ -1435,6 +1449,8 @@ module.exports = {
   MAX_FUNDING_TRANSFER_ISK,
   MIN_BOTS_PER_CORPORATION,
   SPECIALTIES,
+  JOB_SPECIALTIES,
+  specialtyName,
   createBotInTeam,
   createBotSession,
   getBotByCharacterID,

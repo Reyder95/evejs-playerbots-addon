@@ -48,7 +48,7 @@ function getAllianceFoundingPlan(bot) {
     name: activeFounding.allianceName, shortName: activeFounding.allianceShortName,
     description: activeFounding.allianceDescription, url: activeFounding.allianceURL || "",
   });
-  const position = require("./playerBotRuntime").SPECIALTIES.find((entry) => entry.id === bot.specialty).name;
+  const position = require("./playerBotRuntime").specialtyName(bot.specialty);
   if (retained) {
     const eligible = formation.checkAllianceFormationEligibility({
       characterID: Number(bot.characterID), corporationID, allianceOptions: retained, allowDirectorFounder,

@@ -849,6 +849,9 @@ function createPlayerBotDashboardRuntime(options = {}) {
         connectedHumans: connectedHumanIDs.size,
         humansInSpace,
         bySpecialty: Object.fromEntries([...bySpecialty.entries()].sort(([a], [b]) => a.localeCompare(b))),
+        // Every job a pilot can hold, staffed or not, for the dashboard's filters.
+        specialties: (Array.isArray(playerBots.JOB_SPECIALTIES) ? playerBots.JOB_SPECIALTIES : playerBots.SPECIALTIES || [])
+          .map((entry) => String(entry && entry.id || entry || "")).filter(Boolean).sort(),
       },
       corporations: corporationsList.map((corporation) => {
         const priorities = corporationPriorities.getCorporationPriorities(corporation.corporationID);

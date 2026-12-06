@@ -5,6 +5,17 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **Exploration as a made job.** A pilot with nothing to do, after its own
+  trade, is given a gathering run, an exploration trip or (security pilots)
+  a mining escort, tried in an order set by its ID so the jobless spread
+  across them. Exploration taken this way is held to a quarter of the roster
+  (`EVEJS_PLAYER_BOTS_FALLBACK_EXPLORE_SHARE`, 0 to 1). An explorer scanning
+  or walking a wormhole chain on paper counts as in space.
+- **Floor fill paced on the hit rate.** Below the living floor the director
+  sizes each batch for the share of tries that come back with a job, so the
+  floor still fills in ten minutes when most tries find nothing. The perf log
+  records the floor shortfall, the top reasons for empty tries and the jobs
+  assigned.
 - **Freight convoys.** Corporation hauling is posted as public courier
   contracts (complex to headquarters with goods to sell, headquarters to
   complex with industry stock); the corporation's and its alliance's
@@ -441,6 +452,29 @@ For the love of the Emperor, please open an issue on the linked GitHub if
 something is not working as intended, rather than reporting it in Discord.
 
 ## Unreleased: security forces fight again, standing orders, HQ stewards, better chat
+
+- **Explorers and a wormhole map.** Exploration is a new job inside every
+  bot corporation (about one pilot in eleven by default; the new **Chart the
+  unknown** standing order leans a corporation into it). An explorer flies to
+  a system near its base and walks the wormhole chain from there: in each
+  system it scans every signature, runs the data and relic sites (loot from
+  EveJS's own container loot tables), then takes the next hole and repeats.
+  It heads home once the haul is worth 25M ISK (or the chain runs out) and
+  drops it off by the corporation's rules for mined ore: headquarters
+  deposit, the Industry hangar for invention, or the market. Explorers carry
+  two Needlejack filaments; one stranded behind a collapsed hole scans for a
+  way out, uses its corporation's map, and filaments out to null-sec when
+  there is none. Each corporation gets its own wormhole map, like a wormhole
+  mapper: **World > Wormholes** on the dashboard (corporation picker at the
+  top right) shows the chain with signature IDs, hole types, where each leads,
+  mass, life and ship size, every system's class, effect, statics and
+  signatures, and stranded explorers; `GET /v1/map/wormholes?corp=` serves it
+  to map add-ons. The sites and wormholes are the server's real ones (a
+  system's sites are created when an explorer scans it); probing, the jumps
+  and the hacking minigame are resolved on paper unless a player is in the
+  system, when the explorer is put in space where it can be caught. Explorers
+  train Astrometrics, Hacking, Archaeology and Survey through the skill
+  queue. `EVEJS_PLAYER_BOTS_EXPLORATION=0` turns the work off.
 
 - **Bots train their skills like players.** Until now a bot's skills only
   grew from Skill Injectors it bought once its wallet was well above its next

@@ -19,7 +19,9 @@
 //     style and doctrine) and the core fitting skills;
 //   - industry: manufacturing and science, then mining and the core skills;
 //   - planetary: planetary interaction, then mining and the core skills;
-//   - trade: hauling and navigation, then the core skills.
+//   - trade: hauling and navigation, then the core skills;
+//   - exploration: astrometrics, hacking, archaeology and survey, then the
+//     core skills.
 //
 // EVEJS_PLAYER_BOTS_SKILL_TRAINING=0 turns it off. With the market skill
 // injector setting also off, a bot's skills grow only by training.
@@ -94,6 +96,26 @@ function tradeGoals(raceID) {
   ];
 }
 
+// Exploration skills by name (resolved from static data): [name, level].
+const EXPLORATION_GOALS = Object.freeze([
+  ["Astrometrics", 1], ["Hacking", 1], ["Archaeology", 1], ["Survey", 1],
+  ["Astrometrics", 3], ["Hacking", 3], ["Archaeology", 3], ["Survey", 3],
+  ["Astrometric Rangefinding", 1], ["Astrometric Pinpointing", 1], ["Astrometric Acquisition", 1],
+  ["Astrometrics", 4], ["Hacking", 4], ["Archaeology", 4],
+  ["Astrometric Rangefinding", 3], ["Astrometric Pinpointing", 3], ["Astrometric Acquisition", 3],
+  ["Astrometrics", 5], ["Hacking", 5], ["Archaeology", 5], ["Survey", 4],
+  ["Astrometric Rangefinding", 4], ["Astrometric Pinpointing", 4], ["Astrometric Acquisition", 4],
+]);
+
+function explorationGoals() {
+  const goals = [];
+  for (const [name, level] of EXPLORATION_GOALS) {
+    const typeID = deps.skillTypeID(name);
+    if (typeID) goals.push([typeID, level]);
+  }
+  return goals;
+}
+
 const COMBAT_JOBS = new Set(["security", "piracy", "sovereignty"]);
 
 function positive(value) {
@@ -122,6 +144,12 @@ function defaultDeps() {
     override: () => require("./playerBotOverrideRuntime"),
     log: () => require("../../utils/logger"),
     now: () => Date.now(),
+    skillTypeID: (name) => {
+      try {
+        const found = require("../inventory/itemTypeRegistry").resolveItemByName(name, { exactOnly: true });
+        return found && found.success ? Number(found.match && found.match.typeID) || 0 : 0;
+      } catch (_) { return 0; }
+    },
   };
 }
 let deps = defaultDeps();
@@ -141,6 +169,10 @@ function planFor(bot) {
   if (specialty === "industry") return [...INDUSTRY_GOALS.slice(0, 9), ...CORE_GOALS.slice(0, 12), ...INDUSTRY_GOALS.slice(9), ...MINING_GOALS, ...CORE_GOALS.slice(12)];
   if (specialty === "planetary") return [...PLANETARY_GOALS.slice(0, 8), ...CORE_GOALS.slice(0, 12), ...PLANETARY_GOALS.slice(8), ...MINING_GOALS, ...CORE_GOALS.slice(12)];
   if (specialty === "trade") return [...tradeGoals(bot && bot.raceID), ...CORE_GOALS];
+  if (specialty === "exploration") {
+    const exploration = explorationGoals();
+    return [...exploration.slice(0, 11), ...CORE_GOALS.slice(0, 12), ...exploration.slice(11), ...CORE_GOALS.slice(12)];
+  }
   return [...MINING_GOALS, ...CORE_GOALS];
 }
 

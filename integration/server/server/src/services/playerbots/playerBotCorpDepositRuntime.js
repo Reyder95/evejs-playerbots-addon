@@ -459,6 +459,7 @@ module.exports = {
   decorateOperation,
   shouldDeposit,
   resolveDepot,
+  describeTarget,
   begin,
   beginDurable,
   advance,

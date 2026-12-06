@@ -165,10 +165,13 @@ function dataStepMs() {
 // station guest lists leave it out (Indra, 2026-12-06: working means
 // undocked for the trades that work in space). Local still lists it.
 const PAPER_STAGES = new Set(["sim-mining", "sim-patrol", "paper-collect", "paper-scoring"]);
+// An explorer scanning, hacking or walking a wormhole chain is in space.
+const EXPLORE_SPACE_STAGES = new Set(["scan", "hack", "jump", "stranded", "exit"]);
 function onPaperInSpace(operation) {
   if (!operation || typeof operation !== "object") return false;
   if (operation.simTrip || operation.simSite || operation.simCollect || operation.paperInSpace === true) return true;
   if (PAPER_STAGES.has(String(operation.stage || ""))) return true;
+  if (operation.kind === "explore" && EXPLORE_SPACE_STAGES.has(String(operation.stage || ""))) return true;
   return operation.kind === "gather" && operation.stage === "work";
 }
 

@@ -121,6 +121,7 @@ function extras() {
     return {
       running: status.running, online: status.online, inSpace: status.inSpace,
       cap: worker.cap, perTick: worker.perTick, readyIdle: worker.readyIdle, backingOff: worker.backingOff,
+      floorShortfall: worker.floorShortfall, topReasons: worker.topReasons, assignedKinds: worker.assignedKinds,
       lastBatch: status.lastBatch, lastMinute: delta,
       roster: snapshot.roster, idle: snapshot.idle, workingAll: snapshot.working, simulated: snapshot.simulated,
       unseenTotal: snapshot.unseenTotal, unseenInSpace: snapshot.unseenInSpace,

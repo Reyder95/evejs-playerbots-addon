@@ -111,6 +111,12 @@ const BY_SPECIALTY = Object.freeze({
   ],
 });
 
+// Exploration skills by name, [name, minLevel, maxLevel] like BY_SPECIALTY.
+const EXPLORATION_SKILLS = Object.freeze([
+  ["Astrometrics", 2, 4], ["Astrometric Rangefinding", 0, 2], ["Astrometric Pinpointing", 0, 2],
+  ["Astrometric Acquisition", 0, 2], ["Hacking", 2, 4], ["Archaeology", 2, 4], ["Survey", 1, 3],
+]);
+
 function saveState(state) {
   const result = repo.write(TABLE, PROVISIONING_PATH, state);
   if (!result.success) throw new Error(result.errorMsg || "PLAYERBOT_PROVISIONING_WRITE_FAILED");
@@ -348,6 +354,13 @@ function buildSkillProfile(bot) {
     levels.set(SKILL.megacorpManagement, 2);
   }
   if (bot.specialty === "planetary") levels.set(SKILL.commandCenterUpgrades, 5);
+  if (bot.specialty === "exploration") {
+    // A working scout from day one; the skill queue trains the rest.
+    for (const [name, min, max] of EXPLORATION_SKILLS) {
+      const typeID = skillTypeIDByName(name);
+      if (typeID) levels.set(typeID, Math.max(min + Math.floor(random() * (max - min + 1)), levels.get(typeID) || 0));
+    }
+  }
   return levels;
 }
 

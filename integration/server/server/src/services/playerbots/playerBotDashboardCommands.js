@@ -2,7 +2,7 @@
 
 // Per-pilot orders from the operator dashboard. Each action calls the same
 // runtime functions as its /playerbots chat command (pause, resume, op stop,
-// op resume, mine, colony, combat, upgrade); the dashboard acts as the server
+// op resume, mine, colony, combat, upgrade, explore); the dashboard acts as the server
 // operator, so no corporation or fleet check applies. Results are written to
 // the pilot's corporation command log.
 
@@ -16,10 +16,11 @@ const ACTIONS = Object.freeze({
   colony: "Set up a PI colony",
   combat: "Combat patrol",
   upgrade: "Upgrade ship",
+  explore: "Explore wormholes",
 });
 const COMBAT_MODES = new Set(["security", "war", "piracy", "nullsec-conflict", "gate-camp"]);
 const UPGRADE_ROLES = new Set(["mining", "logistics", "security", "piracy", "sovereignty", "trade"]);
-const STARTS = new Set(["mine", "colony", "combat", "upgrade", "resume-op"]);
+const STARTS = new Set(["mine", "colony", "combat", "upgrade", "explore", "resume-op"]);
 
 function positive(value) {
   const number = Math.trunc(Number(value));
@@ -32,6 +33,7 @@ function createDashboardCommands(deps = {}) {
   const tasks = () => deps.tasks || require("./playerBotTaskRuntime");
   const autonomy = () => deps.autonomy || require("./playerBotAutonomyRuntime");
   const corpCommands = () => deps.corpCommands || require("./playerBotCorpCommands");
+  const exploration = () => deps.exploration || require("./playerBotExplorationRuntime");
   const logger = () => deps.logger || require("../../utils/logger");
 
   function findBot(characterID) {
@@ -70,6 +72,14 @@ function createDashboardCommands(deps = {}) {
       case "combat": {
         const mode = String(args.mode || bot.specialty || "").toLowerCase();
         return operations().startCombat(name, COMBAT_MODES.has(mode) ? mode : String(bot.specialty || "security"));
+      }
+      case "explore": {
+        // Any pilot can be sent: the trip is planned from its corporation's base.
+        const plan = exploration().chooseExploration(bot, { ordered: true });
+        if (!plan) return { success: false, message: `${name}: nothing worth exploring within ${exploration().maxJumps()} jumps of its base.` };
+        const started = operations().startExploration(name, plan, { autonomous: false });
+        if (!started || !started.success) exploration().releaseClaim(plan.targetSystemID);
+        return started;
       }
       case "upgrade": {
         // No role given: combat specialties climb their own ladder, the rest mine.

@@ -267,6 +267,11 @@ function createPlayerBotAddonApiRuntime(options = {}) {
       sendJson(response, result.success ? 200 : Number(result.statusCode) || 400, result);
       return;
     }
+    // Wormhole network charted by exploration pilots (playerBotExplorationRuntime).
+    if (request.method === "GET" && url.pathname === "/v1/map/wormholes") {
+      sendJson(response, 200, require("./playerBotExplorationRuntime").buildWormholeMap(url.searchParams.get("corp")));
+      return;
+    }
     if (request.method === "GET" && url.pathname === "/v1/map/corporations") {
       sendJson(response, 200, require("./playerBotMapApiRuntime").listMapCorporations(url.searchParams.get("q") || ""));
       return;

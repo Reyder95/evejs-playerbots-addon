@@ -429,6 +429,14 @@ function createDashboardServer(options = {}) {
       }
       return proxyApi(response, "/v1/dashboard/kills");
     }
+    if (url.pathname === "/api/wormholes") {
+      if (request.method !== "GET") {
+        send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: "GET" });
+        return;
+      }
+      const corp = Math.trunc(Number(url.searchParams.get("corp")) || 0);
+      return proxyApi(response, "/v1/map/wormholes", corp > 0 ? `?corp=${corp}` : "");
+    }
     if (url.pathname === "/api/corporation-priorities") {
       if (request.method !== "POST") {
         send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: "POST" });

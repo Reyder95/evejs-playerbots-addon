@@ -236,3 +236,9 @@ test("pilots working on paper in space are not station guests; docked trades are
     assert.equal(sightRuntime.onPaperInSpace(operation), false, JSON.stringify(operation));
   }
 });
+
+test("sight: an explorer scanning or walking a chain on paper counts as in space", () => {
+  assert.equal(sight.onPaperInSpace({ kind: "explore", stage: "scan" }), true);
+  assert.equal(sight.onPaperInSpace({ kind: "explore", stage: "jump" }), true);
+  assert.equal(sight.onPaperInSpace({ kind: "explore", stage: "to-site" }), false);
+});

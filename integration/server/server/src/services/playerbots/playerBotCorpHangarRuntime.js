@@ -15,7 +15,7 @@
 
 const DIVISIONS = Object.freeze({ mining: 1, planetary: 2, industry: 3, trade: 4, combat: 5 });
 const DIVISION_NAMES = Object.freeze({ 1: "Mining", 2: "Planetary", 3: "Industry", 4: "Trade", 5: "Combat" });
-const KIND_DIVISION = Object.freeze({ mine: 1, "pi-collect": 2, industry: 3, "industry-chain": 3, gather: 3, "trade-run": 4, sell: 4, combat: 5 });
+const KIND_DIVISION = Object.freeze({ mine: 1, "pi-collect": 2, industry: 3, "industry-chain": 3, gather: 3, explore: 3, "trade-run": 4, sell: 4, combat: 5 });
 const FLAG_CORP_HANGAR_1 = 115;
 
 // Role bits for divisions 1-5 (client appConst): hangar take, hangar query,

@@ -90,8 +90,12 @@ test("director: the per-system crowding limit applies only where a player could 
 
 test("director: a pilot with nothing found gets a job from its own trade", () => {
   const source = require("node:fs").readFileSync(path.join(dir, "playerBotDirectorRuntime.js"), "utf8");
-  assert.match(source, /security: \["combat", "escort"\], piracy: \["combat", "escort"\]/);
-  assert.match(source, /\|\| \["gather", "escort"\]/);
+  assert.match(source, /security: \["combat"\], piracy: \["combat"\]/);
+  // Made jobs, spread by pilot ID; exploration held to a share of the roster.
+  assert.match(source, /const made = \["gather", "explore", "escort"\];/);
+  assert.match(source, /specialtyKey === "mining" \? ownKinds/);
+  assert.match(source, /exploration\.activeTrips\(\) < Math\.ceil\(roster \* fallbackExploreShare\(\)\)/);
+  assert.match(source, /chooseExploration\(bot, \{ ordered: true \}\)/);
   assert.doesNotMatch(source, /trade: \["trade", "mining"\]/, "no mining fallback for other trades");
   assert.match(source, /tryWorkKind\(kind, bot, \{ autonomous: true \}, fallbackContext\)/);
 });
