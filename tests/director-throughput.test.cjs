@@ -81,3 +81,9 @@ test("threat sighting: weak or alone flees a big ship; an outgunning fleet engag
   assert.equal(sighting.decide({ ...base, threatSize: 1, botSize: 3, friendlyStrength: 0 }), "engage");
   assert.equal(sighting.decide({ ...base, threatSize: 1, botSize: 3, isFighter: false }), "watch");
 });
+
+test("director: the per-system crowding limit applies only where a player could see", () => {
+  const source = require("node:fs").readFileSync(path.join(dir, "playerBotDirectorRuntime.js"), "utf8");
+  assert.match(source, /\(!crowdingWatched \|\| crowdingWatched\.has\(systemID\)\)/);
+  assert.match(source, /const postCapacitySystemCount = \(overSystemLimit \|\| !assignment\) && residentOverLimit \? residentCount : 0;/);
+});

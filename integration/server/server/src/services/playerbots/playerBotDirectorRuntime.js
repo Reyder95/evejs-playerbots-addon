@@ -2779,6 +2779,13 @@ async function runDirectorInternal(bots = [], options = {}) {
   // Why a planned bot got nothing, for the director process's dashboard.
   const skipped = (bot, why) => { if (options.skipReasons) options.skipReasons.set(Number(bot.characterID), why); };
   const maxCapacityRelocations = getMaxConcurrentCapacityRelocations();
+  // Systems where crowding counts (a player in them or next door); null when
+  // every pilot is real (sight off).
+  let crowdingWatched = null;
+  try {
+    const sightRuntime = require("./playerBotSightRuntime");
+    if (sightRuntime.enabled()) crowdingWatched = sightRuntime.playerArea().near;
+  } catch (_) { crowdingWatched = null; }
   if (typeof prewarmDirectorWorkerCaches === "function") prewarmDirectorWorkerCaches();
   budget.switchStage("assignment");
   // Each pilot's assignment time (own time, waiting after yields left out) by
@@ -2816,7 +2823,12 @@ async function runDirectorInternal(bots = [], options = {}) {
     const autonomousSystemLimit = BOT_CAPACITY.getMaxAutonomousBotsPerSystem();
     const humanControlled = humanControlledBotIDs.has(Number(bot.characterID));
     const residentCount = systemID ? rosterSystemCounts.get(systemID) || 0 : 0;
-    const residentOverLimit = Boolean(systemID && residentCount > autonomousSystemLimit && !humanControlled);
+    // The per-system limit protects loaded systems: pilots out of sight are
+    // data and load nothing, so it applies only where a player could see
+    // (Indra, 2026-12-06: the floor must hold; out of sight thousands of
+    // pilots in crowded home systems were held to relocation trips).
+    const residentOverLimit = Boolean(systemID && residentCount > autonomousSystemLimit && !humanControlled &&
+      (!crowdingWatched || crowdingWatched.has(systemID)));
     const overSystemLimit = Boolean(residentOverLimit &&
       ((jitaSystemID > 0 && systemID === jitaSystemID) ||
        (workingBySystem.get(systemID) || 0) >= autonomousSystemLimit));
@@ -3064,7 +3076,7 @@ async function runDirectorInternal(bots = [], options = {}) {
         }
       }
     }
-    const postCapacitySystemCount = overSystemLimit || !assignment ? residentCount : 0;
+    const postCapacitySystemCount = (overSystemLimit || !assignment) && residentOverLimit ? residentCount : 0;
     const desiredAssignment = choosePostCapacityAssignment(
       assignment,
       postCapacitySystemCount,
