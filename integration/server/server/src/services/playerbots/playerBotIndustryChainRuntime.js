@@ -491,9 +491,15 @@ function hubFor(corporationID) {
   if (!isBotRun(corp)) return headquarters(corp);
   try {
     const complex = deps.engineering().complexFor(corp);
-    return complex ? positive(complex.structureID) : 0;
+    if (!complex) return 0;
+    // The office there could not be opened lately: build at headquarters
+    // meanwhile instead of holding every builder (tried again in an hour).
+    const failedAt = Number(memory.officeFailedAt && memory.officeFailedAt.get(corp)) || 0;
+    if (failedAt && Date.now() - failedAt < OFFICE_RETRY_MS && !officeLocationID(corp, complex.structureID)) return headquarters(corp);
+    return positive(complex.structureID);
   } catch (_) { return 0; }
 }
+const OFFICE_RETRY_MS = 60 * 60_000;
 
 function officeLocationID(corporationID, stationID) {
   const offices = deps.corpRuntime().getCorporationOffices(positive(corporationID)) || [];
@@ -1125,7 +1131,12 @@ async function advance(operation, bot, kit) {
     const step = await kit.travelToStation(operation, bot, plan.hubStationID);
     if (step) return step;
     const office = await deps.hangars().ensureOffice(bot, plan.corporationID, plan.hubStationID, { anyMember: true });
-    if (!office) return kit.block(operation, "holding", `Could not open the corporation office at engineering complex ${plan.hubStationID}.`);
+    if (!office) {
+      memory.officeFailedAt = memory.officeFailedAt || new Map();
+      memory.officeFailedAt.set(plan.corporationID, Date.now());
+      memory.noPlan.delete(plan.corporationID);
+      return kit.finish(operation, `Could not open the corporation office at engineering complex ${plan.hubStationID}; building at headquarters for now and trying again in an hour.`);
+    }
     kit.record(operation, `Opened the corporation office at engineering complex ${plan.hubStationID}; the industry hub is here now.`);
     memory.noPlan.delete(plan.corporationID);
     operation.stage = "claim";
