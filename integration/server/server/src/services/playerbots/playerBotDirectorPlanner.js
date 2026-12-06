@@ -177,7 +177,13 @@ function createPlanner(options = {}) {
     const shortfall = Math.max(0, Math.min(lastFloor, limit) - positive(snapshot.working));
     if (shortfall > 0) {
       // Paced on the whole floor, so the last pilots come as fast as the first.
-      const floorPace = Math.ceil(Math.min(lastFloor, limit) / Math.max(1, FLOOR_FILL_SECONDS / tickSeconds));
+      // Paced on the hit rate too: most tries come back with nothing or are
+      // passed over (live 2026-12-06: 1 in 4 assigned), so the batch grows
+      // until the floor fills in FLOOR_FILL_SECONDS.
+      const tried = history.length;
+      const hits = history.filter((item) => item.outcome === "assigned").length;
+      const hitRate = tried >= 40 ? Math.max(0.15, hits / tried) : 1;
+      const floorPace = Math.ceil(Math.min(lastFloor, limit) / Math.max(1, FLOOR_FILL_SECONDS / tickSeconds) / hitRate);
       perTick = Math.min(ready.length, MAX_PER_TICK, Math.max(perTick, MIN_PER_TICK, Math.min(shortfall, floorPace)));
     }
     lastPlan = { at: now, size: 0, perTick, headroom, ready: ready.length, shortfall };
