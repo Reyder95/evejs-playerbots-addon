@@ -68,6 +68,10 @@ let rosterIndexCache = null;
 // A pilot with no work in any priority is looked at again after this long,
 // instead of on every pass (each look is a full assignment search).
 const NO_WORK_RECHECK_MS = 90_000;
+// How far a PI pilot looks for a colony site when none is within its normal range.
+const COLONY_WIDE_SEARCH_HOPS = 12;
+const COLONY_WIDE_RETRY_MS = 15 * 60_000;
+const colonyWideMisses = new Map(); // characterID -> ms of the last empty wide search
 // Exploration as a made job for jobless pilots is held to this share of the
 // roster, counting every trip under way.
 function fallbackExploreShare() {
@@ -3069,15 +3073,31 @@ async function runDirectorInternal(bots = [], options = {}) {
         (Number(miningIncomingBySystem.get(jitaSystemID)) || 0);
       const limit = marketArrivalLimit(jitaSystemID, autonomousSystemLimit);
       const allowJita = humanControlled || jitaSystemID === systemID || canReserveSystemArrival(residents, arrivals, limit);
-      colonyPlan = require("./playerBotColonyRuntime").planAutonomousColony(bot, {
+      const colonyRuntime = require("./playerBotColonyRuntime");
+      colonyPlan = colonyRuntime.planAutonomousColony(bot, {
         systemID, maxHops: colonySearchHops, allowJita,
         coverageBySystem: colonyCoverageBySystem, reservations: colonyReservations,
       });
+      // Nothing near (every nearby planet taken, or no kit for sale close by):
+      // look twice as far before giving up (live 2026-12-06: about 100 PI
+      // pilots stuck within 5 jumps).
+      const widerHops = Math.min(COLONY_WIDE_SEARCH_HOPS, Math.max(colonySearchHops * 2, colonySearchHops + 3));
+      // A pilot whose wide search came up empty waits COLONY_WIDE_RETRY_MS
+      // before the next one (the wide search is costly).
+      const wideMissAt = Number(colonyWideMisses.get(Number(bot.characterID))) || 0;
+      if (!colonyPlan && widerHops > colonySearchHops && now - wideMissAt > COLONY_WIDE_RETRY_MS) {
+        colonyPlan = colonyRuntime.planAutonomousColony(bot, {
+          systemID, maxHops: widerHops, allowJita,
+          coverageBySystem: colonyCoverageBySystem, reservations: colonyReservations,
+        });
+        if (colonyPlan) colonyWideMisses.delete(Number(bot.characterID));
+        else colonyWideMisses.set(Number(bot.characterID), now);
+      }
       if (colonyPlan?.requiresJita && !allowJita) {
         colonyMarketCapacityBlocked = true;
         colonyQueueReason = `PI supplies require Jita; waiting for market capacity (${residents} residents, ${arrivals} inbound; limit ${limit}).`;
       } else if (!colonyPlan) {
-        colonyQueueReason = `No suitable high-security PI site and affordable kit within ${colonySearchHops} jumps, including Jita seed supply.`;
+        colonyQueueReason = `No suitable high-security PI site and affordable kit within ${Math.max(colonySearchHops, widerHops)} jumps, including Jita seed supply.`;
       }
       if (colonyQueueReason) {
         queueColonySetupAssignment(bot, colonyQueueReason,
@@ -3150,6 +3170,8 @@ async function runDirectorInternal(bots = [], options = {}) {
           } catch (_) { picked = null; }
         } else {
           picked = tryWorkKind(kind, bot, { autonomous: true }, fallbackContext);
+          // A colony the planner just failed to place is not retried here.
+          if (picked && picked.kind === "colony" && colonyQueueReason) picked = null;
         }
         if (picked) { assignment = picked; break; }
       }

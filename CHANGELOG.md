@@ -5,6 +5,10 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **PI pilots look further for a colony.** With no site and kit within the
+  normal range (5 jumps), a PI pilot searches up to 12 jumps (at most once
+  every 15 minutes), and with none there takes a made job instead of
+  retrying the colony.
 - **Explorers fly Sisters of EVE ships.** A new exploration ship ladder:
   the Astero, then the Stratios, each with a Core Probe Launcher and Relic
   and Data Analyzers. Explorers buy the next one when they can afford it, and

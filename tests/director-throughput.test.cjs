@@ -99,3 +99,10 @@ test("director: a pilot with nothing found gets a job from its own trade", () =>
   assert.doesNotMatch(source, /trade: \["trade", "mining"\]/, "no mining fallback for other trades");
   assert.match(source, /tryWorkKind\(kind, bot, \{ autonomous: true \}, fallbackContext\)/);
 });
+
+test("director: a PI pilot with no colony site near looks wider, then takes a made job", () => {
+  const source = require("node:fs").readFileSync(path.join(dir, "playerBotDirectorRuntime.js"), "utf8");
+  assert.match(source, /const COLONY_WIDE_SEARCH_HOPS = 12;/);
+  assert.match(source, /if \(!colonyPlan && widerHops > colonySearchHops && now - wideMissAt > COLONY_WIDE_RETRY_MS\)/);
+  assert.match(source, /if \(picked && picked\.kind === "colony" && colonyQueueReason\) picked = null;/);
+});
