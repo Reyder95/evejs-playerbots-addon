@@ -257,3 +257,10 @@ test("dashboard messages drop chat-only hints", () => {
     corpCommands.reset();
   }
 });
+
+test("dashboard: online and in space count pilots working on paper, as players see them", () => {
+  const source = require("node:fs").readFileSync(require("node:path").join(__dirname, "../integration/server/server/src/services/playerbots/playerBotDashboardRuntime.js"), "utf8");
+  assert.match(source, /online: onlineBotIDs\.size \+ onPaperOnline,/);
+  assert.match(source, /const actorsInSpace = inSpaceBotIDs\.size \+ onPaperInSpace;/);
+  assert.match(source, /if \(operation && sight\.onPaperInSpace\(operation\)\) onPaperInSpace \+= 1;/);
+});

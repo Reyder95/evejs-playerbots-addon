@@ -5,6 +5,10 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **Dashboard counts on-paper pilots.** Online and In space now count
+  pilots working out of sight as players see them: online when the online
+  list shows them, in space when their job has them undocked on paper. The
+  real session counts stay in the snapshot (`roster.sessions`).
 - **Made-job explorers range further.** A pilot given exploration as a made
   job will fly the whole exploration range (6 jumps) for a stale scan, not
   just 2, so each corporation has well over a handful of targets (live, about

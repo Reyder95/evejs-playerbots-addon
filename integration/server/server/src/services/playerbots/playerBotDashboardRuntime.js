@@ -530,7 +530,24 @@ function createPlayerBotDashboardRuntime(options = {}) {
       else if (location.structureID) dockedAtStructure += 1;
       else connectedLocationUnknown += 1;
     }
-    const actorsInSpace = inSpaceBotIDs.size;
+    // Pilots working out of every player's sight run as data, not sessions
+    // (playerBotSightRuntime). They count as players see them: online when
+    // the online list shows them (working, or in their play hours), and in
+    // space when their job has them undocked on paper (Indra, 2026-12-06).
+    let onPaperOnline = 0;
+    let onPaperInSpace = 0;
+    try {
+      const sight = require("./playerBotSightRuntime");
+      const operations = require("./playerBotOperationRuntime");
+      for (const characterID of botIDs) {
+        if (onlineBotIDs.has(characterID)) continue;
+        if (typeof space.isShownOnline === "function" && space.isShownOnline(characterID)) onPaperOnline += 1;
+        let operation = null;
+        try { operation = operations.peekOperation(characterID); } catch (_) { operation = null; }
+        if (operation && sight.onPaperInSpace(operation)) onPaperInSpace += 1;
+      }
+    } catch (_) { /* sessions only */ }
+    const actorsInSpace = inSpaceBotIDs.size + onPaperInSpace;
 
     const fleetRows = [];
     let fleetBotMembers = 0;
@@ -840,12 +857,15 @@ function createPlayerBotDashboardRuntime(options = {}) {
           rotation: connectionState.connectionSchedule || null,
         },
         corporationSizing: { targetBotsPerCorporation: playerBots.BOT_CORPORATION_TARGET_SIZE || 250, maximumBotsPerCorporation: playerBots.MAX_BOTS_PER_CORPORATION || 300 },
-        online: onlineBotIDs.size,
+        online: onlineBotIDs.size + onPaperOnline,
         inSpace: actorsInSpace,
+        // Real game sessions only (the old "online" and "in space").
+        sessions: { online: onlineBotIDs.size, inSpace: inSpaceBotIDs.size },
+        onPaper: { online: onPaperOnline, inSpace: onPaperInSpace },
         dockedAtStation,
         dockedAtStructure,
         connectedLocationUnknown,
-        offline: Math.max(0, roster.length - onlineBotIDs.size),
+        offline: Math.max(0, roster.length - onlineBotIDs.size - onPaperOnline),
         connectedHumans: connectedHumanIDs.size,
         humansInSpace,
         bySpecialty: Object.fromEntries([...bySpecialty.entries()].sort(([a], [b]) => a.localeCompare(b))),
