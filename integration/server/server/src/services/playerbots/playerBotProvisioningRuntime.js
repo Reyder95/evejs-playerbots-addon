@@ -381,6 +381,16 @@ function trimSkills(bot, skills, profile, entry = null) {
       visit(Number(skillTypeID), depth + 1);
     }
   };
+  // Skills the pilot trains or will train through its skill queue are its own:
+  // never trimmed (kroryan PR #46, skill training).
+  try {
+    const training = require("./playerBotSkillTrainingRuntime");
+    if (training.getStats().enabled) {
+      for (const [typeID] of training.planFor(bot) || []) keep.add(Number(typeID));
+      const snapshot = require("../skills/training/skillQueueRuntime").getQueueSnapshot(bot.characterID);
+      for (const entry of (snapshot && snapshot.queueEntries) || []) keep.add(Number(entry.trainingTypeID ?? entry.typeID) || 0);
+    }
+  } catch (_) { /* no skill training */ }
   for (const typeID of types) visit(typeID, 0);
   for (const typeID of [...keep]) visit(typeID, 0); // prerequisites of the profile
   const ids = current.keys ? [...current.keys()] : Object.keys(current);
@@ -497,9 +507,9 @@ function getConfiguredCapital() {
 // A pilot that took up another job in its corporation gets the skill profile
 // of that job, the same way a new pilot of that specialty is set up.
 function reprofileForSpecialty(bot) {
-  const raised = applySkillProfile(bot);
   const state = readState();
   const key = String(bot.characterID);
+  const raised = applySkillProfile(bot, state.bots[key] || null);
   state.bots[key] = { ...(state.bots[key] || {}), skillProfileVersion: SKILL_PROFILE_VERSION, reprofiledFor: bot.specialty };
   saveState(state);
   return raised;

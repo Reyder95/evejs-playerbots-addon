@@ -1108,6 +1108,8 @@ function createPlayerBotDashboardRuntime(options = {}) {
     } catch { recent = []; }
     let assignment = {};
     try { assignment = directorAssignments.getBotDirectorAssignment(id) || {}; } catch { assignment = {}; }
+    let training = null;
+    try { training = require("./playerBotSkillTrainingRuntime").describeTraining(id); } catch { training = null; }
     return {
       ...row,
       raceID: positiveInteger(bot.raceID),
@@ -1128,6 +1130,7 @@ function createPlayerBotDashboardRuntime(options = {}) {
         })) : [],
       } : null,
       recentOperations: recent,
+      training,
       director: {
         lastAssignment: String(assignment.lastAssignment || ""),
         lastMessage: String(assignment.lastMessage || "").slice(0, 240),

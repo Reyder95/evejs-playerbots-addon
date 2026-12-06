@@ -412,6 +412,37 @@ whose jobs want a size it has no fitted ship of buys that size's doctrine fit
 instead of climbing a tier, and capped jobs never climb past their cap. Ships
 are never sold on upgrade, so pilots collect a few hulls over time.
 
+### Skill training
+
+Every bot trains through the game's own skill queue, the way a player does:
+at the normal rate for its attributes and clone state, one queue per
+account, finishing while nobody is logged in. A few bots are looked at each
+minute, each at most every half hour. When a bot's queue would run out
+within a day, up to twelve more levels are added from its job's plan,
+prerequisites first:
+
+- **Security, piracy and sovereignty:** the skills for the fits on its
+  combat ship ladder (following its corporation's ship style), then the core
+  fitting skills.
+- **Industry:** Industry, Mass Production, Science and the research skills
+  up to Advanced Industry, then mining and the core skills.
+- **Planetary:** the planetary interaction skills, then mining and the core
+  skills.
+- **Trade:** its race's hauler skill, navigation, Accounting and Broker
+  Relations, then the core skills.
+
+A skill it does not have yet is bought from its own wallet at the skill
+catalogue's price, only while that leaves it 20 million ISK
+(`EVEJS_PLAYER_BOTS_SKILL_BOOK_RESERVE_ISK`). A bot that cannot afford the
+next book waits until it can; a skill the catalogue does not sell is left
+out, with everything that needs it. Nothing is granted. The bot's drawer on
+the dashboard shows what it is training and when its queue ends.
+
+For training alone, also turn off **Market Skill Injector progression** on
+the Settings page (`EVEJS_PLAYER_BOTS_SKILL_INJECTORS=0`), so bots with spare
+ISK do not buy injectors as well. `EVEJS_PLAYER_BOTS_SKILL_TRAINING=0` turns
+the training off.
+
 ### Where bots live
 
 Each new bot gets a race, a bloodline of that race and one of the race's

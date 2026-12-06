@@ -2334,6 +2334,7 @@ function start() {
   try { require("./playerBotCorpMixRuntime").start(); } catch (_) { /* corporations stay as they are */ }
   try { require("./playerBotHqStewardRuntime").start(); } catch (_) { /* no HQ stewards */ }
   try { require("./playerBotCorpSkinsRuntime").start(); } catch (_) { /* ships stay plain */ }
+  try { require("./playerBotSkillTrainingRuntime").start(); } catch (_) { /* skill queues stay as they are */ }
   try { require("./playerBotMoonMiningRuntime").start(); } catch (_) { /* refineries stay idle */ }
   try { require("./playerBotMemoryKeeper").start(); } catch (_) { /* caches stay as they are */ }
   try { require("./playerBotHiringRuntime").start(); } catch (_) { /* nobody is hired */ }
