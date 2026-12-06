@@ -68,7 +68,7 @@ Compose**, or on Windows as a mod for **EVEJS Launcher** with no Docker.
 | | |
 | --- | --- |
 | **Version** | 0.2.152 (native package 0.2.152.19), experimental test build |
-| **Works with** | EveJS `261130.2`, with Docker Compose, or natively with EVEJS Launcher 1.0.91+ or `StartServer.bat` |
+| **Works with** | EveJS `261130.2`, with Docker Compose. MAY work natively with EVEJS Launcher 1.0.91+ or `StartServer.bat`, but support is not guaranteed nor provided for this setup. Use Docker if you are having issues. |
 | **Dashboard** | `http://127.0.0.1:8080` on the server machine |
 | **License** | AGPL-3.0-only |
 
@@ -121,7 +121,7 @@ Add `--dry-run` for a report without changes. Using EVEJS Launcher's Docker
 mode or Server Panel? Give the installer your extra Compose files once; see
 [Other Compose setups](GUIDE.md#other-compose-setups).
 
-### Native: EVEJS Launcher or StartServer.bat (no Docker)
+### Native: EVEJS Launcher or StartServer.bat (no Docker - only semi-supported.)
 
 > **Not really supported here.** Docker is the only suggested way to install
 > this version. The native route below is kept for reference and may lag
