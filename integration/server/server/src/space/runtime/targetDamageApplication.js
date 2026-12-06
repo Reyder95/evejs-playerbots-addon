@@ -1,6 +1,7 @@
 "use strict";
 
 module.exports = {
+  getBlockedBotHits,
   applyResolvedEnvironmentalDamageToTarget,
   applyWeaponDamageToTarget,
   blockCrossSceneCombatIfNeeded,
@@ -95,6 +96,21 @@ const {
 } = require("./targeting");
 const { resolveLayerResonanceOverrides } = require("../combat/visionsCombatPolicy");
 const incursionHooks = require("../../services/incursion/incursionHooks");
+
+// EveJS Playerbots: why shots on a bot's ship did no damage, counted by
+// reason (the perf record shows them), to tell "could not kill a bot"
+// apart: tethered at a structure, a shot with no damage, and so on.
+const blockedBotHits = new Map();
+function noteBlockedBotHit(targetEntity, reason) {
+  try {
+    const session = targetEntity && targetEntity.session;
+    if (!session || session._playerBotActor !== true) return;
+    blockedBotHits.set(reason, (blockedBotHits.get(reason) || 0) + 1);
+  } catch (_) { /* counting only */ }
+}
+function getBlockedBotHits() {
+  return Object.fromEntries(blockedBotHits);
+}
 
 function applyResolvedEnvironmentalDamageToTarget(
   scene,
@@ -345,6 +361,7 @@ function applyWeaponDamageToTarget(
     };
   }
   if (isRuntimeEntityDestroyingOrDestroyed(targetEntity)) {
+    noteBlockedBotHit(targetEntity, "already destroyed");
     return {
       damageResult: null,
       destroyResult: null,
@@ -362,18 +379,21 @@ function applyWeaponDamageToTarget(
     };
   }
   if (blockCrossSceneCombatIfNeeded(scene, attackerEntity, targetEntity, options.action || "damage")) {
+    noteBlockedBotHit(targetEntity, "cross-scene");
     return {
       damageResult: null,
       destroyResult: null,
     };
   }
   if (!breacherTick && structureTethering.isEntityStructureTethered(targetEntity)) {
+    noteBlockedBotHit(targetEntity, "tethered to a structure");
     return {
       damageResult: null,
       destroyResult: null,
     };
   }
   if (sumDamageVector(resolvedShotDamage) <= 0) {
+    noteBlockedBotHit(targetEntity, "no damage in the shot");
     return {
       damageResult: null,
       destroyResult: null,

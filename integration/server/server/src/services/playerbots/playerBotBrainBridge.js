@@ -87,6 +87,53 @@ function setBrainOnline(online) {
   try { require("./playerBotChatRuntime").announceBrainState(online, oneBotPerWatchedSystem()); } catch (_) { /* best effort */ }
 }
 
+// The brain was late answering a player (Indra, 2026-12-05): the bot told
+// the player so (playerBotChatRuntime), the server log and the dashboard
+// (status().late) say so, and bots run on their own lines (the brain-offline
+// routine) until the brain answers a probe on time again.
+const PROBE_EVERY_MS = 60_000;
+function noteLate(bot, kind) {
+  state.stats.late = (state.stats.late || 0) + 1;
+  state.lastLate = { at: new Date().toISOString(), name: String(bot && bot.characterName || ""), kind: String(kind || "") };
+  state.lastError = `late: no answer for ${state.lastLate.name} (${state.lastLate.kind}) in ${Math.round(REPLY_WAIT_MS() / 1000)} s`;
+  try {
+    require("../../utils/logger").warn(`[PlayerBots] The brain did not answer ${state.lastLate.name} (${state.lastLate.kind}) within ${Math.round(REPLY_WAIT_MS() / 1000)} s; bots use their own lines until it answers on time again.`);
+  } catch (_) { /* no logger */ }
+  if (state.lateOffline) return;
+  state.lateOffline = true;
+  setBrainOnline(false);
+  scheduleProbe();
+}
+
+function scheduleProbe() {
+  if (state.probeTimer) return;
+  state.probeTimer = setTimeout(() => {
+    state.probeTimer = null;
+    probe().catch(() => {}).finally(() => { if (state.lateOffline) scheduleProbe(); });
+  }, PROBE_EVERY_MS);
+  if (state.probeTimer.unref) state.probeTimer.unref();
+}
+
+// One short line asked of the brain; answered within the reply wait, the
+// brain is back.
+async function probe() {
+  if (!state.lateOffline || !enabled()) return;
+  let bot = null;
+  try {
+    const bots = require("./playerBotRuntime");
+    bot = (typeof bots.getPlanningRoster === "function" ? bots.getPlanningRoster() : bots.listBots())[0] || null;
+  } catch (_) { bot = null; }
+  if (!bot) return;
+  const started = Date.now();
+  const text = await askLine(bot, "probe", { note: "a quick check that you are answering: one short line in character" }, REPLY_WAIT_MS());
+  if (text && Date.now() - started <= REPLY_WAIT_MS()) {
+    state.lateOffline = false;
+    state.stats.probesAnswered = (state.stats.probesAnswered || 0) + 1;
+    try { require("../../utils/logger").info("[PlayerBots] The brain answered on time again; bots use its words again."); } catch (_) { /* no logger */ }
+    setBrainOnline(true);
+  }
+}
+
 function oneBotPerWatchedSystem() {
   let watched = new Set();
   try { watched = require("./playerBotQuietTravelRuntime").playerSystems(); } catch (_) { return []; }
@@ -438,7 +485,7 @@ async function flush() {
     const result = await post("/v1/events", { events: batch, snapshot });
     state.stats.sent += batch.length;
     state.failures = 0;
-    if (result && result.brain && typeof result.brain.online === "boolean") setBrainOnline(result.brain.online);
+    if (result && result.brain && typeof result.brain.online === "boolean" && !state.lateOffline) setBrainOnline(result.brain.online);
     for (const line of (result && result.lines) || []) {
       state.stats.lines += 1;
       settle(line.eventID, String(line.text || ""));
@@ -459,7 +506,11 @@ async function flush() {
   } finally {
     // Lines still being written stay waiting (until LINE_WAIT_MS); the rest
     // of the batch is done.
-    for (const event of batch) if (event.type !== "line" || state.brainOnline === false || state.failures) settle(event.id, null);
+    for (const event of batch) {
+      if (event.type !== "line") { settle(event.id, null); continue; }
+      // A probe is waited on while the brain is "offline" for being late.
+      if ((state.brainOnline === false && event.kind !== "probe") || state.failures) settle(event.id, null);
+    }
     state.inFlight = false;
     if (state.waiting.size && enabled()) {
       if (!state.queue.some((event) => event.type === "poll")) state.queue.push({ id: state.nextID++, type: "poll", at: Date.now() });
@@ -499,8 +550,12 @@ function corpVoice(corporationID) {
 function requestLine(bot, kind, values = {}) {
   if (!enabled()) return Promise.resolve(null);
   const waitMs = REPLY_KINDS.has(String(kind)) ? Math.min(REPLY_WAIT_MS(), LINE_WAIT_MS()) : LINE_WAIT_MS();
+  return askLine(bot, kind, values, waitMs);
+}
+
+function askLine(bot, kind, values, waitMs) {
   // A player is waiting on these: send the batch now, not on the next beat.
-  const urgent = REPLY_KINDS.has(String(kind));
+  const urgent = REPLY_KINDS.has(String(kind)) || kind === "probe";
   return new Promise((resolve) => {
     if (urgent && state.timer) { clearTimeout(state.timer); state.timer = null; }
     const id = enqueue({
@@ -913,6 +968,7 @@ function applyCommands(commands) {
 
 function status() {
   return { enabled: enabled(), online: state.brainOnline, paused: paused(), listening: state.listening, lastError: state.lastError,
+    lateOffline: state.lateOffline === true, lastLate: state.lastLate || null,
     url: url() || null, queued: state.queue.length, ...state.stats,
     preferences: state.preferredWork.size, corpStrategies: state.corpPriorities.size, backingOffUntil: state.disabledUntil || null };
 }
@@ -927,6 +983,8 @@ function start() {
 }
 
 module.exports = {
+  noteLate,
+  REPLY_KINDS,
   interpretOrder,
   corporationPriorities,
   enabled,

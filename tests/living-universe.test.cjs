@@ -113,7 +113,9 @@ test("the story log feeds news, mail to the players involved, and the brain", ()
   assert.equal(notes[0].type, "story");
   story.noteHeadline(1, "Titan falls in a blaze of glory");
   story.publishNews(Date.now() + 1);
-  assert.deepEqual(said[0], { text: "Titan falls in a blaze of glory", room: "player_42" });
+  // Read as a news report: the desk's opener, then the brain's report.
+  assert.equal(said[0].room, "player_42");
+  assert.match(said[0].text, /^(This is )?Galactic News.*Titan falls in a blaze of glory$/);
   assert.equal(story.recent(5)[0].text, "A Titan died.");
 });
 
@@ -209,4 +211,38 @@ test("the brain never pauses for gemma4 any more", () => {
   const brain = require(path.join(__dirname, "../addons/playerbots/brain/index.js"));
   const settings = brain.settings.normalizeSettings({ pauseWhenLoaded: "gemma4" }, brain.settings.defaults());
   assert.equal(settings.pauseWhenLoaded, "");
+});
+
+test("news: a six-hourly kill report without ISK, no two stories of a kind in a row, ISK stories left out", () => {
+  const story = pb("playerBotStoryRuntime.js");
+  const d = story._testing.deps;
+  d.repo = () => memoryRepo();
+  story._testing.reset();
+  const said = [];
+  d.bots = () => ({ getBotByCharacterID: () => null, listBots: () => [{ characterID: 7, characterName: "Desk", specialty: "trade" }] });
+  d.mail = () => ({ send() {} });
+  d.brain = () => ({ noteEvent() {} });
+  d.chatRuntime = () => ({ findDiscoverablePlayerChannelsByDisplayName: () => [{ roomName: "player_42" }] });
+  d.chat = () => ({ speak: (bot, text) => said.push(text) });
+  d.space = () => ({ getActorSession: () => ({}) });
+  d.corporations = () => ({ getCorporationRecord: (id) => ({ corporationName: `Corp ${id}` }) });
+  d.worldData = () => ({ getSolarSystemByID: () => ({ solarSystemName: "Jita" }) });
+  let now = 1_800_000_000_000;
+  d.now = () => now;
+  story.killReport(now); // starts the six-hour window
+  now += 1_000;
+  for (let i = 0; i < 5; i += 1) story.noteKill({ victimCharacterID: 1, killerCharacterID: 2, shipTypeID: 0 });
+  now += 6 * 60 * 60_000 + 1;
+  const report = story.killReport(now);
+  assert.ok(report && /Kill report/.test(report.text) && /5 ships destroyed/.test(report.text), report && report.text);
+  assert.doesNotMatch(report.text, /ISK/);
+  story.record({ kind: "rich", text: "Somebody made a fortune.", importance: 3 });
+  story.record({ kind: "war", text: "War one.", importance: 3 });
+  story.record({ kind: "war", text: "War two.", importance: 3 });
+  story.record({ kind: "market", text: "A shortage.", importance: 2 });
+  const posted = [];
+  for (let i = 0; i < 5; i += 1) { now += 5 * 60_000; const entry = story.publishNews(now); if (entry) posted.push(entry.kind); }
+  assert.ok(!posted.includes("rich"), "ISK stories are not news");
+  for (let i = 1; i < posted.length; i += 1) if (posted[i] === posted[i - 1]) assert.fail(`same kind twice: ${posted}`);
+  assert.equal(posted.length, 4, posted.join(","));
 });

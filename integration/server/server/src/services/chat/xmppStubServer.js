@@ -2677,6 +2677,24 @@ function joinClientToRoom(client, session, charId, roomName) {
 }
 
 
+// Joins a player's connected chat clients to a room, as if they had joined
+// it themselves (EveJS Playerbots: the Galactic News channel, once per
+// player; they can leave it).
+function joinCharacterToRoom(session, roomName) {
+  const charId = Number(session && session.characterID || 0);
+  if (!charId || !roomName) {
+    return false;
+  }
+  let joined = false;
+  for (const client of connectedClients) {
+    if (getClientCharacterId(client) !== charId) {
+      continue;
+    }
+    joined = joinClientToRoom(client, session, charId, roomName) || joined;
+  }
+  return joined;
+}
+
 function moveSessionToCurrentLocalRoom(session) {
   if (!session) {
     return false;
@@ -3729,6 +3747,7 @@ function handleSocket(socket) {
 }
 
 module.exports = {
+  joinCharacterToRoom,
   broadcastPlayerBotScopedPresence,
   broadcastPlayerBotLocalMessage,
   broadcastPlayerBotLocalPresence,

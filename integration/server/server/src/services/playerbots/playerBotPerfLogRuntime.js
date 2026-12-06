@@ -168,7 +168,9 @@ function extras() {
       named: brain.named, noBots: brain.noBots, throttled: brain.throttled, queued: brain.queued }, ...require("./playerBotChatRuntime").chatStats() };
   }, null);
   const scheduler = safe(() => require("./playerBotAutonomyRuntime").schedulerStats(), null);
-  return { sessions, work: split, liveBudget, director, memory, heap, profile, chat, scheduler };
+  // Shots on bots' ships that did no damage, by reason (since start).
+  const blockedBotHits = safe(() => require("../../space/runtime/targetDamageApplication").getBlockedBotHits(), null);
+  return { sessions, work: split, liveBudget, director, memory, heap, profile, chat, scheduler, blockedBotHits };
 }
 
 function fileFor(date = new Date()) {

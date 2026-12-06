@@ -545,7 +545,8 @@ function syncLocalPresence() {
 // in that system's Local like any docked pilot, without a session: players
 // in the room are told when one arrives or leaves, and a player joining the
 // room gets them with the rest (xmppStubServer asks listedLocalPilots).
-// Delayed and suppressed Local (null-sec style, wormholes) lists nobody.
+// Delayed Local (null-sec style) lists a docked bot once it has spoken there,
+// as it does players; suppressed Local lists nobody.
 const listedByRoom = new Map(); // roomName -> Set(characterID)
 function syncListedPresence(bots) {
   let rules;
@@ -568,7 +569,9 @@ function syncListedPresence(bots) {
         const systemID = normalizePositiveID(record.solarSystemID);
         if (!area.own.has(systemID)) continue;
         const roomName = rules.getLocalChatRoomNameForSolarSystemID(systemID);
-        if (!roomName || rules.isDelayedLocalChatRoomName(roomName) || rules.isSuppressedLocalChatRoomName(roomName)) continue;
+        if (!roomName || rules.isSuppressedLocalChatRoomName(roomName)) continue;
+        // Delayed Local lists a pilot once it has spoken there, as players.
+        if (rules.isDelayedLocalChatRoomName(roomName) && !spokeThere(id, roomName)) continue;
         if (!next.has(roomName)) next.set(roomName, new Set());
         next.get(roomName).add(id);
       }
@@ -674,6 +677,10 @@ function syncListedGuests(bots) {
   }
   listedGuestsByLocation.clear();
   for (const [key, value] of next) listedGuestsByLocation.set(key, value);
+}
+
+function spokeThere(characterID, roomName) {
+  try { return require("./playerBotChatRuntime").hasSpokenIn(characterID, roomName); } catch (_) { return false; }
 }
 
 function listedLocalPilots(roomName) {

@@ -369,6 +369,15 @@ async function found(design, corps) {
     await deps.corpRegistry().Handle_CreateAlliance([design.name, design.ticker, design.description || "", design.url || ""], session);
     design.note = "Founding requested.";
     info(`${founder.ceo.characterName} is founding ${design.name} [${design.ticker}].`);
+    try {
+      const story = require("./playerBotStoryRuntime");
+      const corp = String((require("../corporation/corporationState").getCorporationRecord(positive(founder.corporationID)) || {}).corporationName || "a corporation");
+      story.record({ kind: "alliance", importance: 2, corporationIDs: [positive(founder.corporationID)], text: story.told(design.name.length, [
+        `${corp} is founding a new alliance, ${design.name} [${design.ticker}].`,
+        `A new power rises: ${corp} has filed papers for the ${design.name} alliance [${design.ticker}].`,
+        `${design.name} [${design.ticker}] is born, with ${corp} at its head.`,
+      ]) });
+    } catch (_) { /* the news is a bonus */ }
   } catch (error) {
     design.note = `Founding refused: ${String(error && (error.message || error)).slice(0, 160)}`;
     if (/TAKEN/.test(design.note) && design.source !== "dashboard") {

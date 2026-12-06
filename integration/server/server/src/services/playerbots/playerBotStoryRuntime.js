@@ -82,7 +82,8 @@ function enabled() {
 
 function blank() {
   return { nextID: 1, log: [], newsRoom: "", newsBotID: 0, lastNewsAt: 0, lastNewsID: 0, lastBulletinAt: 0, lastEventAt: 0, lastPoliticsAt: 0,
-    incursions: [], shocks: [], coalitions: {}, bulletins: {}, wealth: {} };
+    incursions: [], shocks: [], coalitions: {}, bulletins: {}, wealth: {},
+    kills: [], lastKillReportAt: 0, lastNewsKind: "", joined: {}, readers: {}, lastDigestAt: 0, lastMentionAt: 0, playerBulletins: {} };
 }
 
 function load() {
@@ -212,16 +213,50 @@ function noteHeadline(storyID, text) {
   if (headlines.size > 200) headlines.delete(headlines.keys().next().value);
 }
 
+// Stories that are not news (ISK gained or lost).
+const NOT_NEWS = new Set(["rich", "broke", "work"]);
+function newsworthy(entry) {
+  return entry && entry.importance >= 2 && !NOT_NEWS.has(entry.kind);
+}
+
+// Read like a news report: the desk's opener, a dateline when the story has
+// a place, then the story (the brain's report when it wrote one).
+const OPENERS = Object.freeze(["Galactic News.", "This is Galactic News.", "From the Galactic News desk:", "Galactic News, top of the hour.",
+  "Developing story, Galactic News:", "Galactic News reports:"]);
+function asReport(entry) {
+  const body = headlines.get(entry.id) || entry.text;
+  if (/^galactic news/i.test(body)) return body;
+  const opener = OPENERS[entry.id % OPENERS.length];
+  let dateline = "";
+  if (positive(entry.systemID)) {
+    try { dateline = `${systemName(entry.systemID).toUpperCase()}, `; } catch (_) { dateline = ""; }
+  }
+  return `${opener} ${dateline}${body}`.slice(0, 400);
+}
+
 function publishNews(now = deps.now()) {
   const all = load();
   if (now - Number(all.lastNewsAt || 0) < NEWS_EVERY_MS) return null;
-  const next = all.log.find((entry) => entry.id > positive(all.lastNewsID) && entry.importance >= 2);
-  if (!next) return null;
+  const posted = new Set(all.posted || []);
+  // The brain writes the reports in its bursts (every 30 min): a story waits
+  // for its report up to WAIT_FOR_REPORT_MS, then goes out as written.
+  const WAIT_FOR_REPORT_MS = 35 * 60_000;
+  const ready = (entry) => headlines.has(entry.id) || now - Date.parse(entry.at) >= WAIT_FOR_REPORT_MS ||
+    !(deps.brain().enabled && deps.brain().enabled());
+  const waiting = all.log.filter((entry) => entry.id > positive(all.lastNewsID) && newsworthy(entry) && !posted.has(entry.id) && ready(entry));
+  if (!waiting.length) return null;
+  // Not the same kind of story twice in a row when another is waiting.
+  const next = waiting.find((entry) => entry.kind !== all.lastNewsKind) || waiting[0];
   all.lastNewsAt = now;
-  all.lastNewsID = next.id;
+  all.lastNewsKind = next.kind;
+  // Stories skipped over for variety stay waiting (lastNewsID only moves
+  // past what has been posted, in order).
+  all.posted = [...(all.posted || []), next.id].slice(-200);
+  posted.add(next.id);
+  const firstWaiting = all.log.find((entry) => entry.id > positive(all.lastNewsID) && newsworthy(entry) && !posted.has(entry.id));
+  all.lastNewsID = firstWaiting ? firstWaiting.id - 1 : Math.max(positive(all.lastNewsID), next.id);
   save();
-  const text = headlines.get(next.id) || next.text;
-  postNews(text);
+  postNews(asReport(next));
   return next;
 }
 
@@ -257,6 +292,185 @@ function publishBulletins(now = deps.now()) {
   stats.bulletins += posted;
   save();
   return posted;
+}
+
+// ---------------------------------------------------------------- newsroom
+// (Indra, 2026-12-05) A six-hourly kill report instead of a line per kill
+// (no ISK figures), and the news reaches players: they are joined to the
+// Galactic News channel once (they can leave it), get one mail a day with
+// the top stories, now and then hear a bot in their system bring a story up
+// in Local, and get a news bulletin in their own corporation when a bot in
+// it has the right to post one (the CEO's choice).
+const KILL_REPORT_MS = 6 * 60 * 60_000;
+const DIGEST_MS = 24 * 60 * 60_000;
+const MENTION_EVERY_MS = 20 * 60_000;
+const READER_DAYS_MS = 7 * 24 * 60 * 60_000;
+
+function typeName(typeID) {
+  try { return String((require("../inventory/itemTypeRegistry").resolveItemByTypeID(positive(typeID)) || {}).name || ""); } catch (_) { return ""; }
+}
+
+function noteKill({ victimCharacterID, killerCharacterID, shipTypeID } = {}) {
+  const all = load();
+  let systemID = 0;
+  let victimCorp = 0;
+  let killerCorp = 0;
+  try {
+    const chars = require("../character/characterState");
+    const read = chars.peekCharacterRecord || chars.getCharacterRecord;
+    const victim = read(positive(victimCharacterID)) || {};
+    systemID = positive(victim.solarSystemID);
+    victimCorp = positive(victim.corporationID);
+    killerCorp = positive((read(positive(killerCharacterID)) || {}).corporationID);
+  } catch (_) { /* counted without them */ }
+  all.kills.push({ at: deps.now(), ship: typeName(shipTypeID), systemID, victimCorp, killerCorp });
+  if (all.kills.length > 2_000) all.kills.splice(0, all.kills.length - 2_000);
+  save();
+}
+
+function plural(count, word) {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
+function topOf(map) {
+  return [...map.entries()].sort((a, b) => b[1] - a[1])[0] || null;
+}
+
+function killReport(now = deps.now()) {
+  const all = load();
+  if (!all.lastKillReportAt) { all.lastKillReportAt = now; save(); return null; }
+  if (now - Number(all.lastKillReportAt) < KILL_REPORT_MS) return null;
+  const since = Number(all.lastKillReportAt);
+  all.lastKillReportAt = now;
+  const kills = all.kills.filter((row) => row.at > since);
+  all.kills = all.kills.filter((row) => row.at > now - KILL_REPORT_MS * 2);
+  save();
+  if (!kills.length) return null;
+  const lost = new Map();
+  const won = new Map();
+  const places = new Map();
+  const ships = new Map();
+  for (const row of kills) {
+    if (row.victimCorp) lost.set(row.victimCorp, (lost.get(row.victimCorp) || 0) + 1);
+    if (row.killerCorp) won.set(row.killerCorp, (won.get(row.killerCorp) || 0) + 1);
+    if (row.systemID) places.set(row.systemID, (places.get(row.systemID) || 0) + 1);
+    if (row.ship) ships.set(row.ship, (ships.get(row.ship) || 0) + 1);
+  }
+  const parts = [`Kill report for the last six hours: ${plural(kills.length, "ship")} destroyed across New Eden.`];
+  const hardest = topOf(lost);
+  const deadliest = topOf(won);
+  const busiest = topOf(places);
+  if (deadliest) parts.push(`${corpName(deadliest[0])} led the killing with ${plural(deadliest[1], "kill")}.`);
+  if (hardest) parts.push(`${corpName(hardest[0])} took the worst of it, ${hardest[1]} ${hardest[1] === 1 ? "loss" : "losses"}.`);
+  if (busiest && busiest[1] > 1) parts.push(`The fighting was heaviest in ${systemName(busiest[0])}.`);
+  const notable = [...ships.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name, count]) => (count > 1 ? `${count} ${name}s` : `a ${name}`));
+  if (notable.length) parts.push(`Among the wrecks: ${notable.join(", ")}.`);
+  return record({ kind: "kill-report", text: parts.join(" "), systemID: busiest ? busiest[0] : 0,
+    corporationIDs: [deadliest && deadliest[0], hardest && hardest[0]].filter(Boolean), importance: 2 });
+}
+
+function humanSessions() {
+  const out = [];
+  try {
+    for (const session of deps.sessions().getSessions()) {
+      if (!session || session._playerBotActor === true) continue;
+      const id = positive(session.characterID || session.charid);
+      if (id && !deps.bots().getBotByCharacterID(id)) out.push(session);
+    }
+  } catch (_) { /* nobody */ }
+  return out;
+}
+
+function reachPlayers(now = deps.now()) {
+  const all = load();
+  const players = humanSessions();
+  for (const session of players) all.readers[positive(session.characterID || session.charid)] = now;
+  for (const [id, at] of Object.entries(all.readers)) if (now - Number(at) > READER_DAYS_MS) delete all.readers[id];
+  // The channel, once per player (they may leave it).
+  const room = players.length ? newsRoom() : "";
+  if (room) {
+    let xmpp = null;
+    try { xmpp = require("../chat/xmppStubServer"); } catch (_) { xmpp = null; }
+    for (const session of players) {
+      const id = positive(session.characterID || session.charid);
+      if (all.joined[id] || !xmpp || typeof xmpp.joinCharacterToRoom !== "function") continue;
+      try {
+        if (xmpp.joinCharacterToRoom(session, room)) { all.joined[id] = now; stats.joined = (stats.joined || 0) + 1; }
+      } catch (_) { /* next pass */ }
+    }
+  }
+  // One mail a day with the top stories.
+  if (now - Number(all.lastDigestAt || 0) >= DIGEST_MS) {
+    const stories = all.log.filter((entry) => newsworthy(entry) && Date.parse(entry.at) > now - DIGEST_MS)
+      .sort((a, b) => b.importance - a.importance || b.id - a.id).slice(0, 8);
+    const readers = Object.keys(all.readers).map(positive).filter(Boolean);
+    const sender = newsBot();
+    if (stories.length && readers.length && sender) {
+      all.lastDigestAt = now;
+      const text = ["The day in New Eden, from the Galactic News desk.", "",
+        ...stories.map((entry) => `- ${headlines.get(entry.id) || entry.text}`)].join("<br>");
+      try { deps.mail().send({ senderID: positive(sender.characterID), toCharacterIDs: readers.slice(0, 500), title: "Galactic News: the day in New Eden", text }); stats.digests = (stats.digests || 0) + 1; } catch (_) { /* tomorrow */ }
+    }
+  }
+  // Now and then a pilot in a player's system brings a story up in Local.
+  if (players.length && now - Number(all.lastMentionAt || 0) >= MENTION_EVERY_MS) {
+    const story = all.log.filter((entry) => newsworthy(entry) && Date.parse(entry.at) > now - 6 * 60 * 60_000).slice(-1)[0];
+    if (story) {
+      all.lastMentionAt = now;
+      const session = players[Math.floor(Math.random() * players.length)];
+      const systemID = positive(session.solarsystemid2 || session.solarsystemid);
+      const here = roster().filter((bot) => {
+        try {
+          const chars = require("../character/characterState");
+          const read = chars.peekCharacterRecord || chars.getCharacterRecord;
+          return positive((read(positive(bot.characterID)) || {}).solarSystemID) === systemID;
+        } catch (_) { return false; }
+      });
+      const bot = here[Math.floor(Math.random() * here.length)];
+      if (bot) {
+        const leads = ["Did you see the news?", "Heard on Galactic News:", "Word on the channels:", "Anyone else catch this?"];
+        try { deps.chat().speak(bot, `${leads[story.id % leads.length]} ${headlines.get(story.id) || story.text}`.slice(0, 200)); stats.mentions = (stats.mentions || 0) + 1; } catch (_) { /* next time */ }
+      }
+    }
+  }
+  save();
+  publishPlayerBulletins(now, players);
+}
+
+// Players' own corporations: an hourly "Galactic News" bulletin, posted by a
+// bot member that has the right to (otherwise none).
+function publishPlayerBulletins(now, players) {
+  const all = load();
+  const corps = new Set(players.map((session) => positive(session.corporationID || session.corpid)).filter((id) => id && !isBotCorporation(id)));
+  if (!corps.size) return 0;
+  const stories = all.log.filter((entry) => newsworthy(entry)).slice(-6);
+  if (!stories.length) return 0;
+  const lastID = stories[stories.length - 1].id;
+  let posted = 0;
+  for (const corporationID of corps) {
+    const known = all.playerBulletins[corporationID] || {};
+    if (positive(known.last) === lastID || now - Number(known.at || 0) < BULLETIN_EVERY_MS) continue;
+    const member = roster().find((bot) => positive(bot.corporationID) === corporationID);
+    if (!member) continue;
+    try {
+      const session = deps.bots().createBotSession(member);
+      const body = [...stories].reverse().map((entry) => headlines.get(entry.id) || entry.text).join("<br><br>");
+      const result = deps.registry().Handle_AddBulletin(["Galactic News", body, ...(positive(known.bulletinID) ? [positive(known.bulletinID)] : [])], session);
+      all.playerBulletins[corporationID] = { bulletinID: positive(result) || positive(known.bulletinID) || 0, last: lastID, at: now };
+      posted += 1;
+    } catch (_) {
+      // No right to post: the CEO has not given it. Ask again in an hour.
+      all.playerBulletins[corporationID] = { ...known, at: now };
+    }
+  }
+  stats.playerBulletins = (stats.playerBulletins || 0) + posted;
+  save();
+  return posted;
+}
+
+// Several wordings for a kind of story, picked by a seed.
+function told(seed, wordings) {
+  return wordings[Math.abs(Math.trunc(Number(seed) || 0)) % wordings.length];
 }
 
 // ---------------------------------------------------------------- events
@@ -299,7 +513,9 @@ function startIncursion(now) {
   const incursion = { corps, regionID: region, systems: systems.slice(0, 40), until: now + INCURSION_MS };
   load().incursions = [...load().incursions.filter((entry) => entry.until > now), incursion];
   stats.incursions += 1;
-  record({ kind: "incursion", text: `Pirates surge into the low and null systems around ${systemName(systems[0])}: ${corps.map(corpName).join(", ")} are hunting there.`,
+  record({ kind: "incursion", text: told(now / 60_000, [`Pirates surge into the low and null systems around ${systemName(systems[0])}: ${corps.map(corpName).join(", ")} are hunting there.`,
+    `Travel warning: ${corps.map(corpName).join(", ")} have moved in force into space near ${systemName(systems[0])}.`,
+    `Pilots near ${systemName(systems[0])} report pirate gangs from ${corps.map(corpName).join(", ")} on every gate.`]),
     corporationIDs: corps, systemID: systems[0], importance: 3 });
   return incursion;
 }
@@ -317,7 +533,9 @@ function startShock(now) {
   const shock = { typeID, name, kind, until: now + SHOCK_MS };
   load().shocks = [...load().shocks.filter((entry) => entry.until > now && entry.typeID !== typeID), shock];
   stats.shocks += 1;
-  record({ kind: "market", text: kind === "shortage" ? `${name} is scarce across New Eden; traders are paying over the odds.` : `A glut of ${name} is dragging prices down; haulers are holding off.`, importance: 2 });
+  record({ kind: "market", text: kind === "shortage"
+    ? told(now / 60_000, [`${name} is scarce across New Eden; traders are paying over the odds.`, `Markets report a ${name} shortage: buyers are queueing at every hub.`, `Industrialists warn of thin ${name} supplies; expect higher prices this week.`])
+    : told(now / 60_000, [`A glut of ${name} is dragging prices down; haulers are holding off.`, `${name} is piling up in hub hangars as sellers outnumber buyers.`, `Traders report too much ${name} and too few buyers; prices are sliding.`]), importance: 2 });
   return shock;
 }
 
@@ -379,7 +597,9 @@ function joinCoalition(corporationID, withCorporationIDs = [], name = "") {
   all.coalitions[key] = [...members].slice(0, 40);
   for (const [other, list] of Object.entries(all.coalitions)) if (list.length < 2) delete all.coalitions[other];
   save();
-  record({ kind: "politics", text: `${corpName(id)} has joined the ${key} with ${partners.map(corpName).join(", ")}.`, corporationIDs: [id, ...partners], importance: 2 });
+  record({ kind: "politics", text: told(id, [`${corpName(id)} has joined the ${key} with ${partners.map(corpName).join(", ")}.`,
+    `The ${key} grows: ${corpName(id)} signs on beside ${partners.map(corpName).join(", ")}.`,
+    `${corpName(id)} throws in its lot with ${partners.map(corpName).join(", ")} in the ${key}.`]), corporationIDs: [id, ...partners], importance: 2 });
   return key;
 }
 
@@ -390,7 +610,8 @@ function leaveCoalition(corporationID) {
   all.coalitions[found.name] = found.members.filter((member) => member !== positive(corporationID));
   if (all.coalitions[found.name].length < 2) delete all.coalitions[found.name];
   save();
-  record({ kind: "politics", text: `${corpName(corporationID)} has walked out of the ${found.name}.`, corporationIDs: [positive(corporationID)], importance: 2 });
+  record({ kind: "politics", text: told(corporationID, [`${corpName(corporationID)} has walked out of the ${found.name}.`,
+    `The ${found.name} loses a member: ${corpName(corporationID)} leaves.`, `${corpName(corporationID)} cuts its ties with the ${found.name}.`]), corporationIDs: [positive(corporationID)], importance: 2 });
   return true;
 }
 
@@ -461,7 +682,9 @@ function absorb(corporationID) {
     } catch (_) { /* the money stays */ }
   }
   stats.absorbed += 1;
-  record({ kind: "absorbed", text: `${corpName(target.id)} has absorbed the failing ${corpName(corporationID)}: ${moved} pilots and its treasury change hands.`, corporationIDs: [target.id, positive(corporationID)], importance: 3 });
+  record({ kind: "absorbed", text: told(corporationID, [`${corpName(target.id)} has absorbed the failing ${corpName(corporationID)}: ${moved} pilots change hands.`,
+    `${corpName(corporationID)} is no more; its ${moved} remaining pilots now fly for ${corpName(target.id)}.`,
+    `Merger: ${corpName(target.id)} takes in what is left of ${corpName(corporationID)}.`]), corporationIDs: [target.id, positive(corporationID)], importance: 3 });
   return { into: target.id, moved };
 }
 
@@ -479,7 +702,9 @@ function replaceCeo(corporationID, reason = "") {
   try { deps.registry().Handle_ResignFromCEO([positive(heir.characterID)], deps.bots().createBotSession(ceo)); } catch (error) { return null; }
   if (positive((deps.corporations().getCorporationRecord(positive(corporationID)) || {}).ceoID) !== positive(heir.characterID)) return null;
   stats.ceosReplaced += 1;
-  record({ kind: "ceo", text: `${heir.characterName} takes over ${corpName(corporationID)} from ${ceo.characterName}${reason ? ` (${reason})` : ""}.`, corporationIDs: [positive(corporationID)], characterIDs: [positive(heir.characterID), positive(ceo.characterID)], importance: 2 });
+  record({ kind: "ceo", text: told(heir.characterID, [`${heir.characterName} takes over ${corpName(corporationID)} from ${ceo.characterName}${reason ? ` (${reason})` : ""}.`,
+    `Leadership change at ${corpName(corporationID)}: ${ceo.characterName} is out, ${heir.characterName} is in.`,
+    `${corpName(corporationID)} has a new chief executive, ${heir.characterName}, replacing ${ceo.characterName}.`]), corporationIDs: [positive(corporationID)], characterIDs: [positive(heir.characterID), positive(ceo.characterID)], importance: 2 });
   return heir;
 }
 
@@ -507,8 +732,10 @@ function politics() {
 
 // From the reaction loop: cheap unless something is due.
 function tick(now = deps.now()) {
+  try { killReport(now); } catch (error) { stats.lastError = `kill report: ${String(error && error.message || error).slice(0, 120)}`; }
   publishNews(now);
   publishBulletins(now);
+  try { reachPlayers(now); } catch (error) { stats.lastError = `news reach: ${String(error && error.message || error).slice(0, 120)}`; }
   if (!enabled()) return;
   const all = load();
   if (now - Number(all.lastEventAt || 0) >= EVENT_EVERY_MS) {
@@ -517,7 +744,8 @@ function tick(now = deps.now()) {
     try {
       if (Math.random() < INCURSION_CHANCE && !all.incursions.some((entry) => entry.until > now)) startIncursion(now);
       else if (Math.random() < SHOCK_CHANCE) startShock(now);
-      wealthEvents();
+      // Pilots getting rich or broke are not news (Indra, 2026-12-05: ISK
+      // gains and losses are not interesting to players).
     } catch (error) { stats.lastError = `events: ${String(error && error.message || error).slice(0, 120)}`; }
   }
   if (now - Number(all.lastPoliticsAt || 0) >= POLITICS_EVERY_MS) {
@@ -555,6 +783,10 @@ function status() {
 
 module.exports = {
   NEWS_CHANNEL_NAME,
+  noteKill,
+  killReport,
+  reachPlayers,
+  told,
   activeShocks,
   applyPolitics,
   brief,

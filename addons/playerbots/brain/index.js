@@ -88,8 +88,8 @@ function defaults() {
     // so the GPU rests in between. Chat lines are always answered, and pilots
     // a player can see still talk and fight between bursts.
     // burstEveryMs 0 thinks all the time (the old behaviour).
-    burstEveryMs: envNumber("BRAIN_BURST_EVERY_MS", 15 * 60_000),
-    burstMs: envNumber("BRAIN_BURST_MS", 2 * 60_000),
+    burstEveryMs: envNumber("BRAIN_BURST_EVERY_MS", 30 * 60_000),
+    burstMs: envNumber("BRAIN_BURST_MS", 5 * 60_000),
     pullModel: process.env.BRAIN_PULL_MODEL !== "0",
   };
 }

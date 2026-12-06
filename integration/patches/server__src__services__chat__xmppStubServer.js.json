@@ -25,26 +25,31 @@
     },
     {
       "id": "playerbots-5",
+      "find": "\n\nfunction moveSessionToCurrentLocalRoom(session) {\n  if (!session) {\n",
+      "replace": "\n\n// Joins a player's connected chat clients to a room, as if they had joined\n// it themselves (EveJS Playerbots: the Galactic News channel, once per\n// player; they can leave it).\nfunction joinCharacterToRoom(session, roomName) {\n  const charId = Number(session && session.characterID || 0);\n  if (!charId || !roomName) {\n    return false;\n  }\n  let joined = false;\n  for (const client of connectedClients) {\n    if (getClientCharacterId(client) !== charId) {\n      continue;\n    }\n    joined = joinClientToRoom(client, session, charId, roomName) || joined;\n  }\n  return joined;\n}\n\nfunction moveSessionToCurrentLocalRoom(session) {\n  if (!session) {\n"
+    },
+    {
+      "id": "playerbots-6",
       "find": "    }\n\n    for (const recipient of existingRecipients) {\n      sendXml(\n",
       "replace": "    }\n\n    // Playerbots have no XMPP connection; publish their virtual presence in\n    // the rooms where their location or affiliation makes them members.\n    for (const botCharacterID of getPlayerBotCharacterIDsForRoom(descriptor)) {\n      if (botCharacterID === charId || seenCharacterIDs.has(botCharacterID)) continue;\n      seenCharacterIDs.add(botCharacterID);\n      sendXml(\n        client,\n        buildRoomPresenceXml(descriptor.normalizedRoomJid, botCharacterID, client, {\n          affiliation: getAffiliationForCharacter(roomRecord, botCharacterID),\n        }),\n      );\n    }\n\n    for (const recipient of existingRecipients) {\n      sendXml(\n"
     },
     {
-      "id": "playerbots-6",
+      "id": "playerbots-7",
       "find": "  }\n\n  if (isChatCommandText(body)) {\n    const result = session\n      ? executeClientChatCommand(session, body, null, {\n          emitChatFeedback: false,\n        })\n      : {\n",
       "replace": "  }\n\n  const playerbotPrivateTargetCharacterID = getPrivatePlayerbotTargetCharacterID(\n    descriptor,\n    roomRecord,\n    session,\n  );\n  const sharedFittingID = playerbotPrivateTargetCharacterID\n    ? extractSharedFittingID(body)\n    : 0;\n  if (sharedFittingID && session && require(\"../playerbots/playerBotRuntime\").listBots()\n    .some((bot) => Number(bot.characterID) === playerbotPrivateTargetCharacterID)) {\n    const result = executeClientChatCommand(session, `/fitbot ${sharedFittingID}`, null, {\n      emitChatFeedback: false,\n      playerbotPrivateTargetCharacterID,\n    });\n    void Promise.resolve(result).then((settledResult) => {\n      sendSystemMessageToClient(\n        client,\n        roomJid,\n        settledResult.message || \"Fitting request submitted.\",\n      );\n    }).catch((error) => {\n      log.err(`[XMPP] Playerbot fitting request failed for ${client.userName}: ${error.message}`);\n      sendSystemMessageToClient(client, roomJid, `Fitting request failed: ${error.message}`);\n    });\n    return;\n  }\n\n  if (isChatCommandText(body)) {\n    const playerbotsOpsCommand = /^[/.]playerbots\\s+ops(?:\\s|$)/i.test(body);\n    const playerbotsOpsStartedAt = playerbotsOpsCommand ? Date.now() : 0;\n    if (playerbotsOpsCommand) {\n      log.info(`[XMPP] Playerbots ops request received from ${client.userName}; activeSession=${session ? \"yes\" : \"no\"}.`);\n    }\n    const result = session\n      ? executeClientChatCommand(session, body, null, {\n          emitChatFeedback: false,\n          ...(descriptor.kind === \"fleet\" ? { playerbotFleetChat: true } : {}),\n          ...(playerbotPrivateTargetCharacterID ? { playerbotPrivateTargetCharacterID } : {}),\n        })\n      : {\n"
     },
     {
-      "id": "playerbots-7",
+      "id": "playerbots-8",
       "find": "\n      log.debug(`[XMPP] Command from ${client.userName}: ${body}`);\n      sendSystemMessageToClient(client, roomJid, responseMessage);\n    }).catch((error) => {\n",
       "replace": "\n      log.debug(`[XMPP] Command from ${client.userName}: ${body}`);\n      if (playerbotsOpsCommand) {\n        const replyBytes = Buffer.byteLength(responseMessage, \"utf8\");\n        const replyChunks = splitSystemMessage(responseMessage).length;\n        log.info(`[XMPP] Playerbots ops reply for ${client.userName}: ${replyBytes} UTF-8 bytes in ${replyChunks} chat message(s), completed in ${Date.now() - playerbotsOpsStartedAt} ms.`);\n      }\n      sendSystemMessageToClient(client, roomJid, responseMessage);\n    }).catch((error) => {\n"
     },
     {
-      "id": "playerbots-8",
+      "id": "playerbots-9",
       "find": "\nmodule.exports = {\n  broadcastRoomSubject,\n  inviteCharacterToRoom,\n  refreshSessionChatRolePresence,\n  reassertSessionRoomPresence,\n",
-      "replace": "\nmodule.exports = {\n  broadcastPlayerBotScopedPresence,\n  broadcastPlayerBotLocalMessage,\n  broadcastPlayerBotLocalPresence,\n  broadcastRoomSubject,\n  inviteCharacterToRoom,\n  getPlayerBotScopedRoomNames,\n  refreshSessionChatRolePresence,\n  reassertSessionRoomPresence,\n"
+      "replace": "\nmodule.exports = {\n  joinCharacterToRoom,\n  broadcastPlayerBotScopedPresence,\n  broadcastPlayerBotLocalMessage,\n  broadcastPlayerBotLocalPresence,\n  broadcastRoomSubject,\n  inviteCharacterToRoom,\n  getPlayerBotScopedRoomNames,\n  refreshSessionChatRolePresence,\n  reassertSessionRoomPresence,\n"
     },
     {
-      "id": "playerbots-9",
+      "id": "playerbots-10",
       "find": "  getRoomDescriptor,\n  getPeriodicPresenceReconcileDiagnostics,\n  handleGroupMessage,\n  handleJoinPresence,\n",
       "replace": "  getRoomDescriptor,\n  getPeriodicPresenceReconcileDiagnostics,\n  getPrivatePlayerbotTargetCharacterID,\n  extractSharedFittingID,\n  splitSystemMessage,\n  handleGroupMessage,\n  handleJoinPresence,\n"
     }

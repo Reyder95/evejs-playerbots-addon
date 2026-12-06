@@ -209,6 +209,10 @@ function pick(bot, role, options = {}) {
       const entry = entries[(first + tries) % entries.length];
       const rung = rungFor(entry.index, tier, role);
       if (rung && accept(rung)) return rung;
+      // The pilot cannot take this fit as it is (too dear, or parts it can
+      // not use): the same fit with plain modules, so it can still fight.
+      const plain = rung && plainOf(rung, role);
+      if (plain && accept(plain)) return plain;
     }
   }
   return null;
@@ -233,7 +237,8 @@ function load() {
 const MAX_HULLS = 6;
 function hullRecord(rung, role) {
   return { index: rung.catalogIndex, hullTypeID: positive(rung.hullTypeID), role, tier: rung.maxSiteDifficulty,
-    ...(rung.doctrine ? { doctrine: rung.doctrine, family: rung.family } : {}), ...(rung.styled ? { styled: true } : {}) };
+    ...(rung.doctrine ? { doctrine: rung.doctrine, family: rung.family } : {}), ...(rung.styled ? { styled: true } : {}),
+    ...(rung.plain ? { plain: true } : {}) };
 }
 
 function hullsOf(entry) {
@@ -281,15 +286,18 @@ function ladderRungFor(bot, role, shipTypeID) {
   if (entry.role !== role && !(entry.doctrine === "logistics" && role === "security")) return null;
   if (entry.styled) {
     // A corporation-style fit: the same catalog fit, still tagged as styled.
-    const rung = rungFor(positive(entry.index), Number(entry.tier) || 0, role === "sovereignty" ? "security" : role);
+    const rung = rungFor(positive(entry.index), Number(entry.tier) || 0, role === "sovereignty" ? "security" : role, { plain: entry.plain === true });
     if (rung) return Object.freeze({ ...rung, doctrine: entry.doctrine || role, family: entry.family, styled: true,
+      ...(entry.plain ? { plain: true } : {}),
       tier: Number(entry.tier) || rung.maxSiteDifficulty, maxSiteDifficulty: Number(entry.tier) || rung.maxSiteDifficulty });
   }
   if (entry.doctrine) {
     const row = doctrine(entry.doctrine)[Math.max(0, (Number(entry.tier) || 1) - 1)] || {};
     if (row[entry.family] && positive(row[entry.family].hullTypeID) === positive(shipTypeID)) return row[entry.family];
   }
-  return rungFor(positive(entry.index), Number(entry.tier) || 0, role);
+  // A pilot given the plain-module twin keeps being restocked with it.
+  const rung = rungFor(positive(entry.index), Number(entry.tier) || 0, role, { plain: entry.plain === true });
+  return rung && entry.plain ? Object.freeze({ ...rung, plain: true }) : rung;
 }
 
 // Drop a pilot's catalog fit (it could not be restocked); the next GM pass
@@ -383,6 +391,17 @@ function plainTypeOf(typeID) {
   if (plainTypeCache.size > 20_000) plainTypeCache.delete(plainTypeCache.keys().next().value);
   return out;
 }
+// The plain-module twin of a catalog rung (null when it has none, or no
+// module changes), keeping a styled rung's style marks.
+function plainOf(rung, role = "security") {
+  if (!rung || rung.plain === true || !Number.isInteger(rung.catalogIndex)) return null;
+  const twin = rungFor(rung.catalogIndex, rung.maxSiteDifficulty || 1, role, { plain: true });
+  if (!twin || !/plain modules/.test(twin.name) ) return null;
+  if (!rung.styled) return Object.freeze({ ...twin, plain: true });
+  return Object.freeze({ ...twin, plain: true, doctrine: rung.doctrine, family: rung.family, styled: true, score: rung.score,
+    tier: rung.tier, maxSiteDifficulty: rung.maxSiteDifficulty, name: `${rung.name.replace(/\)$/, "")}, plain modules)` });
+}
+
 function plainRecord(record) {
   if (!record || !Array.isArray(record.fitData)) return record;
   let changed = false;
@@ -607,10 +626,7 @@ function styleSearch(styles, tiers, list, role) {
       if ((perHull.get(entry.shipTypeID) || 0) >= STYLE_FITS_PER_HULL) continue;
       if (!styles.hullMatches(makers, entry.shipTypeID)) continue;
       plannedPerTier.set(tier, (plannedPerTier.get(tier) || 0) + 1);
-      // CONCORD hulls fly plain modules (the community fits carry officer
-      // and deadspace parts); the original fit when no plain one fits.
-      const rung = (makers.includes("concord") ? rungFor(entry.index, tier, fitRole, { plain: true }) : null) ||
-        rungFor(entry.index, tier, fitRole);
+      const rung = rungFor(entry.index, tier, fitRole);
       if (!rung) continue;
       if (role === "logistics" && !rung.moduleTypeIDs.some(isRemoteRepair)) continue;
       const family = role === "logistics" ? "logistics" : WORK_ROLES.has(fitRole) ? "work" : weaponFamily(rung);
@@ -685,12 +701,18 @@ function pickFrom(list, bot, options) {
   for (const tier of tierOrder) {
     const row = list.filter((rung) => rung.tier === tier);
     for (let offset = 0; offset < row.length; offset += 1) {
-      const rung = row[(start + offset) % row.length];
-      try {
-        if (typeof options.accept === "function" && !options.accept(rung)) continue;
-        if (typeof options.canUse === "function" && !options.canUse(rung)) continue;
-      } catch (_) { continue; }
-      return rung;
+      const original = row[(start + offset) % row.length];
+      // As it is when the pilot can take it; otherwise the same fit with
+      // plain modules (Indra, 2026-12-05: plain fits unless the bot can fit
+      // the original, so every bot can shoot and fight).
+      for (const rung of [original, plainOf(original, original.doctrine || "security")]) {
+        if (!rung) continue;
+        try {
+          if (typeof options.accept === "function" && !options.accept(rung)) continue;
+          if (typeof options.canUse === "function" && !options.canUse(rung)) continue;
+        } catch (_) { continue; }
+        return rung;
+      }
     }
   }
   return null;
@@ -757,6 +779,7 @@ function fitParts(position) {
 
 module.exports = {
   mixHull,
+  plainOf,
   plainTypeOf,
   plainRecord,
   listFits,

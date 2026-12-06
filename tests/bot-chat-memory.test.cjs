@@ -171,3 +171,23 @@ test("/bots corp ships and voice: CEO or staff change them; members may look", (
     assert.deepEqual(shipStyles.stylesFor(98000020, "security"), ["caldari", "missiles"]);
   } finally { corpCommands.reset(); }
 });
+
+test("a late brain: the bot tells the player it is lagging, and the brain is noted late (brain-offline routine)", async () => {
+  const d = chat._testing.deps;
+  const saved = { brain: d.brain, space: d.space, chatHub: d.chatHub, xmpp: d.xmpp, channelRules: d.channelRules };
+  const spoken = [];
+  const late = [];
+  d.brain = () => ({ paused: () => false, requestLine: async () => null, REPLY_KINDS: new Set(["reply", "mention", "pm"]),
+    noteLate: (bot, kind) => late.push([bot.characterName, kind]), enabled: () => true, status: () => ({ online: true }) });
+  d.space = () => ({ getActorSession: () => ({ characterID: 1 }) });
+  d.chatHub = () => ({ joinLocalChannel() {}, broadcastLocalMessage: (session, text) => spoken.push(text) });
+  d.xmpp = () => ({ broadcastPlayerBotLocalMessage: () => 1 });
+  d.channelRules = () => ({ getLocalChatRoomNameForSession: () => "local_1" });
+  try {
+    chat._testing.said.clear();
+    assert.equal(await chat.say({ characterID: 51, characterName: "A" }, "reply", { attacker: "Luna" }), null, "chatter it was not asked stays quiet");
+    const line = await chat.say({ characterID: 52, characterName: "B" }, "mention", { attacker: "Luna" });
+    assert.ok(chat.CANNED.late.includes(line), line);
+    assert.deepEqual(late, [["B", "mention"]]);
+  } finally { Object.assign(d, saved); }
+});

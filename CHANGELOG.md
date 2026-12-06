@@ -49,6 +49,34 @@ the Windows launcher package adds a fourth number for its own releases.
   checks tethering distance before access (21%) and reads one system's ESS
   bank instead of all (5%). Systems with no player in them rebuild their
   structures' scene entities every 30 s instead of every 4 s (8%).
+- **Review round (Indra's answers, 2026-12-06).**
+  - *A late brain:* when the brain misses a player's wait (a PM, an
+    @mention, corp or fleet chat aimed at a bot), the bot says in character
+    that its comms are lagging, the server log and the dashboard (brain
+    status: late, lastLate) record it, and every bot runs on its own lines
+    (the brain-offline routine) until the brain answers a probe on time
+    again (one a minute). Chatter a bot was not asked stays quiet.
+  - *Brain bursts:* 5 minutes out of every 30 (was 2 of 15).
+  - *Autoscale floor:* 500 working pilots (was 100).
+  - *Delayed Local:* a docked bot is listed once it has spoken there, as
+    players are.
+  - *Plain fits for every bot:* a catalog fit a pilot cannot take as it is
+    (parts it cannot use, or over budget) falls back to its plain-module
+    twin, so it can still fit and fight. A pilot given the twin keeps it.
+  - *Shots on bots that did no damage* are counted by reason in the perf
+    record (tethered to a structure, no damage in the shot, cross-scene,
+    already destroyed). A ship tethered at a structure cannot be damaged
+    (EVE rules) until it aggresses.
+  - *News:* reaches players: each is joined to Galactic News once (they can
+    leave), gets one mail a day with the top stories, now and then hears a
+    bot in their system bring a story up in Local, and gets a "Galactic
+    News" bulletin in their own corporation when a bot member may post one.
+    Reads like a news broadcast (the desk's opener, a dateline, the brain's
+    report in its bursts; a story waits up to 35 minutes for its report).
+    Kills become a six-hourly kill report with no ISK figures; pilots
+    getting rich or broke and other ISK stories are not news. Several
+    wordings per kind, never the same kind twice in a row, and new stories:
+    wars declared, structures under attack, alliances founded.
 - **Regression fixes (2026-12-06 night).**
   - *Almost no bots worked.* Bot jobs ran ~30 minutes late with the game
     thread 70% idle, and the autoscale read that as load and cut the cap to

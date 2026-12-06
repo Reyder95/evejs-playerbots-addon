@@ -15,6 +15,14 @@ const SPEAK_EVERY_MS = 45_000;
 const said = new Map(); // characterID -> ms
 
 const CANNED = Object.freeze({
+  // The brain missed a player's wait: the pilot says it is lagging.
+  late: [
+    "One sec, comms are lagging.",
+    "Hold that thought, I'm getting a lot of noise on comms.",
+    "Sorry, give me a moment, my link is crawling.",
+    "Bear with me, lag on my end.",
+    "Stand by, my comms just stalled.",
+  ],
   aid: [
     "{corp}, I'm tackled in {system}, need help now!",
     "Under attack by {attacker} in {system}, any {corp} in range?",
@@ -206,6 +214,12 @@ function localRoomName(session) {
   return (session && session._playerBotLocalRoom) || "";
 }
 
+const spokeInLocal = new Map(); // characterID -> { roomName, at }
+function hasSpokenIn(characterID, roomName) {
+  const row = spokeInLocal.get(positive(characterID));
+  return Boolean(row && row.roomName === String(roomName || ""));
+}
+
 function speak(bot, text, options = {}) {
   const message = String(text || "").replace(/\s+/g, " ").trim().slice(0, /showinfo:/.test(String(text || "")) ? 400 : 200);
   if (!message) return false;
@@ -222,7 +236,12 @@ function speak(bot, text, options = {}) {
   if (!options.corpOnly) {
     try { deps.chatHub().joinLocalChannel(session); } catch (_) { /* already a member */ }
     deps.chatHub().broadcastLocalMessage(session, message);
-    heardBy += deliverToRoom(localRoomName(session), characterID, message);
+    const roomName = localRoomName(session);
+    heardBy += deliverToRoom(roomName, characterID, message);
+    // In delayed Local a docked bot is listed once it has spoken, as a
+    // player is (playerBotSpaceRuntime.syncListedPresence).
+    spokeInLocal.set(characterID, { roomName, at: Date.now() });
+    if (spokeInLocal.size > 20_000) spokeInLocal.delete(spokeInLocal.keys().next().value);
   }
   if (options.corp || options.corpOnly) {
     try {
@@ -367,8 +386,21 @@ async function say(bot, kind, values, options = {}) {
   let text = kind === "brain" && values && values.text ? String(values.text) : null;
   // While the brain is paused (another model owns the GPU) bots use their
   // built-in lines without asking.
+  let asked = false;
   if (!text && !deps.brain().paused()) {
+    asked = true;
     try { text = await deps.brain().requestLine(bot, kind, values); } catch (_) { text = null; }
+  }
+  // The brain was asked for an answer a player is waiting on and missed the
+  // wait (Indra, 2026-12-05): the bot says it is lagging, the brain is noted
+  // late (log, dashboard) and bots use their own lines until it answers on
+  // time again.
+  let replyKinds = null;
+  try { replyKinds = deps.brain().REPLY_KINDS; } catch (_) { replyKinds = null; }
+  if (!text && asked && replyKinds && replyKinds.has(String(kind)) && kind !== "interpret" && kind !== "reply") {
+    try { deps.brain().noteLate(bot, kind); } catch (_) { /* noted next time */ }
+    text = canned("late", values, id + Date.now() / 60_000);
+    remember({ ok: false, kind, name: bot.characterName, error: "the brain was late; said so and switched to built-in lines" });
   }
   // Chiming in on local talk needs the brain's words; a stock line would not
   // match what the player said.
@@ -475,8 +507,25 @@ function onLoss(bot, details = {}) {
 
 // The corporation's structure is under attack: an alarm in corp chat, then a
 // word for the attacker in local when this pilot is there to say it.
+const structureStories = new Map(); // structure name + corp -> last story (ms)
 function onStructureAttacked(bot, details = {}) {
   const values = { ...context(bot, details), structure: String(details.structure || "our structure").slice(0, 60) };
+  // News: a structure under attack, once an hour each.
+  try {
+    const key = `${positive(bot.corporationID)}:${values.structure}`;
+    if (Date.now() - Number(structureStories.get(key) || 0) > 60 * 60_000) {
+      structureStories.set(key, Date.now());
+      if (structureStories.size > 500) structureStories.delete(structureStories.keys().next().value);
+      const story = require("./playerBotStoryRuntime");
+      const corp = String((require("../corporation/corporationState").getCorporationRecord(positive(bot.corporationID)) || {}).corporationName || "A corporation");
+      const systemID = positive((deps.characters().getCharacterRecord(positive(bot.characterID)) || {}).solarSystemID);
+      story.record({ kind: "structure", importance: 2, systemID, corporationIDs: [positive(bot.corporationID)], text: story.told(Date.now() / 60_000, [
+        `${corp}'s ${values.structure} is under attack; its pilots are scrambling to defend it.`,
+        `Shots fired at ${values.structure}: ${corp} calls its pilots home.`,
+        `${corp} reports an assault on ${values.structure}.`,
+      ]) });
+    }
+  } catch (_) { /* the news is a bonus */ }
   said.delete(positive(bot.characterID));
   return say(bot, "structure", values, { corpOnly: true, withLocation: true }).then(() => {
     said.delete(positive(bot.characterID));
@@ -503,6 +552,7 @@ function announceBrainState(online, bots) {
 }
 
 module.exports = {
+  hasSpokenIn,
   onRoomMessage,
   onStructureAttacked,
   onStructureTimer,

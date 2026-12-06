@@ -88,6 +88,8 @@ function recordLoss(victimCharacterID, shipTypeID, killerCharacterID, totalValue
   if (killerCorp) { add(killerCorp, "kills", 1); add(killerCorp, "iskDestroyed", lost); }
   replaceLoss(victimCharacterID, corporationID, shipTypeID, value, refundCap);
   lifeEvents(victimCharacterID, killerCharacterID, lost);
+  // Every loss goes into the six-hourly kill report (no ISK figures).
+  try { require("./playerBotStoryRuntime").noteKill({ victimCharacterID, killerCharacterID, shipTypeID }); } catch (_) { /* the news is a bonus */ }
 }
 
 // A loss and a kill change the pilots (playerBotLifeRuntime): the loser grows
@@ -102,10 +104,6 @@ function lifeEvents(victimCharacterID, killerCharacterID, lost) {
     if (victimBot) life.onLoss(victimBot.characterID);
     if (killerBot) life.onWin(killerBot.characterID);
     if (victimBot && positive(killerCharacterID) && !killerBot) life.relate(victimBot.characterID, positive(killerCharacterID), -0.5, true);
-    if (lost >= 500_000_000) {
-      require("./playerBotStoryRuntime").record({ kind: "kill", text: `A ${Math.round(lost / 1e6)}M ISK ship went down: ${victimBot ? victimBot.characterName : "a pilot"} lost it${killerBot ? ` to ${killerBot.characterName}` : ""}.`,
-        characterIDs: [positive(victimCharacterID), positive(killerCharacterID)], corporationIDs: [corpOf(victimCharacterID), corpOf(killerCharacterID)].filter(Boolean), importance: lost >= 2_000_000_000 ? 3 : 2 });
-    }
   } catch (_) { /* life is a bonus */ }
 }
 

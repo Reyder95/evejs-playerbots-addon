@@ -21,11 +21,11 @@ function loadBrain(env = {}) {
   return brain;
 }
 
-test("background thinking runs 2 minutes out of every 15 by default; 0 thinks all the time", () => {
+test("background thinking runs 5 minutes out of every 30 by default; 0 thinks all the time", () => {
   const brain = loadBrain();
   const { cfg } = brain.settings;
-  assert.equal(cfg.burstEveryMs, 15 * 60_000);
-  assert.equal(cfg.burstMs, 2 * 60_000);
+  assert.equal(cfg.burstEveryMs, 30 * 60_000);
+  assert.equal(cfg.burstMs, 5 * 60_000);
   const base = 1_800_000_000_000 - (1_800_000_000_000 % cfg.burstEveryMs);
   assert.equal(brain.burstWindow(base + 1_000).on, true);
   assert.equal(brain.burstWindow(base + 1_000).endsAt, base + cfg.burstMs);

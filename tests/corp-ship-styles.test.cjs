@@ -293,3 +293,28 @@ test("plain modules: faction, deadspace and officer parts become the Tech II of 
   assert.equal(record.plain, true);
   assert.deepEqual(record.fitData, [[101, 19, 1], [103, 12, 1], [101, 5, 50]]);
 });
+
+test("a fit the pilot cannot take as it is falls back to its plain-module twin, so it can still fight", () => {
+  setup();
+  setupCatalog();
+  const deps = catalog._testing.deps;
+  const types = {
+    100: { name: "Pithum A-Type Medium Shield Booster", groupID: 40, metaGroupID: 6 },
+    101: { name: "Medium Shield Booster II", groupID: 40, metaGroupID: 2 },
+  };
+  const baseRegistry = deps.registry();
+  const fits = deps.fitall();
+  fits.forEach((fit) => { fit.fitData = [[100, 19, 1]]; });
+  deps.registry = () => ({
+    resolveItemByTypeID: (typeID) => types[typeID] || baseRegistry.resolveItemByTypeID(typeID),
+    resolveItemByName: (name) => (name === "Medium Shield Booster II" ? { success: true, match: { typeID: 101 } } : { success: false }),
+  });
+  deps.fittingRuntime = () => ({ getTypeAttributeValue: (typeID, name) => (name === "metaGroupID" ? (types[typeID] || {}).metaGroupID || 0 : 0) });
+  catalog._testing.reset();
+  styles.setStyles(98000009, "combat", ["concord"], { source: "user" });
+  const bot = { characterID: 3, corporationID: 98000009 };
+  const plain = catalog.styledPick(bot, "security", { canUse: (rung) => rung.plain === true });
+  assert.ok(plain && plain.plain === true && plain.styled === true, JSON.stringify(plain && plain.name));
+  const original = catalog.styledPick(bot, "security", {});
+  assert.ok(original && !original.plain, "a pilot that can take the original gets it");
+});

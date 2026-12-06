@@ -155,3 +155,13 @@ test("bots in a fleet with a player are real wherever they are, docked too", () 
   assert.deepEqual(sight.pinnedIDs(), [21]);
   sight._testing.reset();
 });
+
+test("a late brain is marked offline until it answers on time again", () => {
+  const bridge = require(path.join(repo, "integration/server/server/src/services/playerbots/playerBotBrainBridge.js"));
+  bridge.noteLate({ characterName: "B" }, "mention");
+  const status = bridge.status();
+  assert.equal(status.lateOffline, true);
+  assert.equal(status.online, false);
+  assert.match(String(status.lastError), /late: no answer for B \(mention\)/);
+  assert.equal(status.late >= 1, true);
+});

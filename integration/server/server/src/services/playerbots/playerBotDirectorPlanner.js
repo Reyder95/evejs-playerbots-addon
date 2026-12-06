@@ -72,7 +72,7 @@ function createPlanner(options = {}) {
     // Dashboard settings: Lag limit and Cap floor.
     const lagHigh = positive(snapshot.lagLimitMs) || LAG_HIGH_MS;
     const lagLow = Math.round(lagHigh * 0.4);
-    // Under the autoscale its own floor (autoscale.floor, 100 by default)
+    // Under the autoscale its own floor (autoscale.floor, 500 by default)
     // replaces the Cap floor setting, so the cap can come down to what the
     // server keeps up with.
     const autoFloor = snapshot.autoscale && snapshot.autoscale.enabled ? positive(snapshot.autoscale.floor) : 0;

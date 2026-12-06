@@ -224,7 +224,7 @@ function lifePrompt(pilots, universe) {
 // News headlines for the Galactic News channel. Answered as JSON.
 function newsPrompt(stories) {
   return [
-    "You write the Galactic News, an in-character news wire for an EVE Online universe. For each story, one headline sentence with a little colour, at most 30 words. Do not invent facts beyond the story.",
+    "You write the Galactic News, an in-character news broadcast for an EVE Online universe. Write each story as a short news report a newsreader would read: who, what and where first, then one line of context or reaction, 20 to 45 words, varied openings (never start two reports the same way). No ISK amounts or wealth. Do not invent facts beyond the story.",
     "Stories: " + JSON.stringify(stories.map((row) => ({ storyID: row.storyID, story: row.text }))),
     'Answer JSON only: {"headlines":[{"storyID":1,"text":"..."}]}',
   ].join("\n");

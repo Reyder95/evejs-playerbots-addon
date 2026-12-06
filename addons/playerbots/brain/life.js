@@ -106,7 +106,7 @@ function createLife({ askJSON, chatIdle, memory, prompts, filter, clean, state, 
     if (!stories.length || Date.now() >= deadline) return;
     const batch = stories.splice(0, NEWS_BATCH);
     try {
-      const answer = await askJSON(prompts.newsPrompt(batch), 80 * batch.length);
+      const answer = await askJSON(prompts.newsPrompt(batch), 120 * batch.length);
       for (const row of Array.isArray(answer && answer.headlines) ? answer.headlines : []) {
         const story = batch.find((entry) => entry.storyID === Number(row.storyID));
         const text = clean(row.text || "").slice(0, 240);
