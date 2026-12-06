@@ -3141,7 +3141,11 @@ async function runDirectorInternal(bots = [], options = {}) {
         mining: ["mining"], industry: ["industry"], trade: ["trade"], planetary: ["planetary"],
         security: ["combat"], piracy: ["combat"], sovereignty: ["sovereignty", "combat"], exploration: ["exploration"],
       }[specialtyKey] || [];
-      const made = ["gather", "explore", "escort"];
+      // Fighters and sovereignty pilots keep to combat work (anything else is
+      // released as off their job at once: live 2026-12-06, 2,247 exploration
+      // trips started in ten minutes and 23 kept), so their made job is an escort.
+      const fighter = ["security", "piracy", "sovereignty"].includes(specialtyKey);
+      const made = fighter ? ["escort"] : ["gather", "explore", "escort"];
       const turn = (Number(bot.characterID) || 0) % made.length;
       const fallbackKinds = specialtyKey === "mining" ? ownKinds : [...ownKinds, ...made.slice(turn), ...made.slice(0, turn)];
       let balance = 0;

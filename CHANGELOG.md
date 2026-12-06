@@ -5,6 +5,10 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **Fighters' made job is an escort; corp ship issues throttled.** Security,
+  piracy and sovereignty pilots with nothing to do no longer get exploration
+  or gathering trips (they were released as off their job at once). A pilot
+  issued a corporation ship is not issued another for 20 minutes.
 - **Fewer stuck pilots, more called in.** An upgrade to a ship the pilot
   cannot fly, with no ship to go back to, now ends instead of holding the
   pilot for good; a full hold no longer stops a fit (the pilot flies

@@ -131,8 +131,16 @@ function units(item) {
 // A pilot at headquarters takes a ship of the corporation's stock: the
 // biggest stocked fit it can fly whose hull, modules and drones are all
 // there (charges as far as they go). Returns { rung, stationID } or null.
+// A pilot issued a ship whose job did not take (live 2026-12-06: 1,201
+// issues in ten minutes) is not issued again for ISSUE_RETRY_MS; it gets a
+// ship from GM outfitting or a purchase meanwhile.
+const ISSUE_RETRY_MS = 20 * 60_000;
+const lastIssued = new Map(); // characterID -> ms
 function issue(bot, role, stationID) {
   if (!enabled() || !bot || !positive(stationID)) return null;
+  const pilotID = positive(bot.characterID);
+  if (Date.now() - (lastIssued.get(pilotID) || 0) < ISSUE_RETRY_MS) return null;
+  if (lastIssued.size > 20_000) lastIssued.clear();
   const corporationID = positive(bot.corporationID);
   if (!isBotCorporation(corporationID)) return null;
   const officeID = officeAt(corporationID, stationID);
@@ -148,7 +156,7 @@ function issue(bot, role, stationID) {
     const own = deps.itemStore().listCharacterItems(positive(bot.characterID), { locationID: positive(stationID), flagID: HANGAR_FLAG }) || [];
     const kept = rungs.find((rung) => own.some((item) => positive(item.typeID) === positive(rung.hullTypeID)) &&
       (typeof operations.canUseRung !== "function" || operations.canUseRung(bot, rung)));
-    if (kept) return { rung: kept, stationID: positive(stationID) };
+    if (kept) { lastIssued.set(pilotID, Date.now()); return { rung: kept, stationID: positive(stationID) }; }
   } catch (_) { /* take from stock */ }
   for (const rung of rungs) {
     if (typeof operations.canUseRung === "function" && !operations.canUseRung(bot, rung)) continue;
@@ -170,6 +178,7 @@ function issue(bot, role, stationID) {
       }
     }
     stats.issued += 1;
+    lastIssued.set(pilotID, Date.now());
     stats.last = `${bot.characterName}: ${rung.name}`;
     try { deps.logger().info(`[PlayerBots] ${bot.characterName} was issued ${rung.name} from corporation ${corporationID}'s stock at ${stationID}.`); } catch (_) { /* log only */ }
     return { rung, stationID: positive(stationID) };
@@ -410,4 +419,4 @@ function status() {
 }
 
 module.exports = { issue, start, stockTargets, stockRungs, packageOf, planHaul, pickUp, deposit, status, PILOTS_PER_SHIP,
-  _testing: { deps, stats, shortfall, pickupPlan, purchasePlan, haulStartedAt, jfCache, reset() { haulStartedAt.clear(); jfCache.clear(); } } };
+  _testing: { deps, stats, shortfall, pickupPlan, purchasePlan, haulStartedAt, jfCache, lastIssued, reset() { haulStartedAt.clear(); jfCache.clear(); lastIssued.clear(); } } };
