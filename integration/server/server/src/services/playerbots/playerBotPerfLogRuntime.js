@@ -125,7 +125,7 @@ function extras() {
       roster: snapshot.roster, idle: snapshot.idle, workingAll: snapshot.working, simulated: snapshot.simulated,
       unseenTotal: snapshot.unseenTotal, unseenInSpace: snapshot.unseenInSpace,
       holding: snapshot.holding, holdReasons: snapshot.holdReasons, kinds: snapshot.kinds, stages: snapshot.stages,
-      offHours: snapshot.offHours, resting: snapshot.resting, cutNow: snapshot.cutNow, scale: worker.scale, released: snapshot.released,
+      offHours: snapshot.offHours, resting: snapshot.resting, cutNow: snapshot.cutNow, calledIn: snapshot.calledIn, minWorking: snapshot.minWorking, scale: worker.scale, released: snapshot.released,
     };
   });
   // What fills the heap: V8 spaces, loaded solar-system scenes and their

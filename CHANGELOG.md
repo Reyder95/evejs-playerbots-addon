@@ -49,6 +49,12 @@ the Windows launcher package adds a fourth number for its own releases.
   checks tethering distance before access (21%) and reads one system's ESS
   bank instead of all (5%). Systems with no player in them rebuild their
   structures' scene entities every 30 s instead of every 4 s (8%).
+- **At least 500 pilots work** (`EVEJS_PLAYER_BOTS_MIN_WORKING`, 500), players
+  online or not. When fewer would, pilots outside their play hours or
+  resting from an autoscale cut are called in, from the corporations with
+  the smallest share of their pilots working first, so every corporation
+  stays busy. The autoscale never cuts below it either (its floor is 500).
+  The perf record shows how many were called in.
 - **Review round (Indra's answers, 2026-12-06).**
   - *A late brain:* when the brain misses a player's wait (a PM, an
     @mention, corp or fleet chat aimed at a bot), the bot says in character

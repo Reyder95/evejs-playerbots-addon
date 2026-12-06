@@ -73,6 +73,11 @@ function autoscale() {
     floor: number("EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR", 500),
   };
 }
+function minWorking() {
+  const value = Number(process.env.EVEJS_PLAYER_BOTS_MIN_WORKING);
+  return Number.isFinite(value) && value >= 0 ? Math.trunc(value) : 500;
+}
+
 function isResting(id, now = Date.now()) {
   const until = Number(resting.get(id)) || 0;
   if (until && until <= now) resting.delete(id);
@@ -205,6 +210,7 @@ function buildSnapshot(now = Date.now()) {
   let humanControlled = new Set();
   try { humanControlled = deps.capacity().getHumanControlledBotIDs(bots); } catch (_) { humanControlled = new Set(); }
   const idle = [];
+  const reserve = [];
   let offHours = 0;
   let restingCount = 0;
   const inHours = (id) => {
@@ -232,9 +238,25 @@ function buildSnapshot(now = Date.now()) {
     const near = nearPlayer(id);
     // Pilots keep human hours (playerBotOnlineCurveRuntime): outside its
     // play hours an idle pilot starts nothing new, unless a player is near.
-    if (!near && !inHours(id)) { offHours += 1; continue; }
-    if (!near && isResting(id, now)) { restingCount += 1; continue; }
+    if (!near && !inHours(id)) { offHours += 1; reserve.push({ id, specialty, corporationID: positive(bot.corporationID) }); continue; }
+    if (!near && isResting(id, now)) { restingCount += 1; reserve.push({ id, specialty, corporationID: positive(bot.corporationID) }); continue; }
     idle.push({ id, specialty, corporationID: positive(bot.corporationID), ...(near ? { near: true } : {}) });
+  }
+  // At least MIN_WORKING pilots work at all times (Indra, 2026-12-05: about
+  // 500 on, corporations populated and working when no player is online).
+  // Short of that, pilots outside their play hours or resting from a cut
+  // are called in, from the corporations with the smallest share of their
+  // pilots working first.
+  const shortfall = minWorking() - working.size - idle.length;
+  let calledIn = 0;
+  if (shortfall > 0 && reserve.length) {
+    const share = (corp) => (workingByCorp[String(corp)] || 0) / Math.max(1, rosterByCorp[String(corp)] || 1);
+    reserve.sort((a, b) => share(a.corporationID) - share(b.corporationID) || a.id - b.id);
+    for (const pilot of reserve.slice(0, shortfall)) {
+      idle.push({ ...pilot, reserve: true });
+      workingByCorp[String(pilot.corporationID)] = (workingByCorp[String(pilot.corporationID)] || 0) + 1;
+      calledIn += 1;
+    }
   }
   const kinds = {};
   let simulated = 0;
@@ -334,7 +356,7 @@ function buildSnapshot(now = Date.now()) {
     workingBySpecialty,
     rosterByCorp,
     workingByCorp,
-    _summary: { roster: bots.length, idle: idle.length, offHours, resting: restingCount, cutNow: cuts.length, working: working.size, simulated, sleeping, kinds, autowork,
+    _summary: { roster: bots.length, idle: idle.length, offHours, resting: restingCount, cutNow: cuts.length, calledIn, minWorking: minWorking(), working: working.size, simulated, sleeping, kinds, autowork,
       stages: Object.fromEntries(Object.entries(stages).sort((a, b) => b[1] - a[1]).slice(0, 20)),
       unseenTotal, unseenInSpace: Object.fromEntries(Object.entries(unseenInSpace).sort((a, b) => b[1] - a[1]).slice(0, 10)),
       holding: seen.size, holdReasons: Object.fromEntries(Object.entries(holdReasons).sort((a, b) => b[1] - a[1]).slice(0, 8)) },

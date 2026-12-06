@@ -165,3 +165,25 @@ test("a late brain is marked offline until it answers on time again", () => {
   assert.match(String(status.lastError), /late: no answer for B \(mention\)/);
   assert.equal(status.late >= 1, true);
 });
+
+test("at least 500 pilots work: pilots outside their play hours are called in, from the least-working corporations first", () => {
+  const director = require(path.join(repo, "integration/server/server/src/services/playerbots/playerBotDirectorProcessRuntime.js"));
+  const curve = require(path.join(repo, "integration/server/server/src/services/playerbots/playerBotOnlineCurveRuntime.js"));
+  const d = director._testing.deps;
+  const saved = { ...d };
+  const savedCurve = { enabled: curve.enabled, inPlayHours: curve.inPlayHours };
+  // 1,000 pilots in two corporations, 100 working (all corp A), none in hours.
+  const bots = Array.from({ length: 1_000 }, (_, i) => ({ characterID: i + 1, specialty: "trade", corporationID: i < 500 ? 98000001 : 98000002 }));
+  d.bots = () => ({ listBots: () => bots });
+  d.director = () => ({ listActiveWorkEntries: () => bots.slice(0, 100).map((bot) => ({ characterID: bot.characterID, kind: "sell", source: "operation", work: {} })) });
+  d.capacity = () => ({ getHumanControlledBotIDs: () => new Set() });
+  curve.enabled = () => true;
+  curve.inPlayHours = () => false;
+  try {
+    const snapshot = director._testing.buildSnapshot();
+    assert.equal(snapshot._summary.calledIn, 400);
+    assert.equal(snapshot.idle.length, 400);
+    // Corp B (none working) is called in first.
+    assert.ok(snapshot.idle.slice(0, 300).every((pilot) => pilot.corporationID === 98000002));
+  } finally { Object.assign(d, saved); Object.assign(curve, savedCurve); }
+});
