@@ -70,6 +70,7 @@ function autoscale() {
     enabled: String(env.EVEJS_PLAYER_BOTS_AUTOSCALE || "1").trim() !== "0",
     lagMs: number("EVEJS_PLAYER_BOTS_AUTOSCALE_LAG_MS", 100),
     latenessMs: number("EVEJS_PLAYER_BOTS_AUTOSCALE_LATENESS_MS", 60_000),
+    floor: number("EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR", 100),
   };
 }
 function isResting(id, now = Date.now()) {

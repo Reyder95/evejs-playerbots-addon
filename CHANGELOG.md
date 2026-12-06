@@ -38,6 +38,12 @@ the Windows launcher package adds a fourth number for its own releases.
   cut. `EVEJS_PLAYER_BOTS_AUTOSCALE_LAG_MS`,
   `EVEJS_PLAYER_BOTS_AUTOSCALE_LATENESS_MS`, `EVEJS_PLAYER_BOTS_AUTOSCALE=0`.
   The perf record shows the cap's reason, resting pilots and cuts.
+- **Autoscale follow-up (first live hour).** The cap sat on the old Cap
+  floor (1,000) while bot steps ran 2 to 12 minutes late, so it could not
+  cut. Under the autoscale its own floor applies
+  (`EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR`, 100). A CPU profile is now also taken
+  when bot steps run over 5 minutes late, and at once when a file named
+  `profile-now` is put in `_local/playerbots-perf`.
 - **EveJS performance add-on.** The fixes to stock EveJS files now live in
   their own add-on (a separate repository, `evejs-performance`) that the
   installer installs with Playerbots, carried in the package under

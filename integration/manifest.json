@@ -420,6 +420,13 @@
       "overlaySha256": "9886fef2ff95986b88bc951ce1aa14809fcdbbdb997811eed1482b77afbceb02",
       "subsystem": "fleets"
     },
+    "server/src/services/inventory/itemStore.js": {
+      "baseSha256": "4fc086fff8515b814447bdc77f7b44d1cabcace8885e14cb294df33b5b8308c2",
+      "subsystem": "platform",
+      "sourceSha256": "a5f325131e4fe0f9c2a383d14015dadefc5a2ca5ed0081fe6505ce61afe96f2d",
+      "overlaySha256": "a5f325131e4fe0f9c2a383d14015dadefc5a2ca5ed0081fe6505ce61afe96f2d",
+      "owner": "evejs-performance"
+    },
     "server/src/services/mail/mailState.js": {
       "baseSha256": "8548e10b6d1944a6138626ac6cc5830c2aeac782757010fb4bda2175024a4afa",
       "sourceSha256": "9a2de229e466a71bb7cf88bf3246bc7eee14dc640fb4b07c1221d512170b2ff9",
@@ -747,8 +754,8 @@
     "server/src/services/playerbots/playerBotDirectorPlanner.js": {
       "baseSha256": null,
       "subsystem": "playerbots-core",
-      "sourceSha256": "4fc4205d407c8e6f86417150664c8e2f28506345be1436b9fe4e261f05ef7213",
-      "overlaySha256": "4fc4205d407c8e6f86417150664c8e2f28506345be1436b9fe4e261f05ef7213"
+      "sourceSha256": "a2728d52e85caff34c2efdfa3472e3d679f92f30f600f55b24f229e78699c77f",
+      "overlaySha256": "a2728d52e85caff34c2efdfa3472e3d679f92f30f600f55b24f229e78699c77f"
     },
     "server/src/services/playerbots/playerBotDirectorProcess.worker.js": {
       "baseSha256": null,
@@ -759,8 +766,8 @@
     "server/src/services/playerbots/playerBotDirectorProcessRuntime.js": {
       "baseSha256": null,
       "subsystem": "playerbots-core",
-      "sourceSha256": "77d894463c173fb3311c4464642d144caa82c69630e6c522f3c18a55be3812b9",
-      "overlaySha256": "77d894463c173fb3311c4464642d144caa82c69630e6c522f3c18a55be3812b9"
+      "sourceSha256": "606f56933cf7c5ca96b902e76851605688efb70d605d2e45fdda25fcde4ca1ef",
+      "overlaySha256": "606f56933cf7c5ca96b902e76851605688efb70d605d2e45fdda25fcde4ca1ef"
     },
     "server/src/services/playerbots/playerBotDirectorRuntime.js": {
       "baseSha256": null,
@@ -1149,8 +1156,8 @@
     "server/src/services/playerbots/playerBotPerfLogRuntime.js": {
       "baseSha256": null,
       "subsystem": "playerbots-core",
-      "sourceSha256": "52b0475f0364418c8f69ab7064b26bf7dd1a6fe2caaa3adbe8a4e794aa66ae22",
-      "overlaySha256": "52b0475f0364418c8f69ab7064b26bf7dd1a6fe2caaa3adbe8a4e794aa66ae22"
+      "sourceSha256": "7d63fd011339296185d49839ba7c36e24d5e49e72bd08f6429690766b468b6a5",
+      "overlaySha256": "7d63fd011339296185d49839ba7c36e24d5e49e72bd08f6429690766b468b6a5"
     },
     "server/src/services/playerbots/playerBotPerformanceTelemetry.js": {
       "baseSha256": null,
@@ -1203,8 +1210,8 @@
     "server/src/services/playerbots/playerBotProfilerRuntime.js": {
       "baseSha256": null,
       "subsystem": "playerbots-core",
-      "sourceSha256": "3308a5507785b3e0c14a0ed66986bc8fa82d38b4bcb81f89603e547df0642ed4",
-      "overlaySha256": "3308a5507785b3e0c14a0ed66986bc8fa82d38b4bcb81f89603e547df0642ed4"
+      "sourceSha256": "410542bf0bc45b9caa0704d6c25e10ca60ed976e313d8243371312d7a121c0fe",
+      "overlaySha256": "410542bf0bc45b9caa0704d6c25e10ca60ed976e313d8243371312d7a121c0fe"
     },
     "server/src/services/playerbots/playerBotProvisioningRuntime.js": {
       "baseSha256": null,
@@ -1535,6 +1542,20 @@
       "sourceSha256": "adafc31d6f25a24e919c235c3a0f27dd073c84433352f623ef0f0ff2ca801080",
       "overlaySha256": "adafc31d6f25a24e919c235c3a0f27dd073c84433352f623ef0f0ff2ca801080",
       "subsystem": "corporation-sovereignty-structures"
+    },
+    "server/src/services/structure/structureFullPowerDogma.js": {
+      "baseSha256": "32371f8a944a2135cb22d3b06761f6c7021933bfba9629bc0ba02be5489a4a69",
+      "subsystem": "corporation-sovereignty-structures",
+      "sourceSha256": "6ce85d0ae2bc2acd34b40312cc72b0633241a2b6933cf7b6af2ea364e778e932",
+      "overlaySha256": "6ce85d0ae2bc2acd34b40312cc72b0633241a2b6933cf7b6af2ea364e778e932",
+      "owner": "evejs-performance"
+    },
+    "server/src/services/structure/structureServiceModules.js": {
+      "baseSha256": "fa3b71de0f25c5c746b171b6b5773098e8dd44166d9b6389de44eee57758eeea",
+      "subsystem": "corporation-sovereignty-structures",
+      "sourceSha256": "19a04a48f890b79204472d343439c5b9bf10c7d1d044fc91a46e0fd0e1a20bc7",
+      "overlaySha256": "19a04a48f890b79204472d343439c5b9bf10c7d1d044fc91a46e0fd0e1a20bc7",
+      "owner": "evejs-performance"
     },
     "server/src/services/structure/structureState.js": {
       "baseSha256": "f9fb0265bf950c0eb1c1bdc18b17404c305a20eba905b2e2620c7eed5ceeea1f",

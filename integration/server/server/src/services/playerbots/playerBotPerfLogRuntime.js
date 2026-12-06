@@ -262,4 +262,4 @@ function stop() {
   timer = null;
 }
 
-module.exports = { start, stop, noteStep, noteUpkeep, saveProfile, saveHeap, enabled, stepsLastMinute, _testing: { table, steps, upkeep, writeLine, stepBuckets } };
+module.exports = { start, stop, noteStep, noteUpkeep, saveProfile, saveHeap, enabled, stepsLastMinute, dir, _testing: { table, steps, upkeep, writeLine, stepBuckets } };
