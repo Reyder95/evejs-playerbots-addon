@@ -185,6 +185,9 @@ function createPlanner(options = {}) {
       const hitRate = tried >= 40 ? Math.max(0.15, hits / tried) : 1;
       const floorPace = Math.ceil(Math.min(lastFloor, limit) / Math.max(1, FLOOR_FILL_SECONDS / tickSeconds) / hitRate);
       perTick = Math.min(ready.length, MAX_PER_TICK, Math.max(perTick, MIN_PER_TICK, Math.min(shortfall, floorPace)));
+      // A server in real trouble (tick lag three times the limit) still
+      // halves the batch: players notice that lag before an empty system.
+      if (lag > lagHigh * 3) perTick = Math.min(perTick, Math.max(MIN_PER_TICK, Math.floor(perTick / 2)));
     }
     lastPlan = { at: now, size: 0, perTick, headroom, ready: ready.length, shortfall };
     if (perTick <= 0) return [];

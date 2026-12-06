@@ -271,7 +271,10 @@ function buildSnapshot(now = Date.now()) {
   // are called in, from the corporations with the smallest share of their
   // pilots working first.
   lastRoster = bots.length;
-  const shortfall = minWorking(bots.length) - working.size - idle.length;
+  // Counted against working only, not idle pilots too: most idle pilots try
+  // and find nothing (live 2026-12-06: ~2,200 idle, 450 working, none called
+  // in), so the reserve is offered to the director as well, after them.
+  const shortfall = minWorking(bots.length) - working.size;
   let calledIn = 0;
   if (shortfall > 0 && reserve.length) {
     const share = (corp) => (workingByCorp[String(corp)] || 0) / Math.max(1, rosterByCorp[String(corp)] || 1);

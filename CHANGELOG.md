@@ -5,6 +5,12 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **Fewer stuck pilots, more called in.** An upgrade to a ship the pilot
+  cannot fly, with no ship to go back to, now ends instead of holding the
+  pilot for good; a full hold no longer stops a fit (the pilot flies
+  without the extra charges). Below the living floor, pilots outside their
+  play hours are offered to the director after the idle ones, and the floor
+  fill still halves its batch when tick lag passes three times the limit.
 - **PI pilots look further for a colony.** With no site and kit within the
   normal range (5 jumps), a PI pilot searches up to 12 jumps (at most once
   every 15 minutes), and with none there takes a made job instead of

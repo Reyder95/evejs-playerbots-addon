@@ -39,12 +39,16 @@ test("director: below the floor, lag does not throttle and the shortfall fills w
   while (working < 2514 && ticks < 200) {
     ticks += 1;
     const ids = planner.plan(snapshot({ now: 1_000_000 + ticks * 5_000, working, idle: idle.slice(working),
-      autoscale: auto, load: { eventLoopP95Ms: 8_000 }, lastBatchMs: 90_000 }));
+      autoscale: auto, load: { eventLoopP95Ms: 1_200 }, lastBatchMs: 90_000 }));
     working += ids.length;
   }
   assert.ok(working >= 2514, `working ${working} after ${ticks} ticks`);
   assert.ok(ticks * 5 <= 10 * 60 + 5, `filled in ${ticks * 5} s`);
   assert.ok(planner.status().floorShortfall >= 0);
+  // Lag three times the limit still halves the batch below the floor.
+  const calm = createPlanner({ random: () => 0.5 }).plan(snapshot({ now: 2_000_000, working: 300, idle: idle.slice(300), autoscale: auto, load: { eventLoopP95Ms: 1_200 } })).length;
+  const swamped = createPlanner({ random: () => 0.5 }).plan(snapshot({ now: 2_000_000, working: 300, idle: idle.slice(300), autoscale: auto, load: { eventLoopP95Ms: 8_000 } })).length;
+  assert.ok(swamped < calm, `swamped ${swamped} vs calm ${calm}`);
 });
 
 test("director: the corporation with fewer pilots working goes first", () => {
@@ -105,4 +109,13 @@ test("director: a PI pilot with no colony site near looks wider, then takes a ma
   assert.match(source, /const COLONY_WIDE_SEARCH_HOPS = 12;/);
   assert.match(source, /if \(!colonyPlan && widerHops > colonySearchHops && now - wideMissAt > COLONY_WIDE_RETRY_MS\)/);
   assert.match(source, /if \(picked && picked\.kind === "colony" && colonyQueueReason\) picked = null;/);
+});
+
+test("director: stuck upgrades end, off-hours pilots are offered below the floor", () => {
+  const fs = require("node:fs");
+  const ops = fs.readFileSync(path.join(dir, "playerBotOperationRuntime.js"), "utf8");
+  assert.match(ops, /if \(!previous\) return block\(operation, "blocked", `Missing skills/);
+  assert.match(ops, /No room in the hold for cargo \$\{typeID\}; flying without the rest\./);
+  const proc = fs.readFileSync(path.join(dir, "playerBotDirectorProcessRuntime.js"), "utf8");
+  assert.match(proc, /const shortfall = minWorking\(bots\.length\) - working\.size;/);
 });

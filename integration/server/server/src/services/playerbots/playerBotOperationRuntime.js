@@ -3534,7 +3534,9 @@ function deferUpgradeForSkills(operation, bot) {
     const previous = previousItem && Number(previousItem.ownerID) === Number(bot.characterID)
       ? previousItem
       : usable[0];
-    if (!previous) return block(operation, "holding", `Missing skills for ${operation.name}; no saved working ship is available to resume.`);
+    // No ship to go back to: the upgrade ends (it held the pilot for good
+    // before); the upgrade cooldown keeps it from being picked straight again.
+    if (!previous) return block(operation, "blocked", `Missing skills for ${operation.name}; no saved working ship is available to resume.`);
     const boarded = boardShip(bot, previous);
     if (boarded.error) return block(operation, "holding", `Missing skills for ${operation.name}; could not return to the Venture: ${boarded.error}.`);
   }
@@ -4199,10 +4201,20 @@ async function advanceUpgrade(operation, bot) {
       for (const stack of inventory.listHangar(bot, operation.marketStationID, typeID)) {
         if (!missing) break;
         const loaded = inventory.loadToCargo(bot, stack.itemID, missing);
-        if (!loaded.success) return failFit("holding", `Could not load required cargo ${typeID}: ${loaded.message}`);
+        if (!loaded.success) {
+          // A full hold (live 2026-12-06: 0 m³ free) held the pilot for good:
+          // it flies with what it has; the charges stay in the hangar.
+          if (inventory.getCargoBayFree(bot) < 1) {
+            record(operation, `No room in the hold for cargo ${typeID}; flying without the rest.`);
+            missing = 0;
+            break;
+          }
+          return failFit("holding", `Could not load required cargo ${typeID}: ${loaded.message}`);
+        }
         missing -= Number(loaded.moved) || 0;
       }
       const have = inventory.countCargo(bot, typeID);
+      if (have < count && inventory.getCargoBayFree(bot) < 1) continue;
       if (have < count) {
         // Short of charges or spares: a pilot flies with a partial load
         // (a quarter of the plan or more) instead of waiting on the market
