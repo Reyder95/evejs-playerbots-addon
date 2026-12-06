@@ -5,6 +5,12 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **Explorers fly Sisters of EVE ships.** A new exploration ship ladder:
+  the Astero, then the Stratios, each with a Core Probe Launcher and Relic
+  and Data Analyzers. Explorers buy the next one when they can afford it, and
+  GM outfitting puts most explorers by trade in an Astero and the rest in a
+  Stratios. A pilot in that fit opens more data and relic containers; one in
+  any other ship, fewer.
 - **Exploration as a made job.** A pilot with nothing to do, after its own
   trade, is given a gathering run, an exploration trip or (security pilots)
   a mining escort, tried in an order set by its ID so the jobless spread

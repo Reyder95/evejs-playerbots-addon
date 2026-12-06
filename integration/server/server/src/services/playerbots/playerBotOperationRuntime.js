@@ -2251,6 +2251,13 @@ async function sellMiningOutput(operation, bot, stationID = operation.homeStatio
 // Progression ladder: each rung is bought, assembled, boarded and fitted with
 // the pilot's own ISK. The previous hull stays in the hangar.
 const SHIP_LADDER = Object.freeze({
+  // Explorers fly Sisters of EVE hulls with both analyzers and a probe
+  // launcher: the Astero, then the Stratios with earnings. Rungs whose names
+  // do not resolve in the static data are skipped.
+  exploration: [
+    { name: "Astero", hullTypeID: "Astero", moduleTypeIDs: ["Core Probe Launcher I", "Relic Analyzer I", "Data Analyzer I"], minBalance: 90_000_000 },
+    { name: "Stratios", hullTypeID: "Stratios", moduleTypeIDs: ["Core Probe Launcher I", "Relic Analyzer I", "Data Analyzer I"], minBalance: 350_000_000, minEarnedProfit: 150_000_000 },
+  ],
   mining: [
     { name: "Venture", hullTypeID: 32880, moduleTypeIDs: [483, 483], minBalance: 600_000 },
     // Only pilots trained in Mining Barge climb to the Procurer.

@@ -71,6 +71,7 @@ function hash(value) {
 function roleFor(bot) {
   if (["security", "piracy", "sovereignty"].includes(bot.specialty)) return bot.specialty;
   if (bot.specialty === "trade") return "trade";
+  if (bot.specialty === "exploration") return "exploration";
   // Everyone else mines when there is nothing better: a twelfth command fleets.
   return hash(`${bot.characterID}:command`) % 12 === 0 ? "mining-command" : "mining";
 }
@@ -87,6 +88,9 @@ function targetRung(bot, role) {
   } else if (role === "mining") {
     // Barges and exhumers, never the starter Venture.
     index = 1 + (roll % Math.max(1, ladder.length - 1));
+  } else if (role === "exploration") {
+    // Most explorers in an Astero, the rest in a Stratios.
+    index = roll < 70 ? 0 : ladder.length - 1;
   } else if (role === "mining-command") {
     index = roll < 75 ? 0 : ladder.length - 1;
   } else {

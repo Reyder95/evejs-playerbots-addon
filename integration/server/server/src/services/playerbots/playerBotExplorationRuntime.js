@@ -402,10 +402,19 @@ function scanMinutes(levels) {
 
 // Chance one container opens. Untrained pilots can still try (an analyzer
 // needs the skill at 1 in game; the paper version is just harder).
-function hackChance(levels, family, difficulty) {
+// A Sisters of EVE hull with relic and data analyzers fitted (the
+// exploration ladder's fit) opens more; any other ship, fewer.
+function hackChance(levels, family, difficulty, kitted = true) {
   const skill = family === "relic" ? levels.archaeology : levels.hacking;
   const value = 0.35 + 0.11 * skill + 0.02 * levels.survey - 0.06 * Math.max(0, positive(difficulty) - 1);
-  return Math.max(0.1, Math.min(0.95, value));
+  const tooled = kitted ? value + 0.1 : value * 0.6;
+  return Math.max(0.1, Math.min(0.95, tooled));
+}
+
+// Is this pilot flying an exploration fit (playerBotOperationRuntime's
+// exploration ladder)?
+function explorationKitted(bot) {
+  try { return require("./playerBotOperationRuntime").hasRoleShipFit(bot, "exploration") === true; } catch (_) { return false; }
 }
 
 // ------------------------------------------------------------------ sites
@@ -743,7 +752,7 @@ function lootTypeID(entry) {
 }
 
 // Hack the system's data and relic sites, container by container.
-function hackSites(sites, systemID, levels, operationID, random, now) {
+function hackSites(sites, systemID, levels, operationID, random, now, kitted = true) {
   const hacked = readState().hacked;
   const loot = deps.loot();
   const haul = {};
@@ -752,7 +761,7 @@ function hackSites(sites, systemID, levels, operationID, random, now) {
     const containers = 3 + (site.difficulty > 2 ? 1 : 0);
     let opened = 0;
     for (let index = 0; index < containers; index += 1) {
-      if (random() >= hackChance(levels, site.family, site.difficulty)) continue;
+      if (random() >= hackChance(levels, site.family, site.difficulty, kitted)) continue;
       opened += 1;
       let entries = null;
       try {
@@ -1311,7 +1320,7 @@ async function advance(operation, bot, kit) {
     // Fresh read: a site that despawned meanwhile is not run.
     const sites = listSites(walk.current, now, { fresh: true }).filter((site) => wanted.has(site.instanceID));
     pruneHacked(now);
-    const { haul, report } = hackSites(sites, walk.current, levels, operation.operationID, random, now);
+    const { haul, report } = hackSites(sites, walk.current, levels, operation.operationID, random, now, explorationKitted(bot));
     const grants = Object.entries(haul).map(([typeID, quantity]) => ({ itemType: Number(typeID), quantity }));
     const { shipID } = shipOf(bot);
     if (grants.length && shipID) {
@@ -1590,6 +1599,7 @@ module.exports = {
   SKILL_NAMES,
   _testing: {
     claims,
+    hackChance,
     checkWayBack,
     chooseNextHole,
     collapseRisk,

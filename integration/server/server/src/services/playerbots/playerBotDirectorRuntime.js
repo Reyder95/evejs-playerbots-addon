@@ -2042,6 +2042,20 @@ function chooseAssignment(bot, options = {}) {
 // When nothing in the pilot's priorities fits: a haul for a pilot with a
 // hauler, else belt ratting in a combat ship (a first T1 hull bought when the
 // pilot can pay for it). Null: the pilot has nothing and logs off.
+// An explorer not yet in a Sisters of EVE exploration fit buys the next
+// one on the exploration ladder when it can afford it; otherwise it flies
+// what it has (and hacks less well).
+function explorationShipStep(bot, operations) {
+  try {
+    if (!operations || operations.hasRoleShipFit(bot, "exploration")) return null;
+    const hull = operations.nextShipUpgrade(bot, "exploration");
+    if (!hull || upgradeCoolingDown(operations.getOperation(bot.characterID))) return null;
+    const balance = Number(getCharacterWallet(bot.characterID)?.balance) || 0;
+    if (balance < Number(hull.minBalance)) return null;
+    return { kind: "upgrade", role: "exploration", rung: hull, marketStationID: operations.findUpgradeMarketStation(bot, hull) };
+  } catch (_) { return null; }
+}
+
 function chooseFallbackAssignment(bot, operations) {
   try {
     const last = operations.getOperation(bot.characterID);
@@ -2174,6 +2188,8 @@ function tryWorkKind(kind, bot, options, context) {
       }
       case "exploration": {
         if (options.prioritizeHeadquarters) return null;
+        const ship = explorationShipStep(bot, context && context.operations);
+        if (ship) return ship;
         const plan = require("./playerBotExplorationRuntime").chooseExploration(bot);
         return plan ? { kind: "explore", plan } : null;
       }
@@ -3128,8 +3144,9 @@ async function runDirectorInternal(bots = [], options = {}) {
             const exploration = require("./playerBotExplorationRuntime");
             const roster = Array.isArray(options.allBots) ? options.allBots.length : 0;
             const room = exploration.enabled() && (!roster || exploration.activeTrips() < Math.ceil(roster * fallbackExploreShare()));
-            const plan = room ? exploration.chooseExploration(bot, { ordered: true }) : null;
-            picked = plan ? { kind: "explore", plan } : null;
+            const ship = room ? explorationShipStep(bot, operationRuntime) : null;
+            const plan = room && !ship ? exploration.chooseExploration(bot, { ordered: true }) : null;
+            picked = ship || (plan ? { kind: "explore", plan } : null);
           } catch (_) { picked = null; }
         } else {
           picked = tryWorkKind(kind, bot, { autonomous: true }, fallbackContext);
