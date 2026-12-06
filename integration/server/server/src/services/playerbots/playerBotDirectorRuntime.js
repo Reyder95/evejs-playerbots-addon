@@ -3076,6 +3076,27 @@ async function runDirectorInternal(bots = [], options = {}) {
         }
       }
     }
+    // Nothing found: a job from the pilot's own trade (Indra, 2026-12-06:
+    // the floor must hold; half the director's tries came back empty).
+    if (!assignment && !humanControlled) {
+      const fallbackKinds = {
+        mining: ["mining"], industry: ["industry"], trade: ["trade", "mining"], planetary: ["planetary", "mining"],
+        security: ["combat"], piracy: ["combat"], sovereignty: ["sovereignty", "combat"],
+      }[String(bot.specialty || "").toLowerCase()] || ["mining"];
+      let balance = 0;
+      try { balance = Number(require("../account/walletState").getCharacterWallet(bot.characterID)?.balance) || 0; } catch (_) { balance = 0; }
+      const fallbackContext = { operations: operationRuntime, balance, lastCycle: null, structureRuntime };
+      let builderWaits = false;
+      try {
+        const corp = Number(bot.corporationID) || 0;
+        builderWaits = bot.specialty === "industry" && corp > 0 && require("./playerBotCorpHangarRuntime")._isBotRun(corp) &&
+          !require("./playerBotEngineeringRuntime").complexFor(corp);
+      } catch (_) { builderWaits = false; }
+      for (const kind of builderWaits ? [] : fallbackKinds) {
+        const picked = tryWorkKind(kind, bot, { autonomous: true }, fallbackContext);
+        if (picked) { assignment = picked; break; }
+      }
+    }
     const postCapacitySystemCount = (overSystemLimit || !assignment) && residentOverLimit ? residentCount : 0;
     const desiredAssignment = choosePostCapacityAssignment(
       assignment,

@@ -87,3 +87,9 @@ test("director: the per-system crowding limit applies only where a player could 
   assert.match(source, /\(!crowdingWatched \|\| crowdingWatched\.has\(systemID\)\)/);
   assert.match(source, /const postCapacitySystemCount = \(overSystemLimit \|\| !assignment\) && residentOverLimit \? residentCount : 0;/);
 });
+
+test("director: a pilot with nothing found gets a job from its own trade", () => {
+  const source = require("node:fs").readFileSync(path.join(dir, "playerBotDirectorRuntime.js"), "utf8");
+  assert.match(source, /security: \["combat"\], piracy: \["combat"\], sovereignty: \["sovereignty", "combat"\]/);
+  assert.match(source, /tryWorkKind\(kind, bot, \{ autonomous: true \}, fallbackContext\)/);
+});
