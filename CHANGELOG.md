@@ -5,6 +5,16 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **Freight convoys.** Corporation hauling is posted as public courier
+  contracts (complex to headquarters with goods to sell, headquarters to
+  complex with industry stock); the corporation's and its alliance's
+  freighter pilots take them, with an escort scaled to the cargo value.
+  Leaks, departure sightings and lost-convoy news tell players where to hunt;
+  the map API lists the trade routes. Not yet: hauls between allied
+  corporations and into low/null sec, and cyno sightings.
+- **Crowding limit only near players.** Out of sight the per-system limit
+  sent idle pilots on endless relocation trips (510 in 5 minutes) instead of
+  work.
 - **Builders work at the engineering complex.** A bot-run corporation's
   industry hub is its own Raitaru/Azbel/Sotiyo nearest headquarters with a
   manufacturing plant online: builders travel there, the first opens the

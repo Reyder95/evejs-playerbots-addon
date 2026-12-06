@@ -6697,6 +6697,7 @@ function startAllianceCourier(botQuery, contractID, options = {}) {
   const operation = baseOperation("alliance-courier", bot, {
     stage: "accept",
     contractID: Number(selected.contract.contractID),
+    convoyValue: (() => { try { return require("./playerBotConvoyRuntime").valueOf(selected.contract.contractID); } catch (_) { return 0; } })(),
     startStationID: Number(selected.contract.startStationID),
     endStationID: Number(selected.contract.endStationID),
     wrapItemID: Number(selected.contract.plasticWrapItemID) || null,

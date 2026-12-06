@@ -30,6 +30,8 @@ function beat() {
   if (state.ticks % 15 === 7) {
     try { require("./playerBotStoryRuntime").tick(now); } catch (error) { state.lastError = `story: ${error.message}`; }
     try { require("./playerBotSocialRuntime").tickJobs(now); } catch (error) { state.lastError = `jobs: ${error.message}`; }
+    // Freight convoys: public courier contracts for corporation hauling.
+    require("./playerBotConvoyRuntime").tick(now).catch((error) => { state.lastError = `convoys: ${error.message}`; });
   }
   // Defense fleets for bot structures' reinforcement timers.
   if (state.ticks % 15 === 0) {

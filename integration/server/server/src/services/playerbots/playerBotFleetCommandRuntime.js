@@ -845,7 +845,7 @@ function formEscortFleets(active, taken, settings) {
     const corporationID = positive(operation.corporationID);
     const commanderID = positive(operation.characterID);
     // Super haulers always; any hauler on a trade deal delivery.
-    if (!corporationID || taken.has(commanderID) || (!isSuperHauler(commanderID) && !operation.deal)) continue;
+    if (!corporationID || taken.has(commanderID) || (!isSuperHauler(commanderID) && !operation.deal && !(Number(operation.convoyValue) > 0))) continue;
     const character = readCharacter(commanderID);
     if (!positive(character.stationID || character.structureID)) continue;
     // Unseen, the haul goes on paper (quiet travel); an escort would keep it live.
@@ -853,7 +853,14 @@ function formEscortFleets(active, taken, settings) {
     const bot = getBot(commanderID);
     if (!bot || !availableForFleet(bot)) continue;
     taken.add(commanderID);
-    const chosen = escortRecruits(corporationID, positive(character.solarSystemID), taken).slice(0, settings.size - 1);
+    // Freight convoys: the escort grows with the cargo's value; cheap runs
+    // fly alone (Indra, 2026-12-06).
+    const value = Number(operation.convoyValue) || 0;
+    const wanted = operation.kind === "alliance-courier" && value > 0
+      ? (value < 300_000_000 ? 0 : value < 1_000_000_000 ? 2 : value < 3_000_000_000 ? 4 : settings.size - 1)
+      : settings.size - 1;
+    if (wanted <= 0) { taken.delete(commanderID); continue; }
+    const chosen = escortRecruits(corporationID, positive(character.solarSystemID), taken).slice(0, Math.min(wanted, settings.size - 1));
     if (!chosen.length) continue;
     for (const entry of chosen) taken.add(positive(entry.bot.characterID));
     formBotFleet({ fleetType: "escort", corporationID, place: positive(character.solarSystemID) }, bot, chosen);

@@ -1515,6 +1515,24 @@ async function sellFinished(operation, bot, kit, plan) {
   return kit.finish(operation, `Industry shift done: ${Number(operation.jobsDone || 0)} job(s) delivered.`);
 }
 
+// Finished stacks waiting at an engineering complex (no market there) to be
+// hauled to headquarters and sold: the same targets sellFinished lists.
+// [{ itemID, typeID, quantity }] (playerBotConvoyRuntime).
+function finishedForSale(corporationID) {
+  const plan = getPlan(positive(corporationID));
+  if (!plan || !plan.officeID || !isBotRun(plan.corporationID) || plan.hubStationID === headquarters(plan.corporationID)) return [];
+  const out = [];
+  for (const target of plan.targets || []) {
+    if (["queue", "stock", "doctrine"].includes(target.reason)) continue;
+    if (plan.jobs.some((job) => job.target === target.typeID && job.status !== "done" && job.status !== "bought")) continue;
+    for (const stack of corpItems(plan.corporationID, plan.officeID, FLAG_CORP_HANGAR_1 + INDUSTRY_DIVISION - 1)) {
+      if (positive(stack.typeID) !== positive(target.typeID) || (stack.singleton && isBlueprintItem(stack))) continue;
+      out.push({ itemID: positive(stack.itemID), typeID: positive(stack.typeID), quantity: units(stack) });
+    }
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- director hooks
 
 // Industry pilots build whenever their corp has work; other pilots help when
@@ -1665,6 +1683,8 @@ module.exports = {
   hasWork,
   planCorporation,
   rawDemand,
+  finishedForSale,
+  hubFor,
   shouldAssign,
   speed,
   wantsDelivery,

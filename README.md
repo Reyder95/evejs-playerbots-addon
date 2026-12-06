@@ -573,6 +573,20 @@ open at most; it never touches what you queued).
 | `EVEJS_PLAYER_BOTS_INDUSTRY_SPEED` | `10` | How much faster bot industry jobs finish (1 – 1000); player jobs are unchanged |
 | `EVEJS_PLAYER_BOTS_GATHER_ISK_PER_HOUR` | `20000000` | Value a gathering trip returns per hour of work |
 
+### Freight convoys
+
+Bot-run corporations haul with **public courier contracts**: finished goods
+from their engineering complex to headquarters (sold there on arrival) and
+their industry stock from headquarters to the complex, stockpiled even when
+nothing is short. Their own and their alliance's freighter pilots take them;
+the cargo is real and a lost freighter drops by the game's rules. The
+escort grows with the cargo's value (none under 300 million ISK, 2 pilots
+under 1 billion, 4 under 3 billion, a full fleet above), a few convoys run
+per region at once (`EVEJS_PLAYER_BOTS_CONVOYS_PER_REGION`, 3), and
+`EVEJS_PLAYER_BOTS_CONVOYS=0` turns them off. Players find them on the
+contract board, in leaked news and Local talk, from departure sightings, and
+on the Territory Map (`tradeRoutes` in the map API).
+
 ### Offline simulation
 
 The same rule covers work. A miner or a PvE security patrol about to undock
