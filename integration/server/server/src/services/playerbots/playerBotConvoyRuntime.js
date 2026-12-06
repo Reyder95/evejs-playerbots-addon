@@ -151,6 +151,9 @@ function cargoFor(corporationID, from, to) {
     const forSale = new Set((deps.chain().finishedForSale(corporationID) || []).map((row) => row.itemID));
     stacks = store.listContainerItems(null, from.officeID, FLAG_CORP_HANGAR_1 + INDUSTRY_DIVISION - 1)
       .filter((item) => forSale.has(positive(item.itemID)));
+  } else if (from.kind === "hq-fuel") {
+    stacks = store.listContainerItems(null, from.officeID, null)
+      .filter((item) => positive(item.ownerID) === corporationID && FUEL_BLOCK_TYPE_IDS.has(positive(item.typeID)));
   } else {
     stacks = store.listContainerItems(null, from.officeID, FLAG_CORP_HANGAR_1 + INDUSTRY_DIVISION - 1)
       .filter((item) => positive(item.ownerID) === corporationID && !(item.singleton && Number(item.categoryID) === 9));
@@ -227,7 +230,7 @@ async function post(corporationID, from, to, cargo, route) {
   if (!created || created.success !== true || !contractID) return null;
   const convoy = {
     contractID, corporationID, issuerID: positive(issuer.characterID), route,
-    fromID: from.locationID, toID: to.locationID, toKind: to.kind,
+    fromID: from.locationID, toID: to.locationID, toKind: to.kind, toCorporationID: positive(to.corporationID) || 0,
     fromSystemID: fromPlace.systemID, toSystemID: toPlace.systemID, regionID: fromPlace.regionID,
     fromName: fromPlace.systemName, toName: toPlace.systemName,
     value: Math.round(cargo.value), volume: Math.round(cargo.volume),
@@ -271,16 +274,17 @@ function leak(convoy, phase) {
 // corporation office there, and list finished goods for sale at headquarters.
 async function settleDelivered(convoy) {
   const store = deps.itemStore();
-  const officeID = officeOf(convoy.corporationID, convoy.toID);
+  const owner = positive(convoy.toCorporationID) || convoy.corporationID;
+  const officeID = officeOf(owner, convoy.toID);
   if (!officeID) return false;
   const types = new Set(convoy.items.map((item) => item.typeID));
   const delivered = store.listContainerItems(convoy.issuerID, convoy.toID, FLAG_HANGAR)
     .filter((item) => types.has(positive(item.typeID)));
   const flagID = FLAG_CORP_HANGAR_1 + INDUSTRY_DIVISION - 1;
   for (const item of delivered) {
-    store.transferItemToOwnerLocationIdempotent(positive(item.itemID), convoy.corporationID, officeID, flagID, null, {
+    store.transferItemToOwnerLocationIdempotent(positive(item.itemID), owner, officeID, flagID, null, {
       receiptKey: `playerbot-convoy-in:${convoy.contractID}:${item.itemID}`,
-      fingerprint: { itemID: positive(item.itemID), ownerID: convoy.corporationID, locationID: officeID, flagID },
+      fingerprint: { itemID: positive(item.itemID), ownerID: owner, locationID: officeID, flagID },
       reownContents: true,
     });
   }
@@ -327,6 +331,55 @@ async function reconcile() {
   save();
 }
 
+function cynoSighted(corporationID, systemID) {
+  if (deps.random() > 0.6) return;
+  const world = deps.world();
+  const system = world.getSolarSystemByID ? world.getSolarSystemByID(positive(systemID)) : null;
+  const name = String((system && (system.solarSystemName || system.name)) || `system ${systemID}`);
+  try {
+    deps.story().record({ kind: "convoy", text: `Cynosural field sighted in ${name}: ${corpName(corporationID)} heavy traffic is jumping in.`,
+      corporationIDs: [positive(corporationID)], importance: 2 });
+    stats.leaks += 1;
+  } catch (_) { /* news is optional */ }
+}
+
+const FUEL_BLOCK_TYPE_IDS = new Set([4051, 4246, 4247, 4312]);
+
+function securityOf(systemID) {
+  const world = deps.world();
+  const system = world.getSolarSystemByID ? world.getSolarSystemByID(positive(systemID)) : null;
+  const security = Number(system && (system.security ?? system.securityStatus));
+  return Number.isFinite(security) ? security : 1;
+}
+
+// Fuel for the corporation's structures in low and null security: its fuel
+// blocks at headquarters go to the structure that has an office.
+function supplyLeg(corporationID, hqID, hqOffice) {
+  let owned = [];
+  try { owned = require("../structure/structureState").listOwnedStructures(corporationID, { refresh: false }) || []; } catch (_) { owned = []; }
+  const outpost = owned.find((structure) => structure && !structure.destroyedAt && securityOf(structure.solarSystemID) < 0.45 &&
+    officeOf(corporationID, positive(structure.structureID)));
+  if (!outpost) return null;
+  return { from: { kind: "hq-fuel", locationID: hqID, officeID: hqOffice }, to: { kind: "outpost", locationID: positive(outpost.structureID) }, route: "fuel for low/null-sec structures" };
+}
+
+// An alliance mate without an engineering complex sends its industry stock
+// to one that has one (its surplus to the other's projects).
+function alliedLeg(corporationID, hqID, hqOffice) {
+  const record = deps.corporations().getCorporationRecord(corporationID) || {};
+  const allianceID = positive(record.allianceID);
+  if (!allianceID) return null;
+  let mates = [];
+  try { mates = deps.corporations().getAllianceCorporationIDs(allianceID) || []; } catch (_) { mates = []; }
+  for (const mateID of mates.map(positive).filter((id) => id && id !== corporationID)) {
+    if (!isBotRun(mateID)) continue;
+    const complex = deps.engineering().complexFor(mateID);
+    if (!complex || !officeOf(mateID, positive(complex.structureID))) continue;
+    return { from: { kind: "hq", locationID: hqID, officeID: hqOffice }, to: { kind: "ally", locationID: positive(complex.structureID), corporationID: mateID }, route: `surplus for ${corpName(mateID)}` };
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------- tick
 
 async function dispatch() {
@@ -341,14 +394,20 @@ async function dispatch() {
     seen.add(corporationID);
     const complex = deps.engineering().complexFor(corporationID);
     const hqID = headquarters(corporationID);
-    if (!complex || !hqID || positive(complex.structureID) === hqID) continue;
-    const complexOffice = officeOf(corporationID, complex.structureID);
-    const hqOffice = officeOf(corporationID, hqID);
-    if (!complexOffice || !hqOffice) continue;
-    const legs = [
-      { from: { kind: "complex", locationID: positive(complex.structureID), officeID: complexOffice }, to: { kind: "hq", locationID: hqID }, route: "finished goods to market" },
-      { from: { kind: "hq", locationID: hqID, officeID: hqOffice }, to: { kind: "complex", locationID: positive(complex.structureID) }, route: "industry stock to the engineering complex" },
-    ];
+    const hqOffice = hqID ? officeOf(corporationID, hqID) : 0;
+    if (!hqOffice) continue;
+    const complexID = complex ? positive(complex.structureID) : 0;
+    const complexOffice = complexID && complexID !== hqID ? officeOf(corporationID, complexID) : 0;
+    const legs = [];
+    if (complexOffice) {
+      legs.push({ from: { kind: "complex", locationID: complexID, officeID: complexOffice }, to: { kind: "hq", locationID: hqID }, route: "finished goods to market" });
+      legs.push({ from: { kind: "hq", locationID: hqID, officeID: hqOffice }, to: { kind: "complex", locationID: complexID }, route: "industry stock to the engineering complex" });
+    } else {
+      const allied = alliedLeg(corporationID, hqID, hqOffice);
+      if (allied) legs.push(allied);
+    }
+    const supply = supplyLeg(corporationID, hqID, hqOffice);
+    if (supply) legs.push(supply);
     for (const leg of legs) {
       const regionID = place(leg.from.locationID).regionID;
       if ((regions.get(regionID) || 0) >= MAX_PER_REGION) continue;
@@ -402,6 +461,6 @@ function status() {
 }
 
 module.exports = {
-  tick, isConvoyFor, valueOf, routes, status,
-  _testing: { deps, stats, load, reset() { state = null; repository = null; lastTickAt = 0; }, setState(value) { state = value; }, cargoFor, reconcile, dispatch, post },
+  tick, isConvoyFor, valueOf, routes, status, cynoSighted,
+  _testing: { deps, stats, load, reset() { state = null; repository = null; lastTickAt = 0; }, setState(value) { state = value; }, cargoFor, reconcile, dispatch, post, supplyLeg, alliedLeg },
 };

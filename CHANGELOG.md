@@ -10,8 +10,9 @@ the Windows launcher package adds a fourth number for its own releases.
   complex with industry stock); the corporation's and its alliance's
   freighter pilots take them, with an escort scaled to the cargo value.
   Leaks, departure sightings and lost-convoy news tell players where to hunt;
-  the map API lists the trade routes. Not yet: hauls between allied
-  corporations and into low/null sec, and cyno sightings.
+  the map API lists the trade routes. Allied runs (a corporation without a
+  complex sends its stock to an alliance mate's), fuel runs to low/null-sec
+  structures, and cynosural field sightings in the news.
 - **Crowding limit only near players.** Out of sight the per-system limit
   sent idle pilots on endless relocation trips (510 in 5 minutes) instead of
   work.

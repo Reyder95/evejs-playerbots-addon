@@ -94,3 +94,27 @@ test("escorts grow with the cargo value; cheap runs fly alone; the map gets trad
   const logistics = fs.readFileSync(path.join(dir, "playerBotAllianceLogisticsRuntime.js"), "utf8");
   assert.match(logistics, /isConvoyFor\(contract, identity\)/);
 });
+
+test("fuel blocks go to the corporation's low/null-sec structure; an alliance mate without a complex sends its stock to one with one; cyno sightings make news", async () => {
+  convoys._testing.reset();
+  const w = world();
+  convoys._testing.setState({ convoys: {} });
+  const d = convoys._testing.deps;
+  d.world = () => ({ getStationByID: () => ({ solarSystemID: 30000142, regionID: 1 }), getStructureByID: () => ({ solarSystemID: 30002000, regionID: 1 }),
+    getSolarSystemByID: (id) => ({ solarSystemName: id === 30002000 ? "Tama" : "Jita", security: id === 30002000 ? 0.3 : 0.9 }) });
+  const structureState = path.join(dir, "../structure/structureState.js");
+  require.cache[structureState] = { id: structureState, filename: structureState, loaded: true,
+    exports: { listOwnedStructures: () => [{ structureID: 1036, solarSystemID: 30002000 }] } };
+  try {
+    const leg = convoys._testing.supplyLeg(10, 60003760, 802);
+    assert.equal(leg.to.locationID, 1036);
+    assert.equal(leg.from.kind, "hq-fuel");
+  } finally { delete require.cache[structureState]; }
+  d.corporations = () => ({ getCorporationRecord: () => ({ corporationName: "Acme", allianceID: 99 }), getAllianceCorporationIDs: () => [10, 20] });
+  d.engineering = () => ({ complexFor: (id) => (id === 20 ? { structureID: 1040 } : null), headquartersStationID: () => 60003760 });
+  const allied = convoys._testing.alliedLeg(10, 60003760, 802);
+  assert.equal(allied.to.corporationID, 20);
+  assert.equal(allied.to.locationID, 1040);
+  convoys.cynoSighted(10, 30002000);
+  assert.match(w.news.at(-1).text, /Cynosural field sighted in Tama/);
+});
