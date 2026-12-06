@@ -62,6 +62,14 @@ feature, but you should know about them.
 | No kill report when nobody died in the six hours | An empty report isn't news | Do you want "quiet six hours" reports? |
 | Local news mentions every 20 minutes; the daily digest goes to every player seen online in the last 7 days; a bot member with the rights posts corp bulletins | Earlier rounds | Still open from last round |
 
+Your answers (6 December): liquidation as built; the absorber takes the
+structures; no report for a quiet six hours; "purchased" means absorbed.
+Changed from your answers: Local mentions come at a random 5 to 40 minutes
+apart; the daily mail goes to every player account, on its first
+character; corp bulletins only after the CEO turns them on, with
+`/bots corp news on` or a checkbox on the corporation's Overview in the
+dashboard.
+
 # Requests that might have been read too literally
 
 - **"~500 bots on at a minimum."** Built as at least 500 bots working

@@ -63,6 +63,7 @@ const deps = {
   space: lazy("./playerBotSpaceRuntime"),
   registry: () => new (require("../corporation/corpRegistryRuntime"))(),
   corpRuntime: lazy("../corporation/corporationRuntimeState"),
+  characters: lazy("../character/characterState"),
   itemStore: lazy("../inventory/itemStore"),
   structures: lazy("../structure/structureState"),
   logger: lazy("../../utils/logger"),
@@ -86,7 +87,7 @@ function enabled() {
 function blank() {
   return { nextID: 1, log: [], newsRoom: "", newsBotID: 0, lastNewsAt: 0, lastNewsID: 0, lastBulletinAt: 0, lastEventAt: 0, lastPoliticsAt: 0,
     incursions: [], shocks: [], coalitions: {}, bulletins: {}, wealth: {},
-    kills: [], lastKillReportAt: 0, lastNewsKind: "", joined: {}, readers: {}, lastDigestAt: 0, lastMentionAt: 0, playerBulletins: {} };
+    kills: [], lastKillReportAt: 0, lastNewsKind: "", joined: {}, readers: {}, lastDigestAt: 0, lastMentionAt: 0, nextMentionAt: 0, playerBulletins: {}, bulletinOptIn: {} };
 }
 
 function load() {
@@ -306,7 +307,9 @@ function publishBulletins(now = deps.now()) {
 // it has the right to post one (the CEO's choice).
 const KILL_REPORT_MS = 6 * 60 * 60_000;
 const DIGEST_MS = 24 * 60 * 60_000;
-const MENTION_EVERY_MS = 20 * 60_000;
+// A pilot brings a story up in Local at a random 5 to 40 minutes after the last.
+const MENTION_MIN_MS = 5 * 60_000;
+const MENTION_MAX_MS = 40 * 60_000;
 const READER_DAYS_MS = 7 * 24 * 60 * 60_000;
 
 function typeName(typeID) {
@@ -384,6 +387,46 @@ function humanSessions() {
   return out;
 }
 
+// The daily mail goes to every player account, on its first character
+// (Indra, 2026-12-05). Bots and deleted characters are left out.
+function digestReaders() {
+  const firstByAccount = new Map();
+  let ids = [];
+  try { ids = deps.characters().listCharacterIDs() || []; } catch (_) { ids = []; }
+  const read = deps.characters().readSharedCharacterRecord || deps.characters().peekCharacterRecord || deps.characters().getCharacterRecord;
+  for (const raw of ids) {
+    const id = positive(raw);
+    if (!id || deps.bots().getBotByCharacterID(id)) continue;
+    let record = null;
+    try { record = read(id); } catch (_) { record = null; }
+    if (!record || record.isDeleted || record.deletedAt) continue;
+    const account = positive(record.accountId || record.accountID);
+    if (!account) continue;
+    let born = 0n;
+    try { born = BigInt(String(record.createDateTime || record.startDateTime || "0").split(".")[0]); } catch (_) { born = 0n; }
+    const best = firstByAccount.get(account);
+    if (!best || born < best.born || (born === best.born && id < best.id)) firstByAccount.set(account, { id, born });
+  }
+  return [...firstByAccount.values()].map((row) => row.id);
+}
+
+// A player corporation's CEO (or staff) switches Galactic News bulletins on
+// or off: from chat (/bots corp news on|off) or the dashboard.
+function setBulletins(corporationID, on) {
+  const id = positive(corporationID);
+  if (!id) return { success: false, message: "No corporation." };
+  if (isBotCorporation(id)) return { success: false, message: "Bot corporations do not get Galactic News bulletins." };
+  const all = load();
+  if (on) all.bulletinOptIn[id] = true; else delete all.bulletinOptIn[id];
+  save();
+  return { success: true, message: on ? `Galactic News will be posted on corporation ${id}'s bulletin board (a bot member with bulletin rights posts it).`
+    : `Galactic News bulletins are off for corporation ${id}.` };
+}
+
+function bulletinsOn(corporationID) {
+  return load().bulletinOptIn[positive(corporationID)] === true;
+}
+
 function reachPlayers(now = deps.now()) {
   const all = load();
   const players = humanSessions();
@@ -406,7 +449,7 @@ function reachPlayers(now = deps.now()) {
   if (now - Number(all.lastDigestAt || 0) >= DIGEST_MS) {
     const stories = all.log.filter((entry) => newsworthy(entry) && Date.parse(entry.at) > now - DIGEST_MS)
       .sort((a, b) => b.importance - a.importance || b.id - a.id).slice(0, 8);
-    const readers = Object.keys(all.readers).map(positive).filter(Boolean);
+    const readers = digestReaders();
     const sender = newsBot();
     if (stories.length && readers.length && sender) {
       all.lastDigestAt = now;
@@ -416,10 +459,12 @@ function reachPlayers(now = deps.now()) {
     }
   }
   // Now and then a pilot in a player's system brings a story up in Local.
-  if (players.length && now - Number(all.lastMentionAt || 0) >= MENTION_EVERY_MS) {
+  if (!Number(all.nextMentionAt)) all.nextMentionAt = Number(all.lastMentionAt || 0) + MENTION_MIN_MS + Math.random() * (MENTION_MAX_MS - MENTION_MIN_MS);
+  if (players.length && now >= Number(all.nextMentionAt)) {
     const story = all.log.filter((entry) => newsworthy(entry) && Date.parse(entry.at) > now - 6 * 60 * 60_000).slice(-1)[0];
     if (story) {
       all.lastMentionAt = now;
+      all.nextMentionAt = now + MENTION_MIN_MS + Math.random() * (MENTION_MAX_MS - MENTION_MIN_MS);
       const session = players[Math.floor(Math.random() * players.length)];
       const systemID = positive(session.solarsystemid2 || session.solarsystemid);
       const here = roster().filter((bot) => {
@@ -444,7 +489,7 @@ function reachPlayers(now = deps.now()) {
 // bot member that has the right to (otherwise none).
 function publishPlayerBulletins(now, players) {
   const all = load();
-  const corps = new Set(players.map((session) => positive(session.corporationID || session.corpid)).filter((id) => id && !isBotCorporation(id)));
+  const corps = new Set(players.map((session) => positive(session.corporationID || session.corpid)).filter((id) => id && !isBotCorporation(id) && all.bulletinOptIn[id] === true));
   if (!corps.size) return 0;
   const stories = all.log.filter((entry) => newsworthy(entry)).slice(-6);
   if (!stories.length) return 0;
@@ -462,7 +507,7 @@ function publishPlayerBulletins(now, players) {
       all.playerBulletins[corporationID] = { bulletinID: positive(result) || positive(known.bulletinID) || 0, last: lastID, at: now };
       posted += 1;
     } catch (_) {
-      // No right to post: the CEO has not given it. Ask again in an hour.
+      // No bot member with bulletin rights yet. Try again in an hour.
       all.playerBulletins[corporationID] = { ...known, at: now };
     }
   }
@@ -894,6 +939,8 @@ function status() {
 }
 
 module.exports = {
+  setBulletins,
+  bulletinsOn,
   NEWS_CHANNEL_NAME,
   noteKill,
   killReport,
@@ -911,6 +958,6 @@ module.exports = {
   record,
   status,
   tick,
-  _testing: { deps, stats, startIncursion, startShock, absorb, replaceCeo, joinCoalition, spreadWars, politics, wealthEvents,
+  _testing: { deps, stats, digestReaders, reachPlayers, publishPlayerBulletins, startIncursion, startShock, absorb, replaceCeo, joinCoalition, spreadWars, politics, wealthEvents,
     reset() { store = blank(); headlines.clear(); } },
 };

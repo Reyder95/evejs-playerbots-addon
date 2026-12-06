@@ -344,6 +344,7 @@ fleet; staff can command any bot. Every command, with examples:
 | `/bots corp recall` / `corp work` | Recall your corporation home / send it back to work |
 | `/bots corp ships set <job> <styles>` | What kind of ships the corporation flies, e.g. `set security concord` (CEO/staff) |
 | `/bots corp voice set <text>` | The corporation's brain guide: how its pilots talk and handle danger (CEO/staff) |
+| `/bots corp news on` / `off` | Post Galactic News on your corporation's bulletin board (CEO/staff; off until turned on) |
 | `call me <name>` | Said in local or to a bot: every bot calls you that from then on |
 | `/bots corp inviteall` | Invite every eligible bot into the recruitment corporation (your own corporation when none is set) |
 

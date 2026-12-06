@@ -95,9 +95,12 @@ the Windows launcher package adds a fourth number for its own releases.
     already destroyed). A ship tethered at a structure cannot be damaged
     (EVE rules) until it aggresses.
   - *News:* reaches players: each is joined to Galactic News once (they can
-    leave), gets one mail a day with the top stories, now and then hears a
-    bot in their system bring a story up in Local, and gets a "Galactic
-    News" bulletin in their own corporation when a bot member may post one.
+    leave), gets one mail a day with the top stories (every player account,
+    on its first character), now and then (5 to 40 minutes apart, at
+    random) hears a bot in their system bring a story up in Local, and gets
+    a "Galactic News" bulletin in their own corporation once its CEO turns
+    it on (`/bots corp news on`, or the checkbox on the corporation's
+    Overview in the dashboard) and a bot member may post one.
     Reads like a news broadcast (the desk's opener, a dateline, the brain's
     report in its bursts; a story waits up to 35 minutes for its report).
     Kills become a six-hourly kill report with no ISK figures; pilots

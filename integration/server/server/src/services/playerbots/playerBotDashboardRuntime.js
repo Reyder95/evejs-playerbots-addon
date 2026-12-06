@@ -1259,6 +1259,12 @@ function createPlayerBotDashboardRuntime(options = {}) {
     try { industry = require("./playerBotIndustryChainRuntime").overview(id); } catch { industry = null; }
     let skins = null;
     try { skins = require("./playerBotCorpSkinsRuntime").describe(id); } catch { skins = null; }
+    let news = null;
+    try {
+      const story = require("./playerBotStoryRuntime");
+      const styles = require("./playerBotCorpShipStylesRuntime");
+      news = styles.isBotCorporation(id) ? null : { bulletins: story.bulletinsOn(id) };
+    } catch { news = null; }
     let hiring = null;
     try { hiring = require("./playerBotHiringRuntime").describe(id); } catch { hiring = null; }
     let deals = null;
@@ -1291,6 +1297,7 @@ function createPlayerBotDashboardRuntime(options = {}) {
       voice,
       standing,
       skins,
+      news,
       hiring,
       deals,
       industry,

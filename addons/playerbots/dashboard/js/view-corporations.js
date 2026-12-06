@@ -135,6 +135,8 @@ function hqHtml() {
       <p class="mb-8"><strong>${detail.deposit.enabled ? `Deposited to ${esc(detail.deposit.label)}` : "Sold on the market"}</strong> <span class="muted">${detail.deposit.explicit ? "(set by hand)" : "(automatic)"}</span></p>
       <div class="subform"><select class="field" data-deposit="mode" aria-label="Change where output goes"><option value="">Change where it goes…</option><option value="on">Deposit at HQ</option><option value="off">Sell</option><option value="auto">Automatic</option><option value="hangar">Deposit to one hangar division…</option><option value="deliveries">Deposit to Corporation Deliveries (not visible in EveJS)</option></select>
       <label class="muted">division <input class="field" type="number" min="1" max="7" value="${detail.deposit.division || 1}" data-deposit="division" class="w-60"></label></div>` : ""}
+    ${detail.news ? `<h3 class="section-label">Galactic News</h3>
+      <label><input type="checkbox" data-news-bulletins${detail.news.bulletins ? " checked" : ""}> <span>Post Galactic News on the corporation bulletin board (a bot member with bulletin rights posts it)</span></label>` : ""}
   </div>`;
 }
 
@@ -642,6 +644,7 @@ async function renderDetail(fresh) {
       if (event.target.dataset.hq === "id") hqDraft = event.target.value;
     });
     $("corp-hq").addEventListener("change", (event) => {
+      if ("newsBulletins" in event.target.dataset) { event.target.blur(); return void runCorp("news-bulletins", { on: event.target.checked }, null); }
       if (event.target.dataset.deposit !== "mode" || !event.target.value) return;
       const division = Number($("corp-hq").querySelector('[data-deposit="division"]').value) || 1;
       void runCorp("deposit", { deposit: event.target.value, division }, null);

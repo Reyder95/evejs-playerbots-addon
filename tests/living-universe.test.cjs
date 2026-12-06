@@ -329,3 +329,42 @@ test("an absorption whose hangars cannot move leaves the corporation open and te
   assert.equal(story._testing.stats.absorbed, before);
   d.itemStore = items;
 });
+
+test("news reach: the daily mail goes to each player account's first character; bulletins only when the CEO opts in; Local mentions 5 to 40 minutes apart", () => {
+  const story = pb("playerBotStoryRuntime.js");
+  const d = story._testing.deps;
+  d.repo = () => memoryRepo();
+  story._testing.reset();
+  d.logger = () => ({ info() {}, warn() {} });
+  d.brain = () => ({ noteEvent() {} });
+  d.styles = () => ({ isBotCorporation: (id) => id === 50 });
+  const chars = {
+    1: { accountId: 900, createDateTime: "133000000000000000" },
+    2: { accountId: 900, createDateTime: "132000000000000000" }, // older: the account's first
+    3: { accountId: 901, createDateTime: "133500000000000000" },
+    4: { accountId: 902, createDateTime: "131000000000000000", deletedAt: "2026-01-01" },
+    5: { accountId: 903, createDateTime: "130000000000000000" }, // a bot
+  };
+  d.characters = () => ({ listCharacterIDs: () => Object.keys(chars).map(Number), readSharedCharacterRecord: (id) => chars[id] || null });
+  d.bots = () => ({ getBotByCharacterID: (id) => (id === 5 ? { characterID: 5 } : null), listBots: () => [], createBotSession: (bot) => ({ characterID: bot.characterID }) });
+  assert.deepEqual(story._testing.digestReaders().sort(), [2, 3]);
+
+  // Bulletins: nothing until the CEO opts in.
+  const posted = [];
+  d.registry = () => ({ Handle_AddBulletin: (args) => { posted.push(args[0]); return 77; } });
+  d.bots = () => ({ getBotByCharacterID: () => null, listBots: () => [{ characterID: 8, corporationID: 98000001 }], getPlanningRoster: () => [{ characterID: 8, corporationID: 98000001 }], createBotSession: () => ({ characterID: 8 }) });
+  story.record({ kind: "war", text: "A war.", importance: 3 });
+  const players = [{ characterID: 2, corporationID: 98000001 }];
+  assert.equal(story._testing.publishPlayerBulletins(Date.now(), players), 0, "off by default");
+  assert.equal(story.setBulletins(50, true).success, false, "not for bot corporations");
+  assert.equal(story.setBulletins(98000001, true).success, true);
+  assert.equal(story.bulletinsOn(98000001), true);
+  assert.equal(story._testing.publishPlayerBulletins(Date.now(), players), 1);
+  assert.deepEqual(posted, ["Galactic News"]);
+  story.setBulletins(98000001, false);
+  assert.equal(story.bulletinsOn(98000001), false);
+  const source = require("node:fs").readFileSync(path.join(root, "playerBotStoryRuntime.js"), "utf8");
+  assert.match(source, /MENTION_MIN_MS = 5 \* 60_000/);
+  assert.match(source, /MENTION_MAX_MS = 40 \* 60_000/);
+  assert.match(source, /all\.nextMentionAt = now \+ MENTION_MIN_MS \+ Math\.random\(\) \* \(MENTION_MAX_MS - MENTION_MIN_MS\)/);
+});
