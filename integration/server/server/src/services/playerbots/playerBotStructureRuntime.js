@@ -259,11 +259,24 @@ function isStructureManagerCached(bot) {
   return manager;
 }
 
+// A bot-run corporation whose builders have no engineering complex buys a
+// Raitaru for its headquarters system (Indra, 2026-12-06); its industry
+// specialists with structure rights do the buying.
+function needsEngineeringComplex(bot) {
+  if (!bot || String(bot.specialty || "").toLowerCase() !== "industry") return false;
+  const corporationID = positiveID(readCharacterRecord(bot.characterID).corporationID || bot.corporationID);
+  if (!corporationID) return false;
+  try {
+    if (!require("./playerBotCorpHangarRuntime")._isBotRun(corporationID)) return false;
+    return !require("./playerBotEngineeringRuntime").hasComplex(corporationID);
+  } catch (_) { return false; }
+}
+
 function findAutonomousPurchasePlan(bot) {
   if (!bot) return null;
   // Cheap, cached checks first: most pilots belong to a corporation that
   // already has a structure, and most pilots are not structure managers.
-  if (!isMissingCorporationHeadquarters(bot)) return null;
+  if (!isMissingCorporationHeadquarters(bot) && !needsEngineeringComplex(bot)) return null;
   if (!isStructureManagerCached(bot)) return null;
   const characterID = positiveID(bot.characterID);
   const missUntil = purchasePlanMissCache.get(characterID);
@@ -281,7 +294,8 @@ function buildAutonomousPurchasePlan(bot) {
   if (!isStructureManager(bot)) return null;
   const corporationID = positiveID(readCharacterRecord(bot.characterID).corporationID || bot.corporationID);
   if (!corporationID) return null;
-  const typeID = positiveID(
+  const engineering = !isMissingCorporationHeadquarters(bot) && needsEngineeringComplex(bot);
+  const typeID = engineering ? require("./playerBotEngineeringRuntime").RAITARU_TYPE_ID : positiveID(
     AUTONOMOUS_STRUCTURE_TYPE_BY_SPECIALTY[String(bot.specialty || "").toLowerCase()] ||
       DEFAULT_HEADQUARTERS_STRUCTURE_TYPE_ID,
   );
@@ -297,7 +311,7 @@ function buildAutonomousPurchasePlan(bot) {
   const existingStructure = readStructuresForPlanning().some((structure) =>
     Number(structure && (structure.ownerCorpID || structure.ownerID)) === corporationID &&
     !structure.destroyedAt && !structure.unanchoring);
-  if (existingStructure) return null;
+  if (existingStructure && !engineering) return null;
 
   const operations = require("./playerBotOperationRuntime");
   const reserved = require("./playerBotOperationRecords").listReadOnlyOperations(require("./playerBotOperationRuntime")).some((operation) =>
@@ -316,7 +330,16 @@ function buildAutonomousPurchasePlan(bot) {
   );
   if (corporationHasPackage) return null;
 
-  const objective = findDeploymentObjective(bot, typeID);
+  // The engineering complex goes up in the headquarters system.
+  let objective = null;
+  if (engineering) {
+    const hqStationID = require("./playerBotEngineeringRuntime").headquartersStationID(corporationID);
+    const hq = hqStationID ? worldData.getStationByID(hqStationID) || worldData.getStructureByID(hqStationID) : null;
+    const systemID = positiveID(hq && hq.solarSystemID);
+    objective = systemID ? { systemID, priority: 0, hops: 0 } : null;
+  } else {
+    objective = findDeploymentObjective(bot, typeID);
+  }
   // Autonomous acquisition only invests in neutral or allied space. The
   // explicit /build command continues to defer any hostile-system decision
   // to the ordinary structure authority and placement rules.
@@ -358,13 +381,16 @@ function buildAutonomousPurchasePlan(bot) {
     fundingSource = "seed-capital";
   }
 
-  const structureName = generateCorporationHeadquartersName(bot, corporationID, type.name);
+  const structureName = engineering
+    ? `${String(require("../corporation/corporationState").getCorporationRecord(corporationID)?.tickerName || "Corp").slice(0, 5)} Engineering`
+    : generateCorporationHeadquartersName(bot, corporationID, type.name);
   return {
     typeID,
     coreTypeID: positiveID(type.defaultQuantumCoreTypeID),
     packageNeeds,
     structureName,
-    headquarters: true,
+    headquarters: !engineering,
+    purpose: engineering ? "engineering" : "headquarters",
     marketStationID,
     estimatedCost,
     maxSpend,
@@ -2203,7 +2229,18 @@ function start(bot, itemID, systemID = null, options = {}) {
   if (coreTypeID && !core) {
     return { success: false, message: `Structure type ${item.typeID} requires Quantum Core ${coreTypeID}; carry it with the package or keep it in the same station hangar before deploying.` };
   }
-  let objective = positiveID(systemID) ? reachableNullSystems(bot).find((candidate) => candidate.systemID === positiveID(systemID)) : findDeploymentObjective(bot, item.typeID);
+  // An engineering complex for a corporation that has none goes up in its
+  // headquarters system, in any security (the deployment rules still apply).
+  let objective = null;
+  const engineeringTypes = require("./playerBotEngineeringRuntime").ENGINEERING_TYPE_IDS;
+  if (engineeringTypes.includes(Number(item.typeID)) && needsEngineeringComplex(bot)) {
+    const corporationForHq = positiveID(readCharacterRecord(bot.characterID).corporationID || bot.corporationID);
+    const hqStationID = require("./playerBotEngineeringRuntime").headquartersStationID(corporationForHq);
+    const hq = hqStationID ? worldData.getStationByID(hqStationID) || worldData.getStructureByID(hqStationID) : null;
+    const hqSystemID = positiveID(hq && hq.solarSystemID);
+    if (hqSystemID) objective = { systemID: hqSystemID, priority: 0, hops: 0 };
+  }
+  if (!objective) objective = positiveID(systemID) ? reachableNullSystems(bot).find((candidate) => candidate.systemID === positiveID(systemID)) : findDeploymentObjective(bot, item.typeID);
   if (!objective) return { success: false, message: positiveID(systemID) ? `System ${systemID} is not a reachable claimable null-sec system within ${MAX_DEPLOYMENT_ROUTE_HOPS} jumps.` : "No reachable null-sec structure deployment system is available." };
   const character = readCharacterRecord(bot.characterID);
   const corporationID = positiveID(character.corporationID || bot.corporationID);

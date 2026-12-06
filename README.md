@@ -541,11 +541,17 @@ rest. This keeps the server's space simulation for the systems players are in.
 Bot-run corporations with a headquarters office build the full production
 tree, from minerals and planetary goods through reactions, components,
 invention and T2/T3 to capitals, for their own pilots' ship ladders first and
-for profit second. Industry pilots work the plan at headquarters with
-corporation blueprints and the Industry hangar (division 3); miners, PI
-pilots, patrols (salvage) and gatherers (gas, moon materials, relics,
-datacores) feed it, and anything short is bought. Output is sold at
-headquarters. `/bots` corp deposit settings still apply.
+for profit second. Industry pilots work the plan at the corporation's own
+engineering complex (Raitaru, Azbel or Sotiyo) nearest headquarters, with a
+manufacturing plant online: it is the industry hub, with the corporation
+blueprints and the Industry hangar (division 3) in the corporation's office
+there (the first builder to arrive opens it). A corporation without one
+buys and anchors a Raitaru in its headquarters system, cores it and fits
+the manufacturing plant; its builders wait meanwhile and the floor calls in
+other pilots. Miners, PI pilots, patrols (salvage) and gatherers (gas, moon
+materials, relics, datacores) deliver to the complex, and anything short is
+bought. Player corporations' queues are still built at their headquarters.
+`/bots` corp deposit settings still apply.
 
 **The Industry tab** (dashboard, Manage) shows one corporation's production:
 targets and why, jobs by state, raw materials still owed, purchases, its plan

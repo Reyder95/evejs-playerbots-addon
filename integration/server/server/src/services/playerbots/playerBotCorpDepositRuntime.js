@@ -221,6 +221,16 @@ function decorateOperation(operation, bot) {
   if (!depot) return;
   operation.depositToCorporation = true;
   operation.depositStationID = depot.stationID;
+  // Raw goods the builders want go to the engineering complex, the
+  // corporation's industry hub (playerBotEngineeringRuntime), once it has an
+  // office there.
+  if (industryWants) {
+    try {
+      const complex = require("./playerBotEngineeringRuntime").complexFor(corporationID);
+      const office = complex && require("./playerBotCorpHangarRuntime").officeAt(corporationID, complex.structureID);
+      if (office) operation.depositStationID = positive(complex.structureID);
+    } catch (_) { /* headquarters */ }
+  }
   if (operation.kind === "mine") {
     operation.sell = false;
     // Builders need minerals: refine before handing over.

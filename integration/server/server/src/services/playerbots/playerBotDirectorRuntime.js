@@ -1919,6 +1919,19 @@ function chooseAssignment(bot, options = {}) {
   let chainWork = false;
   try { chainWork = bot.specialty === "industry" && require("./playerBotIndustryChainRuntime").shouldAssign(bot); } catch (_) { chainWork = false; }
   if (chainWork) return { kind: "industry-chain" };
+  // A bot-run corporation's builders work only at its engineering complex:
+  // until one is online they wait (the floor calls in other pilots), apart
+  // from the structure work that gets the complex built and fitted.
+  if (bot.specialty === "industry") {
+    let waiting = false;
+    try {
+      const corp = Number(bot.corporationID) || 0;
+      waiting = corp > 0 && String(process.env.EVEJS_PLAYER_BOTS_INDUSTRY_CHAINS || "1").trim() !== "0" &&
+        require("./playerBotCorpHangarRuntime")._isBotRun(corp) &&
+        !require("./playerBotEngineeringRuntime").complexFor(corp);
+    } catch (_) { waiting = false; }
+    if (waiting) return null;
+  }
   if (bot.specialty === "industry" && balance >= INDUSTRY_MIN_BALANCE &&
       !industryCycleNeedsManualReview(lastCycle) &&
       !industryCoolingDown(lastCycle)) {

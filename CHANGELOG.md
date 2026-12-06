@@ -5,6 +5,15 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **Builders work at the engineering complex.** A bot-run corporation's
+  industry hub is its own Raitaru/Azbel/Sotiyo nearest headquarters with a
+  manufacturing plant online: builders travel there, the first opens the
+  corporation office, and the production chains run there; raw deliveries
+  for the builders go there too. With no complex, its industry specialists
+  buy a Raitaru for the headquarters system, anchor, core and fit it, and
+  the builders wait (the floor covers them). Not yet: reactions at a corp
+  refinery, invention and capital lines at the complex's own modules, and
+  selling finished goods from the complex (they wait for the hauling rework).
 - **Undocked trades work in space on paper.** Pilots mining, patrolling,
   flying mission sites, gathering, collecting PI or doing sov work out of
   sight are out at their work site, not station guests. **Sov captures run

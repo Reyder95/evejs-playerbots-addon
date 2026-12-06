@@ -634,6 +634,8 @@ test("IndustryChain passes consumeStock: true and catches deliverIndustryJob err
   deps.corporations = () => ({ getCorporationRecord: () => ({ deleted: false, isNPC: false, ceoID: 1 }) });
   deps.bots = () => ({ hasBotProfile: () => true, getPlanningRoster: () => [{ characterID: 1, corporationID: 10 }] });
   deps.deposit = () => ({ resolveDepot: () => ({ stationID: 60003760 }) });
+  // A bot-run corporation builds at its engineering complex (6 Dec 2026).
+  deps.engineering = () => ({ complexFor: () => ({ structureID: 60003760 }) });
   deps.corpRuntime = () => ({ getCorporationOffices: () => [{ stationID: 60003760, officeID: 888 }] });
   deps.itemStore = () => ({ listContainerItems: () => [] });
   deps.economy = () => ({ listOpenOrdersForOwner: () => [], getJitaReferencePrice: () => 0 });
