@@ -66,14 +66,22 @@ let overCapTicks = 0;
 // pilot awake works and each corporation keeps about half its pilots busy.
 // Docked pilots are data, so working pilots cost little: 1,000 working took
 // 22% of the main thread with 17 real sessions (perf log, 6 Dec). Set
-// EVEJS_PLAYER_BOTS_LIVING_SHARE (0 to 1), or a fixed number with
+// the dashboard setting (Settings > Work), EVEJS_PLAYER_BOTS_LIVING_SHARE (0
+// to 1) for its default, or a fixed number with
 // EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR / EVEJS_PLAYER_BOTS_MIN_WORKING.
 const LIVING_SHARE_DEFAULT = 0.5;
 let lastRoster = 0;
-function livingFloor(roster = lastRoster) {
+// The share comes from the dashboard setting "Living floor (% of roster)"
+// (livingSharePercent); EVEJS_PLAYER_BOTS_LIVING_SHARE sets its default.
+function livingShare() {
+  let percent = NaN;
+  try { percent = Number(settings().livingSharePercent); } catch (_) { percent = NaN; }
+  if (Number.isFinite(percent) && percent >= 0 && percent <= 100) return percent / 100;
   const raw = Number(process.env.EVEJS_PLAYER_BOTS_LIVING_SHARE);
-  const share = Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : LIVING_SHARE_DEFAULT;
-  return Math.ceil(Math.max(0, Number(roster) || 0) * share);
+  return Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : LIVING_SHARE_DEFAULT;
+}
+function livingFloor(roster = lastRoster) {
+  return Math.ceil(Math.max(0, Number(roster) || 0) * livingShare());
 }
 function autoscale(roster = lastRoster) {
   const env = process.env;

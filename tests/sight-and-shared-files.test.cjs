@@ -207,6 +207,15 @@ test("the living floor is half the roster (never under 500), and the settings st
     process.env.EVEJS_PLAYER_BOTS_MIN_WORKING = "900";
     assert.equal(director._testing.autoscale(5_000).floor, 1_200);
     assert.equal(director._testing.minWorking(5_000), 900);
+    // The dashboard setting (Living floor, % of roster) wins over the share's env default.
+    delete process.env.EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR;
+    delete process.env.EVEJS_PLAYER_BOTS_MIN_WORKING;
+    const savedConfig = director._testing.deps.config;
+    director._testing.deps.config = () => ({ getSettings: () => ({ livingSharePercent: 80 }) });
+    try {
+      assert.equal(director._testing.minWorking(5_000), 4_000);
+      assert.equal(director._testing.autoscale(5_000).floor, 4_000);
+    } finally { director._testing.deps.config = savedConfig; }
   } finally {
     for (const key of keys) { if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; }
   }

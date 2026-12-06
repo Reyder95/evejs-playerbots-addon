@@ -78,8 +78,9 @@ the Windows launcher package adds a fourth number for its own releases.
   would work, pilots outside their play hours or resting from an autoscale
   cut are called in, from the corporations with the smallest share of their
   pilots working first. The autoscale never cuts below it either. It never
-  goes under 500, and is capped by the dashboard's maximum concurrent work.
-  `EVEJS_PLAYER_BOTS_LIVING_SHARE` (0 to 1, default 0.5) changes the share;
+  goes under 500, and is capped by Work slots. Change it on the dashboard:
+  Settings > Work > **Living floor (% of roster)** (default 50). The
+  autoscale's floor replaces Director cap floor while the autoscale is on.
   `EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR` and `EVEJS_PLAYER_BOTS_MIN_WORKING`
   still set fixed numbers. The perf record shows how many were called in.
 - **Review round (Indra's answers, 2026-12-06).**

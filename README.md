@@ -368,6 +368,7 @@ restarts, and win over `.env`. On EVEJS Launcher, values saved under
 | Online rotation | 8 hours | 5 minutes – 7 days |
 | Most bots per system | 30 | 1 – 300 |
 | Work slots | 5,000 | 1 – 5,000 |
+| Living floor (% of roster) | 50 | 0 – 100 (never under 500 pilots, never over Work slots) |
 | Relocations at once | 100 | 1 – 1,000 |
 | PI colony setups at once | 10 | 1 – 500 |
 | Stay within (jumps of HQ) | 5 | 0 – 30 (0 lets pilots roam) |

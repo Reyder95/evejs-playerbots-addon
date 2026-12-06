@@ -635,8 +635,8 @@
     },
     "server/src/services/playerbots/playerBotConfigurationRuntime.js": {
       "baseSha256": null,
-      "sourceSha256": "7d42190090abcb6db8f98b99d9f5c67ffa357ea3e7f682b1766292642246b041",
-      "overlaySha256": "7d42190090abcb6db8f98b99d9f5c67ffa357ea3e7f682b1766292642246b041",
+      "sourceSha256": "82e9c8ac4b9e14eab68b4637fc67be04c15bbeb69a89eebdfcd80311b39b0e98",
+      "overlaySha256": "82e9c8ac4b9e14eab68b4637fc67be04c15bbeb69a89eebdfcd80311b39b0e98",
       "subsystem": "playerbots-core"
     },
     "server/src/services/playerbots/playerBotConnectionScheduleRuntime.js": {
@@ -780,8 +780,8 @@
     "server/src/services/playerbots/playerBotDirectorProcessRuntime.js": {
       "baseSha256": null,
       "subsystem": "playerbots-core",
-      "sourceSha256": "a2e0bf8e23a3d9230a181f91ecdbab32c8e963c2ce8c9b0b98dec5dc65d9ba08",
-      "overlaySha256": "a2e0bf8e23a3d9230a181f91ecdbab32c8e963c2ce8c9b0b98dec5dc65d9ba08"
+      "sourceSha256": "8430416d39eaf76020da94448dfe1cf46cdad88d53c9d097d04549d069226fe4",
+      "overlaySha256": "8430416d39eaf76020da94448dfe1cf46cdad88d53c9d097d04549d069226fe4"
     },
     "server/src/services/playerbots/playerBotDirectorRuntime.js": {
       "baseSha256": null,
@@ -1714,7 +1714,7 @@
     "addons/playerbots/dashboard/js/view-performance.js": "694d2f8d3bcf8e34f46118da2b7282f8551db86b1393a727cb7111c914aeb03d",
     "addons/playerbots/dashboard/js/view-processes.js": "2c3953486005ecc655d311202bb05a1d995314d1b25834e563298d131b21aa1b",
     "addons/playerbots/dashboard/js/view-reputation.js": "9902472a54574887c54db4f7eabd5238138c831343eca0e80edf5aea6ae909e3",
-    "addons/playerbots/dashboard/js/view-settings.js": "05d026599a3335c64151abbaa0fbf80fcecf37e7d41778c015aaaa9d5b7e8d37",
+    "addons/playerbots/dashboard/js/view-settings.js": "a380150e5675f3d4dc95c06a4900685a49b8028e4ccbc12adbdc56b6d78f9c31",
     "addons/playerbots/dashboard/js/view-story.js": "41f2809e987213836829d1096a4533152632028ef9c9745efedfe6d4cbf97e8a",
     "addons/playerbots/dashboard/js/view-world.js": "7abd9234bf1ad5c800b4c5290cab978e3bb174a9fdf35bc3ef70b101d67492f5",
     "addons/playerbots/dashboard/styles.css": "367ec975fced479d9ba692abe4e7851959be9ea61f20205a6e9b6c5f4a45da0c",
