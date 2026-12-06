@@ -93,6 +93,29 @@ test("pilot commands call the runtime and log per corporation", () => {
   assert.equal(commands.runBotCommand([1], "explode").success, false);
 });
 
+test("any pilot can be sent exploring from the dashboard; the trip is the operator's, not the director's", () => {
+  const started = [];
+  const released = [];
+  const bots = [bot({ specialty: "trade" }), bot({ characterID: 2, characterName: "Pilot Two" })];
+  const commands = createDashboardCommands({
+    playerBots: { getBotByCharacterID: (id) => bots.find((entry) => entry.characterID === id) || null },
+    exploration: {
+      chooseExploration: (b, options) => (options.ordered === true && b.characterID === 1 ? { targetSystemID: 30002505, siteStationID: 1, baseStationID: 2 } : null),
+      releaseClaim: (systemID) => released.push(systemID),
+      maxJumps: () => 6,
+    },
+    operations: { startExploration: (name, plan, options) => { started.push([name, plan.targetSystemID, options.autonomous]); return { success: true, message: `${name} is exploring.` }; } },
+    autonomy: { ensureIndustryCycleStep: async () => {} },
+    corpCommands: { appendCommandLog() {} },
+    logger: { warn() {} },
+  });
+  const result = commands.runBotCommand([1, 2], "explore");
+  assert.deepEqual(started, [["Pilot One", 30002505, false]], "a trade pilot goes too, as an operator order");
+  assert.deepEqual(result.results.map((row) => row.success), [true, false]);
+  assert.match(result.results[1].message, /nothing worth exploring within 6 jumps/);
+  assert.deepEqual(released, []);
+});
+
 function memoryStore(initial = {}) {
   let value = initial;
   return () => ({ read: () => ({ ...value }), write: (next) => { value = { ...next }; } });

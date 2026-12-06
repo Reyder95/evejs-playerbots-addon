@@ -5,7 +5,8 @@
 // hourly pass over each corporation. They replace the corporation's founding
 // specialty as what shapes it:
 //   - the job mix: every bot corporation keeps at least one pilot in every
-//     job (trade, industry, planetary, security or piracy, sovereignty) and
+//     job (trade, industry, planetary, security or piracy, sovereignty,
+//     exploration) and
 //     shares the rest by weight, each order adding weight to its jobs
 //     (playerBotCorpMixRuntime);
 //   - the work order: an order's kinds of work come right after a pilot's
@@ -27,7 +28,10 @@ const BRAIN_REVIEW_MS = 60 * 60_000;
 
 // Jobs every bot corporation staffs. "combat" is security for lawful
 // corporations and piracy for pirate ones.
-const JOBS = Object.freeze(["trade", "industry", "planetary", "combat", "sovereignty"]);
+const JOBS = Object.freeze(["trade", "industry", "planetary", "combat", "sovereignty", "exploration"]);
+// Starting weight of each job before orders and priorities add theirs.
+// Exploration is a small trade: a few scouts serve a whole corporation.
+const BASE_WEIGHTS = Object.freeze({ exploration: 0.5 });
 
 const ORDERS = Object.freeze({
   expand: { label: "Expand our borders", jobs: { sovereignty: 2, combat: 1 }, kinds: ["sovereignty", "combat"], priorities: ["sovereignty", "stations"] },
@@ -39,6 +43,7 @@ const ORDERS = Object.freeze({
   raid: { label: "Raid our rivals", jobs: { combat: 2 }, kinds: ["combat"], priorities: ["wars", "patrols"] },
   fleet: { label: "Build up the fleet", jobs: { combat: 1, industry: 1 }, kinds: ["combat", "industry"], priorities: ["ships", "security"] },
   stations: { label: "Build and hold stations", jobs: { industry: 1, sovereignty: 1 }, kinds: ["industry", "sovereignty"], priorities: ["stations"] },
+  explore: { label: "Chart the unknown", jobs: { exploration: 2, industry: 0.5 }, kinds: ["exploration"], priorities: ["exploration"] },
 });
 
 // The order a corporation founded for a specialty starts with.
@@ -48,6 +53,7 @@ const SEED = Object.freeze({
 
 // Words in a free-text order that point to a catalog order.
 const KEYWORDS = Object.freeze([
+  [/explor|wormhole|\bscan|probe|hack|relic|data site|chart/i, "explore"],
   [/border|expan|territor|sov|claim|conquer/i, "expand"],
   [/industr|manufactur|build(?! up the fleet)|produc|refin/i, "industry"],
   [/econom|profit|isk|money|wealth|mine|mining/i, "economy"],
@@ -204,11 +210,12 @@ function priorityIDs(corporationID) {
 const PRIORITY_JOBS = Object.freeze({
   economy: ["trade", "industry", "planetary"], logistics: ["trade"], planetary: ["planetary"], security: ["combat"],
   patrols: ["combat"], wars: ["combat"], sovereignty: ["sovereignty"], stations: ["industry", "sovereignty"], ships: ["combat"],
+  exploration: ["exploration"],
 });
 function jobTargets(corporationID, size, options = {}) {
   const total = Math.max(0, Math.trunc(Number(size) || 0));
   const pirate = (options.specialty || managedSpecialty(corporationID)) === "piracy";
-  const weights = Object.fromEntries(JOBS.map((job) => [job, 1]));
+  const weights = Object.fromEntries(JOBS.map((job) => [job, BASE_WEIGHTS[job] ?? 1]));
   for (const order of options.orders || getOrders(corporationID)) {
     for (const [job, weight] of Object.entries((ORDERS[order.id] || {}).jobs || {})) weights[job] += weight;
   }

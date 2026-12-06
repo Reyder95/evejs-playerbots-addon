@@ -47,7 +47,7 @@ export const NAV = [
 ];
 const TITLES = Object.fromEntries(NAV.map((item) => [item.view, item.label]));
 // Old hashes from earlier dashboards keep working.
-const ALIASES = { help: "guide", docs: "guide", overview: "activity", pilots: "activity", operations: "history", priorities: "corporations", systems: "world", fleet: "fleets", karma: "reputation", alliance: "alliances", grievances: "reputation", wars: "reputation", territory: "world/territory", killboard: "killmails", kills: "killmails", ai: "brain", llm: "brain", chat: "brain", live: "processes", tree: "processes" };
+const ALIASES = { help: "guide", docs: "guide", overview: "activity", pilots: "activity", operations: "history", priorities: "corporations", systems: "world", fleet: "fleets", karma: "reputation", alliance: "alliances", grievances: "reputation", wars: "reputation", territory: "world/territory", wormholes: "world/wormholes", wormhole: "world/wormholes", killboard: "killmails", kills: "killmails", ai: "brain", llm: "brain", chat: "brain", live: "processes", tree: "processes" };
 const TREND_POINTS = 40;
 
 export const store = {

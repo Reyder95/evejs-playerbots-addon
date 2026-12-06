@@ -5,7 +5,7 @@
  * Contributed by Luna.
  *
  *   /bots corp recall [corporationID] [station|structure <id>]
- *   /bots corp work   [corporationID] [auto|mine|pi|director] [trips <n>] [station|structure <id>]
+ *   /bots corp work   [corporationID] [auto|mine|pi|explore|director] [trips <n>] [station|structure <id>]
  *   /bots corp status [corporationID]
  *   /bots corp hq     [corporationID] [list | set <structureOrStationID> | clear]
  *   /bots corp help
@@ -49,7 +49,7 @@ const ORDER_TTL_MS = 6 * 60 * 60 * 1000;
 const STEP_DELAY_MS = 3000;
 const RUNNING_STATUSES = new Set(["active", "holding", "review"]);
 const MINING_MIN_SECURITY = 0.45;
-const MODES = new Set(["auto", "mine", "pi", "director"]);
+const MODES = new Set(["auto", "mine", "pi", "explore", "director"]);
 const COMBAT_SPECIALTIES = new Set(["security", "piracy", "sovereignty"]);
 const LIST_LIMIT = 15;
 
@@ -589,6 +589,7 @@ function planFor(bot, mode) {
   if (mode !== "auto") return mode;
   const specialty = String(bot.specialty || "").toLowerCase();
   if (specialty === "planetary") return "pi";
+  if (specialty === "exploration") return "explore";
   if (COMBAT_SPECIALTIES.has(specialty)) return "director";
   return "mine";
 }
@@ -607,6 +608,15 @@ function startMiningFor(bot, job) {
   return operations.startMining(bot.characterName, job.trips, base);
 }
 
+function startExploringFor(bot) {
+  const exploration = require("./playerBotExplorationRuntime");
+  const plan = exploration.chooseExploration(bot, { ordered: true });
+  if (!plan) return { success: false, message: "nothing worth exploring within range of its base" };
+  const started = state.deps.operations().startExploration(bot.characterName, plan, { autonomous: false });
+  if (!started || !started.success) exploration.releaseClaim(plan.targetSystemID);
+  return started;
+}
+
 function startWorkForBot(bot, job) {
   const operations = state.deps.operations();
   if (hasOperation(operations.getOperation(bot.characterID))) return { status: "already" };
@@ -614,7 +624,9 @@ function startWorkForBot(bot, job) {
   if (plan === "director") return { status: "director" };
   const start = () => (plan === "pi"
     ? operations.startColony(bot.characterName)
-    : startMiningFor(bot, job));
+    : plan === "explore"
+      ? startExploringFor(bot)
+      : startMiningFor(bot, job));
   // Work ordered with /bots corp work takes its output to the HQ unless the
   // corporation turned deposit off.
   let deposit = null;
@@ -726,7 +738,7 @@ function stopTimer() {
 
 const HELP = [
   "/bots corp recall [corporationID] [station|structure <id>] - send every pilot to the corporation HQ, dock and hold them there",
-  "/bots corp work [corporationID] [auto|mine|pi|director] [trips <n>] [station|structure <id>] - release the hold and start mining and PI around the HQ",
+  "/bots corp work [corporationID] [auto|mine|pi|explore|director] [trips <n>] [station|structure <id>] - release the hold and start mining and PI around the HQ",
   "/bots corp status [corporationID] - show where the corporation's pilots are",
   "/bots corp hq [corporationID] [list | set <structureOrStationID> | clear] - show, list or change the HQ the commands above use (set/clear: CEO or staff)",
   "/bots corp deposit [corporationID] [status | on | off | auto | deliveries | hangar <1-7>] - deliver completed mining and PI output to the corporation HQ instead of selling it",
@@ -1064,7 +1076,7 @@ const BOTS_HELP_ADDENDUM = [
   "/bots corp voice [corporationID] set <text> - the corporation's brain guide: how pilots talk to each other and strangers, and how they handle danger (CEO or staff; checked by the chat filter)",
   "/bots corp voice [corporationID] [show | clear | forget] - show the guide and what the brain learned; clear the guide; forget the learned lessons (CEO or staff)",
   "/bots corp recall [corporationID] [station|structure <id>] - stop every pilot's work, send them to the corporation HQ, dock and hold (pause) them there",
-  "/bots corp work [corporationID] [auto|mine|pi|director] [trips <n>] [station|structure <id>] - release the hold, then start work. auto: planetary pilots set up PI, security/piracy/sovereignty pilots go back to the director, everyone else mines",
+  "/bots corp work [corporationID] [auto|mine|pi|explore|director] [trips <n>] [station|structure <id>] - release the hold, then start work. auto: planetary pilots set up PI, explorers explore, security/piracy/sovereignty pilots go back to the director, everyone else mines",
   "/bots corp status [corporationID] - pilots docked at the HQ, held, travelling, working (by operation) and idle, plus recall progress",
   "/bots corp hq [corporationID] - show the corporation's NPC HQ, the saved /bots corp HQ and the one in use",
   "/bots corp hq [corporationID] list - list the corporation's structures with ID, system and whether docking is online",

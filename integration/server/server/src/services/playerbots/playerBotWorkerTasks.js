@@ -13,7 +13,7 @@ const FILETIME_UNIX_EPOCH_OFFSET = 116444736000000000n;
 const RADIUS_DRILL_AREA_MIN = 0.01;
 const RADIUS_DRILL_AREA_MAX = 0.05;
 
-const RANKING_SPECIALTIES = ["all", "trade", "industry", "planetary", "security", "piracy", "sovereignty", "unassigned"];
+const RANKING_SPECIALTIES = ["all", "trade", "industry", "planetary", "security", "piracy", "sovereignty", "exploration", "unassigned"];
 const RANKING_METRICS = ["isk", "kills", "skill-points"];
 const RANKING_VICTIMS = ["pvp", "npc", "structure", "all-confirmed"];
 

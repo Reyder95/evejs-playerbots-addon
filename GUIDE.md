@@ -339,7 +339,7 @@ each profitable job.
 
 Corporations no longer stay with their founding specialty. Every bot
 corporation keeps at least one pilot in every job (trade, industry,
-planetary, security or piracy, sovereignty) and shares the rest by its
+planetary, security or piracy, sovereignty, exploration) and shares the rest by its
 **standing orders** (up to three: set on the Corporations page, or by the
 brain's hourly review, which keeps the ones you set) and priorities. The
 founding specialty seeds the first order. Pilots move a few at a time when
@@ -938,7 +938,7 @@ staff can change the saved HQ.
 
 ```text
 /bots corp recall [corporationID] [station|structure <id>]
-/bots corp work   [corporationID] [auto|mine|pi|director] [trips <n>]
+/bots corp work   [corporationID] [auto|mine|pi|explore|director] [trips <n>]
 /bots corp status [corporationID]
 /bots corp hq     [corporationID] [list | set <structureOrStationID> | clear]
 /bots corp deposit [corporationID] [status | on | off | auto | deliveries | hangar <1-7>]
@@ -1121,6 +1121,87 @@ An HQ nobody can dock at (docking service offline) is no home.
 | Setting | Default | Environment variable |
 | --- | --- | --- |
 | Stay within (jumps of HQ) | 5 | `EVEJS_PLAYER_BOTS_HOME_RANGE_JUMPS` (0 to 30; 0 turns home base off) |
+
+### Explorers and the wormhole map
+
+Exploration is a job inside every bot corporation; there is no exploration
+corporation. It starts at half the weight of the other jobs (about one pilot
+in eleven); the **Chart the unknown** standing order and the **Exploration
+and wormhole mapping** corporation priority (Corporations > a corporation >
+Priorities) add more, and the priority also puts explorers first when the
+director hands out work.
+
+An explorer works from its corporation's industry hub (or its home base). It
+buys two Needlejack filaments for its hold, then picks the most rewarding
+system within range that it can dock in: wormholes its corporation has not
+charted in the last four hours, data and relic sites no bot has hacked in the
+last six, or a stale scan close to base. From there it walks the chain:
+
+1. **Scan every signature.** Anomalies are always found. Each signature
+   resolves per pass with a chance set by Astrometrics and the three
+   Astrometric skills, up to three passes; what is left is reported as
+   unresolved. Every hole found is charted.
+2. **Run the data and relic sites** in that system, container by container,
+   with a chance set by Hacking or Archaeology, Survey and the site's
+   difficulty. Loot is rolled from EveJS's container loot tables.
+3. **Take the next hole** into wormhole space, picked the way a mapper
+   would: a system it has not visited, not through a hole on its last hour or
+   at critical mass, systems the corporation has not scanned lately first.
+   Then repeat.
+4. **Head home** once the haul is worth the return value (25M ISK by
+   reference prices), after eight systems, at the chain depth, after three
+   hours, when no hole is worth taking, or when a hostile shows up. The way
+   home is back through the holes it came in by.
+5. **Drop off the haul** by the corporation's rules for mined ore: its
+   headquarters hangar when it takes deposits, its Industry hangar (division
+   3) when it is building and invention wants datacores, decryptors and relic
+   salvage, and otherwise the market at base.
+
+The sites and wormholes are the server's real ones: a system's sites are
+created when an explorer scans it, the way a player arriving creates them.
+Probing, the jumps and the hacking minigame are resolved on paper while no
+player is near, like gathering. When a player comes into the wormhole system
+an explorer is working, it is put in space at a safe spot 1,500 to 6,000 km
+off a planet, where it can be probed down and caught, and it carries on in
+space through the rest of the chain. Bots never close a site: players can
+still run it.
+
+**Stranded.** If a hole on the way home has collapsed (or is lost to a roll
+weighted by its mass and age), the explorer is stranded on its side of the
+break. It scans for a way out every 15 minutes: any hole to known space will
+do, and a hole its corporation has charted is always found. After two empty
+scans, or at once when a hostile shows up, it activates a filament and lands
+in random null-sec, then flies home. Without a filament it keeps scanning;
+after six hours a corporation scout is assumed to find it a way out.
+
+**The map.** The dashboard's **World > Wormholes** tab shows one
+corporation's chart at a time (the corporation picker at the top right), the
+way a wormhole mapper does:
+
+- the chain map: every system with its class, effect and statics, every hole
+  as a link coloured by mass (reduced, critical), dotted at end of life, thin
+  for frigate holes, dashed once collapsed, and stranded explorers in red;
+- connections: both signature IDs (as the probe scanner shows them), the
+  hole's type and where it leads from that side, the type's lifetime, life
+  and mass as last seen, the largest ship it takes, and who reported it when;
+- systems: region, class or security, effect, statics, and every signature
+  found there with its ID and what it is;
+- stranded explorers: where, since when, scans so far and filaments left.
+
+A hole that collapsed is drawn dashed for two hours; anything not seen for a
+day drops off. Map add-ons can read the same data from
+`GET /v1/map/wormholes?corp=<corporationID>` (without `corp`, every
+corporation merged).
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `EVEJS_PLAYER_BOTS_EXPLORATION` | `1` | `0` turns exploration work off; explorers do their corporation's other work |
+| `EVEJS_PLAYER_BOTS_EXPLORE_MAX_JUMPS` | `6` | How far from base an explorer looks for a system to start from (1 – 20) |
+| `EVEJS_PLAYER_BOTS_EXPLORE_CHAIN_DEPTH` | `4` | How many holes deep into wormhole space an explorer walks (0 – 8) |
+| `EVEJS_PLAYER_BOTS_EXPLORE_MAX_SYSTEMS` | `8` | Systems explored in one trip before heading home (1 – 20) |
+| `EVEJS_PLAYER_BOTS_EXPLORE_RETURN_ISK` | `25000000` | Haul value, at reference prices, that sends an explorer home |
+| `EVEJS_PLAYER_BOTS_EXPLORE_FILAMENTS` | `2` | Needlejack filaments an explorer carries, bought before each trip (0 – 5) |
+| `EVEJS_PLAYER_BOTS_EXPLORE_STRANDING` | `1` | `0` turns stranding by chance off (a hole that really collapsed still strands) |
 
 ### Corporation hangars
 

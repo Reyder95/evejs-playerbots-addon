@@ -113,6 +113,7 @@ function drawerHtml(p) {
     <div class="order-grid">
       ${orderCard("Mine", "ore", "mine", `<label class="muted">Trips <input class="field" style="width:64px" type="number" min="1" max="20" value="1" data-arg="trips"></label><label class="muted">Station <input class="field" style="width:120px" type="number" min="1" placeholder="nearest" data-arg="station"></label>`)}
       ${orderCard("Set up a PI colony", "planet", "colony")}
+      ${orderCard("Explore wormholes", "link", "explore")}
       ${orderCard("Combat patrol", "target", "combat", `<select class="field" data-arg="mode" aria-label="Patrol type"><option value="">By specialty</option><option value="security">Security</option><option value="war">War</option><option value="piracy">Piracy</option><option value="nullsec-conflict">Null-sec conflict</option><option value="gate-camp">Gate camp (HQ)</option></select>`)}
       ${orderCard("Upgrade ship", "upgrade", "upgrade", `<select class="field" data-arg="role" aria-label="Ship role"><option value="">By specialty</option><option value="mining">Mining</option><option value="logistics">Logistics</option><option value="security">Security</option><option value="piracy">Piracy</option><option value="sovereignty">Sovereignty</option><option value="trade">Trade hauler</option></select><label class="muted check"><input type="checkbox" data-arg="force"> Force</label>`)}
     </div>

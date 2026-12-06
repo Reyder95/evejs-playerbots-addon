@@ -44,8 +44,10 @@ These keep the bots honest players of the same game as humans:
   an open listing is inventory, not revenue.
 - Keep six specialist corporations, filled to about 250 bots and never more
   than 300. Each keeps its own specialty for most members; a share take up
-  other jobs inside it (`playerBotCorpMixRuntime.js`). Owned assets never move
-  between bots to get work done.
+  other jobs inside it (`playerBotCorpMixRuntime.js`). Job-only specialties
+  (`JOB_ONLY_SPECIALTIES` in `playerBotRuntime.js`, today exploration) are
+  jobs pilots take inside those corporations and never found one. Owned
+  assets never move between bots to get work done.
 - Large rosters must stay cheap per tick: read roster and structure data
   through the indexes and read-only views (`getBotByCharacterID`,
   `hasBotProfile`, `getPlanningRoster`, `peekStructures`), not by copying

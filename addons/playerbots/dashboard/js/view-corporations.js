@@ -103,7 +103,7 @@ function ordersHtml() {
     </div>
     <div class="subform">
       <button class="btn primary" type="button" data-corp-act="work">${icon("briefcase")}<span>Send to work</span></button>
-      <select class="field" data-corp-arg="mode" aria-label="Work mode">${[["auto", "Auto (by specialty)"], ["mine", "Mine"], ["pi", "PI setup"], ["director", "Hand back to director"]].map(([value, label]) => `<option value="${value}"${value === workMode ? " selected" : ""}>${label}</option>`).join("")}</select>
+      <select class="field" data-corp-arg="mode" aria-label="Work mode">${[["auto", "Auto (by specialty)"], ["mine", "Mine"], ["pi", "PI setup"], ["explore", "Explore wormholes"], ["director", "Hand back to director"]].map(([value, label]) => `<option value="${value}"${value === workMode ? " selected" : ""}>${label}</option>`).join("")}</select>
       <label class="muted">trips <input class="field w-60" type="number" min="1" max="20" value="${esc(workTrips)}" data-corp-arg="trips"></label>
     </div>
     <div class="order-rows">${orders.map((o) => `<div class="strip order-row">
@@ -266,7 +266,7 @@ function prioritiesHtml(options) {
 function selectionActions() {
   const b = (act, iconName, label) => `<button class="btn small" type="button" data-sel="${act}">${icon(iconName, { size: 16 })}<span>${label}</span></button>`;
   return [b("recall", "home", "Recall to HQ"), b("work", "briefcase", "Send to work"), b("pause", "pause", "Pause"), b("resume", "play", "Resume"),
-    b("stop", "stop", "Stop operation"), b("mine", "ore", "Mine"), b("colony", "planet", "PI colony"), b("combat", "target", "Combat patrol"), b("upgrade", "upgrade", "Upgrade ship")].join("");
+    b("stop", "stop", "Stop operation"), b("mine", "ore", "Mine"), b("colony", "planet", "PI colony"), b("explore", "link", "Explore"), b("combat", "target", "Combat patrol"), b("upgrade", "upgrade", "Upgrade ship")].join("");
 }
 
 // ------------------------------------------------------------------ logo
@@ -446,7 +446,7 @@ const drawDetail = coalesce(async (reloadRoster) => {
   if ($("corp-standing")) replaceKeepingFocus($("corp-standing"), standingHtml());
   if ($("corp-skins") && !$("corp-skins").contains(document.activeElement)) $("corp-skins").innerHTML = skinsHtml();
   if ($("corp-hiring") && !$("corp-hiring").contains(document.activeElement)) $("corp-hiring").innerHTML = hiringHtml();
-  replaceKeepingFocus($("corp-roster"), rosterHtml(roster, { specialties: c.specialties || [], selectionActions: selectionActions() }));
+  replaceKeepingFocus($("corp-roster"), rosterHtml(roster, { specialties: [...new Set([...(summary.roster?.specialties || []), ...(c.specialties || [])])].sort(), selectionActions: selectionActions() }));
   $("corp-log").innerHTML = logHtml();
 });
 
@@ -480,7 +480,7 @@ async function runSelection(action) {
       : `Send ${num(ids.length)} selected pilot(s) of ${c.corporationName} to work${modeLabel}? The mode and trips are taken from the Orders panel on the Overview tab.`);
   }
   const args = {};
-  const labels = { pause: "Pause", resume: "Resume", stop: "Stop the current operation of", mine: "Start mining for", colony: "Start PI colony setup for", combat: "Start a combat patrol for", upgrade: "Start a ship upgrade for" };
+  const labels = { pause: "Pause", resume: "Resume", stop: "Stop the current operation of", mine: "Start mining for", colony: "Start PI colony setup for", explore: "Start exploration trips for", combat: "Start a combat patrol for", upgrade: "Start a ship upgrade for" };
   if (ids.length > 5 && !(await confirmDialog("Confirm order", `${labels[action] || action} ${num(ids.length)} pilots?`, "Send order"))) return;
   const result = await botCommand(ids, action, args);
   toast(result.message, result.ok ? "good" : "bad");

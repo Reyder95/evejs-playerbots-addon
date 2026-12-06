@@ -455,7 +455,7 @@ function recallMiners(members, intruder) {
     const presence = deps.space().getBotPresenceInfo(bot);
     if (!presence || !presence.inSpace || positive(presence.solarSystemID) !== intruder.systemID) continue;
     const job = peekBotOperation(bot.characterID);
-    if (!job || !["active", "holding"].includes(job.status) || !["mine", "haul", "sell", "pi-collect", "gather"].includes(job.kind)) continue;
+    if (!job || !["active", "holding"].includes(job.status) || !["mine", "haul", "sell", "pi-collect", "gather", "explore"].includes(job.kind)) continue;
     let armed = false;
     try { armed = armament(bot, deps.space().getActorSpace(bot)).armed; } catch (_) { armed = false; }
     if (armed && job.kind === "mine") continue; // armed miners stand their ground

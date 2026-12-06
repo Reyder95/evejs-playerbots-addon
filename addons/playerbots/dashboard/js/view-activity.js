@@ -153,7 +153,7 @@ const draw = coalesce(async (reloadRoster) => {
   };
   replaceKeepingFocus($("act-roster"), rosterHtml(roster, {
     corporations: summary.corporations || [],
-    specialties: Object.keys(summary.roster?.bySpecialty || {}).sort(),
+    specialties: [...new Set([...(summary.roster?.specialties || []), ...Object.keys(summary.roster?.bySpecialty || {})])].sort(),
     labels,
   }));
 });
