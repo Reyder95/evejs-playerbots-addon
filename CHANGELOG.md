@@ -5,6 +5,10 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **A plain `docker compose` keeps the bots.** The installer sets
+  `COMPOSE_FILE` in `.env` to compose.yaml plus the bots' override (keeping
+  any files already listed), so restarting the server by hand no longer
+  drops the bots' API and leaves the add-on looping on "fetch failed".
 - **Fighters' made job is an escort; corp ship issues throttled.** Security,
   piracy and sovereignty pilots with nothing to do no longer get exploration
   or gathering trips (they were released as off their job at once). A pilot

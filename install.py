@@ -200,6 +200,16 @@ def preflight_compose(target: Path, settings: dict) -> None:
     subprocess.run(command, cwd=target, check=True)
 
 
+def compose_file_value(current: str = "", separator: str = os.pathsep) -> str:
+    """COMPOSE_FILE naming compose.yaml and the bots' override (os.pathsep is
+    what Docker Compose splits on: ';' on Windows, ':' elsewhere)."""
+    files = [entry for entry in current.split(separator) if entry.strip()] or ["compose.yaml"]
+    override = "addons/playerbots/compose.override.yaml"
+    if not any(entry.strip().replace("\\", "/").endswith(override) for entry in files):
+        files.append(override)
+    return separator.join(files)
+
+
 def update_env(path: Path) -> tuple[bool, bool, bool]:
     existed = path.exists()
     original_mode = path.stat().st_mode & 0o777 if existed else None
@@ -207,6 +217,7 @@ def update_env(path: Path) -> tuple[bool, bool, bool]:
     keys = {
         "EVEJS_PLAYER_BOTS_ADDON_TOKEN",
         "EVEJS_PLAYER_BOTS_ADDON_MODE",
+        "COMPOSE_FILE",
     }
     values: dict[str, str] = {}
     for line in lines:
@@ -224,6 +235,11 @@ def update_env(path: Path) -> tuple[bool, bool, bool]:
     mode_created = "EVEJS_PLAYER_BOTS_ADDON_MODE" not in values
     if mode_created:
         values["EVEJS_PLAYER_BOTS_ADDON_MODE"] = "auto"
+    # A plain `docker compose up/restart/down` in this folder includes the
+    # bots' override, so the server is never restarted without the bots' API
+    # (the add-on then loops on "fetch failed"). An existing COMPOSE_FILE is
+    # kept, with the override added to it.
+    values["COMPOSE_FILE"] = compose_file_value(values.get("COMPOSE_FILE", ""))
 
     output = []
     emitted: set[str] = set()
