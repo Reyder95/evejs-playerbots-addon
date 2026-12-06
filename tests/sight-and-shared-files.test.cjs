@@ -133,6 +133,8 @@ test("over the cap, the pilots longest at their jobs stop first and rest; pilots
   assert.deepEqual(pickCuts(entries, options), []);
   const cut = pickCuts(entries, options).map((row) => row.id);
   assert.deepEqual(cut, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+  // Their stops are pending (they still show as working): nobody else is cut for them.
+  assert.deepEqual(pickCuts(entries, options), []);
   assert.equal(isResting(4, options.now + 60_000), true);
   assert.equal(isResting(4, options.now + 31 * 60_000), false);
   resetCuts();

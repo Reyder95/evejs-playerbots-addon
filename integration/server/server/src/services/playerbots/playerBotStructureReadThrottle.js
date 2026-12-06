@@ -132,6 +132,16 @@ function installDockedCountCache(structureState, now, readCharacters) {
   };
 }
 
+const STRUCTURE_SYNC_UNSEEN_MS = 30_000;
+function sceneHasPlayer(scene) {
+  const sessions = scene && scene.sessions;
+  if (!sessions || typeof sessions.values !== "function") return true;
+  for (const session of sessions.values()) {
+    if (session && session._playerBotActor !== true) return true;
+  }
+  return false;
+}
+
 // The space runtime loads after bootstrap, so wait for its scene class.
 function installSceneSyncThrottle(options = {}) {
   if (sceneInstalled) return;
@@ -151,7 +161,11 @@ function installSceneSyncThrottle(options = {}) {
       const tickCall = syncOptions && syncOptions.refresh === false && Object.keys(syncOptions).length === 1;
       if (tickCall) {
         const at = now();
-        if (this._playerbotsStructureSyncAt && at - this._playerbotsStructureSyncAt < STRUCTURE_SYNC_INTERVAL_MS) {
+        // A system with no player in it (only bots) syncs every
+        // STRUCTURE_SYNC_UNSEEN_MS: rebuilding its structures' entities was
+        // 8% of the server's time with ~100 bots in space and nobody looking.
+        const interval = sceneHasPlayer(this) ? STRUCTURE_SYNC_INTERVAL_MS : STRUCTURE_SYNC_UNSEEN_MS;
+        if (this._playerbotsStructureSyncAt && at - this._playerbotsStructureSyncAt < interval) {
           return { added: [], updated: [], throttled: true };
         }
         this._playerbotsStructureSyncAt = at;
@@ -166,4 +180,4 @@ function installSceneSyncThrottle(options = {}) {
   if (timer.unref) timer.unref();
 }
 
-module.exports = { install, MIN_TICK_INTERVAL_MS, STRUCTURE_SYNC_INTERVAL_MS, DOCKED_COUNT_TTL_MS, _testing: { reset: () => { installed = false; sceneInstalled = false; } } };
+module.exports = { install, MIN_TICK_INTERVAL_MS, STRUCTURE_SYNC_INTERVAL_MS, STRUCTURE_SYNC_UNSEEN_MS, sceneHasPlayer, DOCKED_COUNT_TTL_MS, _testing: { reset: () => { installed = false; sceneInstalled = false; } } };

@@ -44,6 +44,14 @@ the Windows launcher package adds a fourth number for its own releases.
   (`EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR`, 100). A CPU profile is now also taken
   when bot steps run over 5 minutes late, and at once when a file named
   `profile-now` is put in `_local/playerbots-perf`.
+- **Space tick (live profile, 2026-12-06).** The space tick was 53% of the
+  server's CPU with ~100 bots in space and no players. EveJS performance now
+  checks tethering distance before access (21%) and reads one system's ESS
+  bank instead of all (5%). Systems with no player in them rebuild their
+  structures' scene entities every 30 s instead of every 4 s (8%).
+- **Autoscale cuts wait for pending stops.** A pilot told to stop stops at
+  its next step; until then it still counts as working, so it is not cut
+  again and no other pilot is cut in its place.
 - **EveJS performance add-on.** The fixes to stock EveJS files now live in
   their own add-on (a separate repository, `evejs-performance`) that the
   installer installs with Playerbots, carried in the package under

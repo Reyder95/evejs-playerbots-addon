@@ -90,14 +90,18 @@ function pickCuts(entries, { cap, humanControlled, protectedIDs, now }) {
   };
   const candidates = entries.filter((entry) => {
     const id = positive(entry.characterID);
-    if (!id || humanControlled.has(id) || protectedIDs.has(id)) return false;
+    // Already told to stop (its stop waits for its next step): not again.
+    if (!id || humanControlled.has(id) || protectedIDs.has(id) || isResting(id, now)) return false;
     const work = entry.work || {};
     // An installed build or a fleet duty finishes first.
     if (entry.source === "cycle" && positive(work.jobID)) return false;
     if (["fleet-duty", "fleet-follow", "fleet-attack"].includes(String(entry.kind))) return false;
     return !nearPlayer(id);
   }).sort((a, b) => started(a) - started(b));
-  const count = Math.min(CUT_PER_TICK, working.size - cap, candidates.length);
+  // Pilots already told to stop still count as working until their stop
+  // lands (at their next step): do not cut others for them.
+  const pending = entries.filter((entry) => isResting(positive(entry.characterID), now)).length;
+  const count = Math.min(CUT_PER_TICK, working.size - pending - cap, candidates.length);
   const out = [];
   for (const entry of candidates.slice(0, Math.max(0, count))) {
     const id = positive(entry.characterID);
