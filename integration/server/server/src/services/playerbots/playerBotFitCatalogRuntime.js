@@ -140,12 +140,13 @@ function rejectFit(hullTypeID, moduleTypeIDs, reason = "") {
   styleCache.clear();
 }
 
-function rungFor(position, tier, role = "security") {
-  const cacheKey = `${position}:${role}`;
+function rungFor(position, tier, role = "security", options = {}) {
+  const cacheKey = `${position}:${role}${options.plain ? ":plain" : ""}`;
   if (planCache.has(cacheKey)) { const cached = planCache.get(cacheKey); return isRejected(cached) ? null : cached; }
   let rung = null;
   try {
-    const record = deps.fitall()[position];
+    const original = deps.fitall()[position];
+    const record = options.plain ? plainRecord(original) : original;
     const planned = record && deps.planner().buildFitPlan(record);
     if (planned && planned.success) {
       const plan = planned.plan;
@@ -157,7 +158,7 @@ function rungFor(position, tier, role = "security") {
           : (weapons >= MIN_WEAPONS && charged) || drones >= MIN_COMBAT_DRONES;
       if (usable) {
         rung = Object.freeze({
-          name: `${plan.shipName} (${String(record.name || "").replace(/^FitALL \| /, "")}, community fit)`,
+          name: `${plan.shipName} (${String(record.name || "").replace(/^FitALL \| /, "")}, community fit${record.plain ? ", plain modules" : ""})`,
           hullTypeID: plan.shipTypeID,
           moduleTypeIDs: plan.moduleTypeIDs,
           droneTypeIDs: plan.droneTypeIDs,
@@ -343,6 +344,58 @@ function plainTech(typeID) {
   const name = typeName(typeID);
   if (!name || SPECIAL_NAME.test(name)) return false;
   return PLAIN_META_GROUPS.has(metaGroupOf(typeID));
+}
+
+// A killmail fit's faction, deadspace and officer modules swapped for the
+// plain module of the same kind (Tech II where there is one, else Tech I):
+// "Pithum A-Type Medium Shield Booster" -> "Medium Shield Booster II". A
+// module with no plain match of the same group stays as it is. Used for the
+// CONCORD ship style (Indra, 2026-12-05): plain fits a corporation can
+// replace, with fewer skills.
+const plainTypeCache = new Map();
+function plainTypeOf(typeID) {
+  const id = positive(typeID);
+  if (!id) return id;
+  if (plainTypeCache.has(id)) return plainTypeCache.get(id);
+  let out = id;
+  try {
+    if (!plainTech(id)) {
+      const registry = deps.registry();
+      const item = registry.resolveItemByTypeID(id) || {};
+      const groupID = Number(item.groupID) || 0;
+      const base = String(item.name || "")
+        .replace(/^[A-Z][\w-]*'s Modified\s+/, "")
+        .replace(/^(Imperial Navy|Federation Navy|Republic Fleet|Caldari Navy|Ammatar Navy|Khanid Navy|Syndicate|Thukker|Sisters|Guristas|Serpentis|Sansha|True Sansha|Blood|Dark Blood|Angel|Domination|Shadow|Dread Guristas|Mordu's|CONCORD|Corpii|Centii|Pithi|Gisti|Coreli|Corelum|Centum|Pithum|Gistum|Corpum|Centus|Pith|Gist|Corpus|Core)\s+/, "")
+        .replace(/^[A-E]-Type\s+/, "")
+        .replace(/\s+(I|II)$/, "")
+        .trim();
+      for (const name of base ? [`${base} II`, `${base} I`, base] : []) {
+        const found = registry.resolveItemByName(name, { exactOnly: true });
+        const candidate = found && found.success === true ? positive(found.match && found.match.typeID) : 0;
+        if (!candidate || candidate === id) continue;
+        if (Number((registry.resolveItemByTypeID(candidate) || {}).groupID) !== groupID || !plainTech(candidate)) continue;
+        out = candidate;
+        break;
+      }
+    }
+  } catch (_) { out = id; }
+  plainTypeCache.set(id, out);
+  if (plainTypeCache.size > 20_000) plainTypeCache.delete(plainTypeCache.keys().next().value);
+  return out;
+}
+function plainRecord(record) {
+  if (!record || !Array.isArray(record.fitData)) return record;
+  let changed = false;
+  const fitData = record.fitData.map((row) => {
+    // Fitted modules (slot flags 11-34) only; drones, charges and cargo stay.
+    const flag = Number(row[1]);
+    if (!(flag >= 11 && flag <= 34)) return row;
+    const plain = plainTypeOf(Number(row[0]));
+    if (plain === Number(row[0])) return row;
+    changed = true;
+    return [plain, ...row.slice(1)];
+  });
+  return changed ? { ...record, fitData, plain: true } : record;
 }
 
 function weaponFamily(rung) {
@@ -554,7 +607,10 @@ function styleSearch(styles, tiers, list, role) {
       if ((perHull.get(entry.shipTypeID) || 0) >= STYLE_FITS_PER_HULL) continue;
       if (!styles.hullMatches(makers, entry.shipTypeID)) continue;
       plannedPerTier.set(tier, (plannedPerTier.get(tier) || 0) + 1);
-      const rung = rungFor(entry.index, tier, fitRole);
+      // CONCORD hulls fly plain modules (the community fits carry officer
+      // and deadspace parts); the original fit when no plain one fits.
+      const rung = (makers.includes("concord") ? rungFor(entry.index, tier, fitRole, { plain: true }) : null) ||
+        rungFor(entry.index, tier, fitRole);
       if (!rung) continue;
       if (role === "logistics" && !rung.moduleTypeIDs.some(isRemoteRepair)) continue;
       const family = role === "logistics" ? "logistics" : WORK_ROLES.has(fitRole) ? "work" : weaponFamily(rung);
@@ -586,11 +642,44 @@ function hullAllowed(bot, role, typeID) {
 // The corporation-style fit for a pilot: options.tier keeps one tier,
 // options.accept and options.canUse filter (price, skills). Pilots of a
 // corporation spread over the style's hulls by their ID.
+// A style's doctrine mix (Indra, 2026-12-05): which share of a corporation's
+// fighters flies which hull. CONCORD: half in Marshals, 35% in Enforcers,
+// 15% in Pacifiers. Each pilot's share is fixed by its ID.
+const STYLE_MIX = Object.freeze({ concord: [["Marshal", 50], ["Enforcer", 35], ["Pacifier", 15]] });
+function mixHull(bot, role) {
+  if (!bot || !["security", "piracy", "sovereignty"].includes(role)) return "";
+  const styles = shipStyles();
+  if (!styles) return "";
+  const list = styles.stylesFor(positive(bot.corporationID), role);
+  const mix = list.map((style) => STYLE_MIX[style]).find(Boolean);
+  if (!mix) return "";
+  let roll = hash(`${bot.characterID}:style-mix`) % 100;
+  for (const [hull, share] of mix) {
+    if (roll < share) return hull;
+    roll -= share;
+  }
+  return mix[mix.length - 1][0];
+}
+function hullName(rung) {
+  return typeName(positive(rung && rung.hullTypeID));
+}
+
 function styledPick(bot, role, options = {}) {
   if (!bot) return null;
   let list = styledRungs(positive(bot.corporationID), role);
+  const wanted = options.tier ? "" : mixHull(bot, role);
+  if (wanted && list.some((rung) => hullName(rung) === wanted)) {
+    // Its share of the mix first; a pilot that cannot fly it yet (skills
+    // still training) flies the biggest it can meanwhile.
+    const mine = pickFrom(list.filter((rung) => hullName(rung) === wanted), bot, options);
+    if (mine) return mine;
+  }
   if (options.tier) list = list.filter((rung) => rung.tier === Number(options.tier));
   if (!list.length) return null;
+  return pickFrom(list, bot, options);
+}
+
+function pickFrom(list, bot, options) {
   const start = hash(`${bot.characterID}:style-fit`) % list.length;
   const tierOrder = [...new Set(list.map((rung) => rung.tier))];
   for (const tier of tierOrder) {
@@ -667,6 +756,9 @@ function fitParts(position) {
 }
 
 module.exports = {
+  mixHull,
+  plainTypeOf,
+  plainRecord,
   listFits,
   fitParts,
   rejectFit,

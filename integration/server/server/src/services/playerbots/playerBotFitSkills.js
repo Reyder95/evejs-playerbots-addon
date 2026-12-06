@@ -118,8 +118,37 @@ const CORE_SUPPORT_GOALS = Object.freeze([
   [3436, 5], // Drones V
 ]);
 
+// A corporation style with a doctrine mix (CONCORD) names the hull a pilot
+// should fly: its injected skill points go to that hull's fit first.
+function styledCurriculum(bot, specialty) {
+  let catalog;
+  try { catalog = require("./playerBotFitCatalogRuntime"); } catch (_) { return null; }
+  if (typeof catalog.mixHull !== "function" || !catalog.mixHull(bot, specialty)) return null;
+  const rung = catalog.styledPick(bot, specialty, {});
+  if (!rung) return null;
+  const key = `styled:${rung.hullTypeID}:${rung.catalogIndex}`;
+  if (curriculumCache.has(key)) return curriculumCache.get(key);
+  const steps = [];
+  const reached = new Map();
+  for (const [skillID, lvl] of [...requiredSkillsRecursive(CORE_SUPPORT_GOALS.map(([id]) => id)), ...CORE_SUPPORT_GOALS,
+    ...requiredSkillsRecursive([rung.hullTypeID, ...(rung.moduleTypeIDs || []), ...(rung.droneTypeIDs || []), ...(rung.fighterTypeIDs || []),
+      ...(rung.fitCargoPlan || []).map((entry) => entry.typeID)])]) {
+    const cur = reached.get(skillID) || 0;
+    for (let stepLvl = cur + 1; stepLvl <= lvl; stepLvl += 1) steps.push([skillID, stepLvl]);
+    if (lvl > cur) reached.set(skillID, lvl);
+  }
+  const frozen = Object.freeze(steps);
+  if (curriculumCache.size > 128) curriculumCache.clear();
+  curriculumCache.set(key, frozen);
+  return frozen;
+}
+
 function getCurriculumForBot(bot, options = {}) {
   const specialty = String(bot && bot.specialty || "mining");
+  if (specialty === "security" || specialty === "piracy") {
+    const styled = styledCurriculum(bot, specialty);
+    if (styled) return styled;
+  }
   const capitalShipsEnabled = Boolean(options.capitalShipsEnabled === true);
   const doctrine = progression.COMBAT_ROLES.includes(specialty) ? progression.doctrineForPilot(bot) : "noncombat";
   const capBranch = capitalShipsEnabled && progression.COMBAT_ROLES.includes(specialty)

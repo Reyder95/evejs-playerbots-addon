@@ -119,8 +119,12 @@ test("a CONCORD security corporation gets real CONCORD community fits, sized int
   const bot = { characterID: 7, corporationID: 98000002 };
   assert.equal(catalog.doctrineRung(bot, "security", 5).hullTypeID, 44996);
   assert.equal(catalog.doctrineRung(bot, "security", 3).hullTypeID, 44995);
-  assert.equal(catalog.pick(bot, "security").hullTypeID, 44996);
-  assert.equal(catalog.pick(bot, "security", { accept: (rung) => rung.hullTypeID !== 44996 }).hullTypeID, 44995, "the pilot's own limits still apply");
+  // Each pilot's share of the CONCORD mix (half Marshals, 35% Enforcers,
+  // 15% Pacifiers) picks its hull; its own limits still apply.
+  const hullOf = { Marshal: 44996, Enforcer: 44995, Pacifier: 44993 };
+  const mine = hullOf[catalog.mixHull(bot, "security")];
+  assert.equal(catalog.pick(bot, "security").hullTypeID, mine);
+  assert.notEqual(catalog.pick(bot, "security", { accept: (rung) => rung.hullTypeID !== mine }).hullTypeID, mine, "the pilot's own limits still apply");
   // Off-style: an Apocalypse fit breaks the style; a CONCORD fit does not.
   assert.equal(catalog.offStyle(bot, "security", { hullTypeID: 642, moduleTypeIDs: [3] }), true);
   assert.equal(catalog.offStyle(bot, "security", rungs[0]), false);
@@ -161,12 +165,12 @@ test("a styled fit is remembered as styled, and off-style pilots only switch to 
   const gm = read("playerBotGmOutfitRuntime.js");
   // Off-style fits are replaced only when a styled fit is to hand; otherwise
   // kept. Another maker's hull is never kept or restocked.
-  assert.match(gm, /if \(current && !offMaker && \(!offStyle \|\| !styled\)\) \{/);
+  assert.match(gm, /if \(current && !offMaker && !offMix && \(!offStyle \|\| !styled\)\) \{/);
   assert.match(gm, /hullAllowed\(bot, role, rung\.hullTypeID\)\) return null;/);
   assert.match(operations, /if \(options\.ignoreStyle !== true && Number\(character\.stationID \|\| character\.structureID\) > 0 &&\s+typeof styleAllowsHull === "function" && !styleAllowsHull\(bot, role, character\.shipTypeID\) &&\s+offMakerSwitchDue\(bot\)\) return false;/);
   assert.match(operations, /\.filter\(\(\{ item \}\) => styleAllowsHull\(bot, role, item\.typeID\)\)/);
   assert.match(operations, /return doctrineStep\(bot, role, 0, false, \{ maxTier: 5, styledOnly: true \}\);/);
-  assert.match(gm, /const styled = typeof deps\.catalog\(\)\.styledPick === "function" \? deps\.catalog\(\)\.styledPick\(bot, role, \{ accept \}\) : null;/);
+  assert.match(gm, /const styled = typeof deps\.catalog\(\)\.styledPick === "function" \? deps\.catalog\(\)\.styledPick\(bot, role, \{ accept: acceptStyled \}\) : null;/);
   assert.match(gm, /fit = styled;/);
 });
 
@@ -241,4 +245,51 @@ test("pilots already in another maker's hull switch over a day, each in its own 
   const half = due(start + 12 * 3_600_000);
   assert.ok(half > 60 && half < 140, `about half after 12 h (${half})`);
   assert.equal(due(start + 24 * 3_600_000), 200, "everyone within a day");
+});
+
+test("a CONCORD-style corporation's fighters split half Marshals, 35% Enforcers, 15% Pacifiers; a pilot without the skills flies what it can meanwhile", () => {
+  setup();
+  setupCatalog();
+  styles.setStyles(98000002, "combat", ["concord"], { source: "user" });
+  const counts = { Marshal: 0, Enforcer: 0, Pacifier: 0 };
+  for (let id = 1; id <= 1_000; id += 1) counts[catalog.mixHull({ characterID: id, corporationID: 98000002 }, "security")] += 1;
+  assert.ok(counts.Marshal > 430 && counts.Marshal < 570, JSON.stringify(counts));
+  assert.ok(counts.Enforcer > 290 && counts.Enforcer < 410, JSON.stringify(counts));
+  assert.ok(counts.Pacifier > 100 && counts.Pacifier < 200, JSON.stringify(counts));
+  const marshalPilot = [...Array(200).keys()].map((i) => ({ characterID: i + 1, corporationID: 98000002 }))
+    .find((bot) => catalog.mixHull(bot, "security") === "Marshal");
+  assert.equal(catalog.styledPick(marshalPilot, "security").hullTypeID, 44996);
+  // Not trained for the Marshal yet: the biggest CONCORD hull it can fly.
+  const fallback = catalog.styledPick(marshalPilot, "security", { canUse: (rung) => rung.hullTypeID !== 44996 });
+  assert.ok(fallback && fallback.hullTypeID !== 44996);
+  // Other styles have no mix.
+  styles.setStyles(98000003, "combat", ["caldari"], { source: "user" });
+  assert.equal(catalog.mixHull({ characterID: 5, corporationID: 98000003 }, "security"), "");
+});
+
+test("plain modules: faction, deadspace and officer parts become the Tech II of the same kind", () => {
+  setupCatalog();
+  const types = {
+    100: { name: "Pithum A-Type Medium Shield Booster", groupID: 40, metaGroupID: 6 },
+    101: { name: "Medium Shield Booster II", groupID: 40, metaGroupID: 2 },
+    102: { name: "Estamel's Modified Shield Boost Amplifier", groupID: 338, metaGroupID: 5 },
+    103: { name: "Shield Boost Amplifier II", groupID: 338, metaGroupID: 2 },
+    104: { name: "Republic Fleet Large Shield Extender", groupID: 38, metaGroupID: 4 },
+    105: { name: "Large Shield Extender I", groupID: 38, metaGroupID: 1 },
+    106: { name: "Shadow Serpentis Warp Disruptor", groupID: 52, metaGroupID: 5 },
+  };
+  const byName = new Map(Object.entries(types).map(([id, row]) => [row.name, Number(id)]));
+  const deps = catalog._testing.deps;
+  deps.registry = () => ({
+    resolveItemByTypeID: (typeID) => types[typeID] || null,
+    resolveItemByName: (name) => (byName.has(name) ? { success: true, match: { typeID: byName.get(name) } } : { success: false }),
+  });
+  deps.fittingRuntime = () => ({ getTypeAttributeValue: (typeID, name) => (name === "metaGroupID" ? (types[typeID] || {}).metaGroupID || 0 : 0) });
+  assert.equal(catalog.plainTypeOf(100), 101);
+  assert.equal(catalog.plainTypeOf(102), 103);
+  assert.equal(catalog.plainTypeOf(104), 105, "no Tech II: Tech I");
+  assert.equal(catalog.plainTypeOf(106), 106, "no plain match: kept");
+  const record = catalog.plainRecord({ name: "x", fitData: [[100, 19, 1], [102, 12, 1], [101, 5, 50]] });
+  assert.equal(record.plain, true);
+  assert.deepEqual(record.fitData, [[101, 19, 1], [103, 12, 1], [101, 5, 50]]);
 });

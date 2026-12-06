@@ -49,6 +49,23 @@ the Windows launcher package adds a fourth number for its own releases.
   checks tethering distance before access (21%) and reads one system's ESS
   bank instead of all (5%). Systems with no player in them rebuild their
   structures' scene entities every 30 s instead of every 4 s (8%).
+- **CONCORD corporations fly Marshals** (Indra, 2026-12-05). Their pilots
+  had never got one: a Marshal needs Black Ops (itself on a Battleship V),
+  the catalog's Marshal fits carry officer and deadspace modules over the
+  GM budget, and CONCORD hulls are not on the market.
+  - *Doctrine mix:* half of a CONCORD-style corporation's fighters fly
+    Marshals, 35% Enforcers, 15% Pacifiers (by pilot). A pilot not yet
+    trained for its hull flies the biggest CONCORD hull it can meanwhile.
+  - *Plain fits:* CONCORD fits swap faction, deadspace and officer modules
+    for the Tech II (else Tech I) module of the same kind; the original fit
+    is used only when no plain one fits the hull.
+  - *GM assistance on:* the pilot gets its hull, fit and every skill they
+    need at once (the hull is not held to the GM budget, its parts are), and
+    a pilot in the wrong CONCORD hull for its share is moved to the right
+    one.
+  - *GM assistance off:* the pilot's bought skill injectors go to its
+    CONCORD hull's skills first; the hull itself still has to come from
+    someone selling it.
 - **Startup "database is locked".** A startup save took 32 s, longer than
   EveJS's 30 s wait for the database, so the scheduler failed to start and
   the server stopped. The server now waits up to 180 s
