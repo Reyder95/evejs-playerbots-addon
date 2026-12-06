@@ -616,6 +616,10 @@ function buildDockedGuestIndex(bots) {
   for (const bot of bots) {
     const id = normalizePositiveID(bot && bot.characterID);
     if (!id || registeredActors.has(id)) continue;
+    // Out at its work site on paper: not a guest of the station.
+    let operation = null;
+    try { operation = require("./playerBotOperationRuntime").peekOperation(id); } catch (_) { operation = null; }
+    if (operation && sight().onPaperInSpace(operation)) continue;
     const record = readCharacterRecord(id) || {};
     const stationID = normalizePositiveID(record.stationID);
     const structureID = normalizePositiveID(record.structureID);

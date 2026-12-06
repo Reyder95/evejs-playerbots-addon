@@ -5,6 +5,13 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **Undocked trades work in space on paper.** Pilots mining, patrolling,
+  flying mission sites, gathering, collecting PI or doing sov work out of
+  sight are out at their work site, not station guests. **Sov captures run
+  on paper** out of sight through the game's capture authorities (warm-up,
+  scoring, a strontium per five-minute cycle, the system's capture ticked
+  each minute); about 50 sov pilots used to sit "scoring" doing nothing. A
+  player within a jump stops the paper link and the pilot flies it live.
 - **The floor holds as a working count.** Below the living floor the
   director no longer slows down for lag or slow batches: the missing pilots
   are sent to work within 10 minutes (paced on the whole floor). Pilots out

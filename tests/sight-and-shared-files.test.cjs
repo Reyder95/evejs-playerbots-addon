@@ -220,3 +220,19 @@ test("the living floor is half the roster (never under 500), and the settings st
     for (const key of keys) { if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; }
   }
 });
+
+test("pilots working on paper in space are not station guests; docked trades are", () => {
+  const sightRuntime = require(path.join(repo, "integration/server/server/src/services/playerbots/playerBotSightRuntime.js"));
+  const paper = [
+    { kind: "mine", stage: "sim-mining", simTrip: { endsAt: 1 } },
+    { kind: "combat", stage: "sim-patrol" },
+    { kind: "agent-mission", stage: "site", simSite: { endsAt: 1 } },
+    { kind: "gather", stage: "work" },
+    { kind: "pi-collect", stage: "paper-collect" },
+    { kind: "sovereignty", stage: "paper-scoring" },
+  ];
+  for (const operation of paper) assert.equal(sightRuntime.onPaperInSpace(operation), true, JSON.stringify(operation));
+  for (const operation of [{ kind: "sell", stage: "sell" }, { kind: "industry-chain", stage: "build" }, { kind: "mine", stage: "unload" }, null]) {
+    assert.equal(sightRuntime.onPaperInSpace(operation), false, JSON.stringify(operation));
+  }
+});

@@ -575,7 +575,15 @@ returns what a live trip returns, on average: ore for its hold at its lasers'
 rate, or a replay of a recent live patrol's kills, bounty and loot. Live trips
 keep calibrating it. The trip then continues through the normal docked steps.
 A player arriving ends the trip early with its share; the next one is flown
-live. `EVEJS_PLAYER_BOTS_OFFLINE_SIM=0` turns it off. "Nearby" uses
+live.
+
+Trades that work in space do it on paper out of sight and count as undocked
+(station guest lists leave them out): mining, security patrols and mission
+sites, gathering, PI pickups and sovereignty. Sovereignty pilots run their
+Entosis capture through the game's own capture rules without a loaded
+system (warm-up, scoring, one strontium per five-minute cycle); a player
+coming within a jump stops the paper link, the progress stays, and the pilot
+flies the rest live. Sellers and builders work docked. `EVEJS_PLAYER_BOTS_OFFLINE_SIM=0` turns it off. "Nearby" uses
 `EVEJS_PLAYER_BOTS_QUIET_BUFFER_JUMPS`.
 
 Out of sight, a bot-led fleet works on paper together (the FC's trip is

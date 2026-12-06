@@ -159,9 +159,23 @@ function dataStepMs() {
   return Math.round(DATA_STEP_MIN_MS + share * (DATA_STEP_MAX_MS - DATA_STEP_MIN_MS));
 }
 
+// A pilot working on paper in space (out of sight): a mining trip, a
+// security patrol, a mission site, a gathering run, a PI pickup or a sov
+// capture. Its record still says docked, but it is out at its work site:
+// station guest lists leave it out (Indra, 2026-12-06: working means
+// undocked for the trades that work in space). Local still lists it.
+const PAPER_STAGES = new Set(["sim-mining", "sim-patrol", "paper-collect", "paper-scoring"]);
+function onPaperInSpace(operation) {
+  if (!operation || typeof operation !== "object") return false;
+  if (operation.simTrip || operation.simSite || operation.simCollect || operation.paperInSpace === true) return true;
+  if (PAPER_STAGES.has(String(operation.stage || ""))) return true;
+  return operation.kind === "gather" && operation.stage === "work";
+}
+
 function reset() { playersCache = null; fleetCache = null; pins.clear(); }
 
 module.exports = {
+  onPaperInSpace,
   enabled, playerArea, pin, pinnedIDs, isPinned, needsSession, isDockedPilot, dataStepMs, playerFleetBotIDs,
   PIN_MS, DATA_STEP_MIN_MS, DATA_STEP_MAX_MS,
   _testing: { deps, pins, reset },
