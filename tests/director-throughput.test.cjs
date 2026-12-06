@@ -23,11 +23,28 @@ test("director: a batch that spent its time waiting does not throttle the next",
   assert.ok(ids.length >= 16, `planned ${ids.length}`);
 });
 
-test("director: server lag halves the batch, never below 10", () => {
+test("director: above the floor, server lag halves the batch, never below 10", () => {
   const planner = createPlanner({ random: () => 0.5 });
-  const calm = createPlanner({ random: () => 0.5 }).plan(snapshot()).length;
-  const busy = planner.plan(snapshot({ load: { eventLoopP95Ms: 5_000 } })).length;
+  const calm = createPlanner({ random: () => 0.5 }).plan(snapshot({ working: 1000 })).length;
+  const busy = planner.plan(snapshot({ working: 1000, load: { eventLoopP95Ms: 5_000 } })).length;
   assert.ok(busy <= Math.ceil(calm / 2) && busy >= 10, `calm ${calm} busy ${busy}`);
+});
+
+test("director: below the floor, lag does not throttle and the shortfall fills within 10 minutes", () => {
+  const auto = { enabled: true, lagMs: 100, latenessMs: 60_000, floor: 2514 };
+  const planner = createPlanner({ random: () => 0.5 });
+  let working = 236;
+  let ticks = 0;
+  const idle = Array.from({ length: 3000 }, (_, i) => ({ id: i + 1, specialty: "mining", corporationID: 10 }));
+  while (working < 2514 && ticks < 200) {
+    ticks += 1;
+    const ids = planner.plan(snapshot({ now: 1_000_000 + ticks * 5_000, working, idle: idle.slice(working),
+      autoscale: auto, load: { eventLoopP95Ms: 8_000 }, lastBatchMs: 90_000 }));
+    working += ids.length;
+  }
+  assert.ok(working >= 2514, `working ${working} after ${ticks} ticks`);
+  assert.ok(ticks * 5 <= 10 * 60 + 5, `filled in ${ticks * 5} s`);
+  assert.ok(planner.status().floorShortfall >= 0);
 });
 
 test("director: the corporation with fewer pilots working goes first", () => {

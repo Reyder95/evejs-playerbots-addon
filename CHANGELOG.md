@@ -5,6 +5,18 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **The floor holds as a working count.** Below the living floor the
+  director no longer slows down for lag or slow batches: the missing pilots
+  are sent to work within 10 minutes (paced on the whole floor). Pilots out
+  of sight work on paper, so this costs little; lag still trims the cap above
+  the floor. The perf record shows `floorShortfall`.
+- **Memory leak fixed** (from the CPU/PG check, 5 Dec): the fit and skill
+  checks kept the game's skill maps, which the game replaces whenever any
+  pilot's skills change; 5 GB in 11 hours starved the server. They keep a
+  fingerprint of the pilot's skills now.
+- **Missions are cheap again** (evejs-performance): each character's
+  mission state is checked once, a read no longer rewrites the table, and a
+  change copies only that character.
 - **Bots train their skills through the skill queue** (kroryan PR #46 by
   GerritVK, merged 6 Dec; details further down). Merge fix: the skill trim
   in provisioning keeps every skill a pilot is training or plans to train,

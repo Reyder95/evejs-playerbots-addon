@@ -280,6 +280,13 @@
       "overlaySha256": "daa5a026ea337664d19df554a9f981f308d8fa1a84e2c26934d18477d1573f14",
       "subsystem": "economy-authorities"
     },
+    "server/src/services/agent/missionRuntimeState.js": {
+      "baseSha256": "a147b68dd9f2ceda05d231272a85b9efb5d6971b288c357493ea886537dec4eb",
+      "subsystem": "platform",
+      "sourceSha256": "2afccd45a31fff2efd5f1d25a552b952f3ef32adec323335fcc47484a37a5112",
+      "overlaySha256": "2afccd45a31fff2efd5f1d25a552b952f3ef32adec323335fcc47484a37a5112",
+      "owner": "evejs-performance"
+    },
     "server/src/services/character/charService.js": {
       "baseSha256": "ea6eb3d53d7d4e3a76e4ff760de6995a523b7e1054fb47220dd77772bb3d9fe2",
       "sourceSha256": "344e3ce3bb269047ee765c6a9800a4554bd66cdec4942541b001bb170639234f",
@@ -768,8 +775,8 @@
     "server/src/services/playerbots/playerBotDirectorPlanner.js": {
       "baseSha256": null,
       "subsystem": "playerbots-core",
-      "sourceSha256": "cee79bc81f53e91b70ff6fd14dcb047c6b783349cd87a05ebc67e8347cef4448",
-      "overlaySha256": "cee79bc81f53e91b70ff6fd14dcb047c6b783349cd87a05ebc67e8347cef4448"
+      "sourceSha256": "e0d5bd49fc64efbbc03f2769ad39639fb67bb0c5d2e2f6e8b67a404ca6eaf230",
+      "overlaySha256": "e0d5bd49fc64efbbc03f2769ad39639fb67bb0c5d2e2f6e8b67a404ca6eaf230"
     },
     "server/src/services/playerbots/playerBotDirectorProcess.worker.js": {
       "baseSha256": null,

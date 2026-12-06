@@ -22,6 +22,9 @@ const MIN_PER_TICK = 10;
 // Up to 1,440 jobs a minute (25,000 pilots within the 15-minute fill); a slow
 // last batch halves the next one.
 const MAX_PER_TICK = 120;
+// Below the floor, the missing pilots are sent to work within this time
+// whatever the lag (Indra, 2026-12-06: make SURE the floor holds).
+const FLOOR_FILL_SECONDS = 10 * 60;
 const BASE_RETRY_MS = 90_000;
 const MAX_RETRY_MS = 30 * 60_000;
 const SKIP_RETRY_MS = 30_000;
@@ -53,6 +56,7 @@ function createPlanner(options = {}) {
   let lastScale = null;
   let lastSnapshot = null;
   let lastPlan = { at: 0, size: 0, perTick: 0 };
+  let lastFloor = 0;
   let ticks = 0;
 
   function entry(id) {
@@ -77,6 +81,7 @@ function createPlanner(options = {}) {
     // server keeps up with.
     const autoFloor = snapshot.autoscale && snapshot.autoscale.enabled ? positive(snapshot.autoscale.floor) : 0;
     const floor = Math.min(maxOnline, autoFloor || positive(snapshot.capFloor) || MIN_CAP);
+    lastFloor = floor;
     const auto = snapshot.autoscale && snapshot.autoscale.enabled ? snapshot.autoscale : null;
     if (ticks % CAP_EVERY === 0) {
       if (auto) {
@@ -166,7 +171,16 @@ function createPlanner(options = {}) {
     if (lag > lagHigh) perTick = Math.min(perTick, Math.max(MIN_PER_TICK, Math.floor(perTick / 2)));
     const lastMs = Number(snapshot.lastBatchMs) || 0;
     if (lastMs > 60_000) perTick = Math.min(perTick, Math.max(MIN_PER_TICK, Math.floor(perTick / 2)));
-    lastPlan = { at: now, size: 0, perTick, headroom, ready: ready.length };
+    // The floor holds: below it, the lag throttles above do not apply and the
+    // shortfall is filled within FLOOR_FILL_SECONDS. Pilots out of sight work
+    // on paper, so this costs little; the CPU limit is the cap above the floor.
+    const shortfall = Math.max(0, Math.min(lastFloor, limit) - positive(snapshot.working));
+    if (shortfall > 0) {
+      // Paced on the whole floor, so the last pilots come as fast as the first.
+      const floorPace = Math.ceil(Math.min(lastFloor, limit) / Math.max(1, FLOOR_FILL_SECONDS / tickSeconds));
+      perTick = Math.min(ready.length, MAX_PER_TICK, Math.max(perTick, MIN_PER_TICK, Math.min(shortfall, floorPace)));
+    }
+    lastPlan = { at: now, size: 0, perTick, headroom, ready: ready.length, shortfall };
     if (perTick <= 0) return [];
 
     const chosen = [];
@@ -291,6 +305,7 @@ function createPlanner(options = {}) {
       readyIdle: lastPlan.ready || 0,
       headroom: lastPlan.headroom || 0,
       lastPlanSize: lastPlan.size || 0,
+      floorShortfall: lastPlan.shortfall || 0,
       inFlight: inFlight.size,
       urgent: urgent.size,
       backingOff,
