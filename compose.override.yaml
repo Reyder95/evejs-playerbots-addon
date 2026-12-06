@@ -13,6 +13,10 @@ services:
       # A large world (thousands of pilots) can take longer than 30 s to recover
       # its save journal at startup; a short lease then expires and it crashes.
       EVEJS_PERSISTENCE_OWNER_LEASE_MS: ${EVEJS_PERSISTENCE_OWNER_LEASE_MS:-900000}
+      # How long a database write waits for another one to finish. EveJS
+      # waits 30 s; a large world's startup save took 32 s once, the
+      # scheduler gave up with "database is locked" and the server stopped.
+      EVEJS_GAMESTORE_BUSY_TIMEOUT_MS: ${EVEJS_GAMESTORE_BUSY_TIMEOUT_MS:-180000}
       EVEJS_PLAYER_BOTS_TARGET: ${EVEJS_PLAYER_BOTS_TARGET:-500}
       EVEJS_PLAYER_BOTS_ROSTER_CEILING: ${EVEJS_PLAYER_BOTS_ROSTER_CEILING:-1500}
       EVEJS_PLAYER_BOTS_ROSTER_SEED_ENABLED: ${EVEJS_PLAYER_BOTS_ROSTER_SEED_ENABLED:-1}

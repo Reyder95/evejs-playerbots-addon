@@ -49,6 +49,10 @@ the Windows launcher package adds a fourth number for its own releases.
   checks tethering distance before access (21%) and reads one system's ESS
   bank instead of all (5%). Systems with no player in them rebuild their
   structures' scene entities every 30 s instead of every 4 s (8%).
+- **Startup "database is locked".** A startup save took 32 s, longer than
+  EveJS's 30 s wait for the database, so the scheduler failed to start and
+  the server stopped. The server now waits up to 180 s
+  (`EVEJS_GAMESTORE_BUSY_TIMEOUT_MS`).
 - **Autoscale cuts wait for pending stops.** A pilot told to stop stops at
   its next step; until then it still counts as working, so it is not cut
   again and no other pilot is cut in its place.
