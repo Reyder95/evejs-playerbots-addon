@@ -31,14 +31,6 @@ ship and item, and the add-on only decides what each bot does next.
   <img src="docs/assets/screenshots/activity.png" alt="The dashboard's Activity page: pilots online, working and in space, and what they are doing" width="92%">
 </p>
 
-> [!NOTE]
-> **What this repository is, for now.** `eveC-playerbots-addon` holds the
-> **live, working version** of the Playerbots add-on: the JavaScript code
-> running on Luna's (@ubermidas) EveJS 261130.2 server today, published as it
-> is. It stays that way **until the conversion to C starts**; from then on this
-> repository becomes the home of the C version. Until then, treat everything
-> here as the current EveJS add-on, not as a C port.
-
 > [!IMPORTANT]
 > **Install with Docker.** Docker Compose is the only suggested way to install
 > this version. The EVEJS Launcher / native Windows route is still here but is
