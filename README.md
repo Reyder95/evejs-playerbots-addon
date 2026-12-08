@@ -1,23 +1,172 @@
-# EveJS Playerbots
+<p align="center">
+  <img src="docs/assets/banner.svg" alt="EveJS Playerbots: a living population for your EveJS server" width="100%">
+</p>
 
-> **What this repository is, for now.** `eveC-playerbots-addon` currently holds
-> the **live, working version** of the Playerbots add-on: the JavaScript code
+<p align="center">
+  <img alt="EveJS 261130.2" src="https://img.shields.io/badge/EveJS-261130.2-4fc3ff?style=for-the-badge">
+  <img alt="Docker Compose" src="https://img.shields.io/badge/install-Docker%20Compose-2496ED?style=for-the-badge&logo=docker&logoColor=white">
+  <img alt="Windows native: semi-supported" src="https://img.shields.io/badge/Windows%20native-semi--supported-lightgrey?style=for-the-badge&logo=windows&logoColor=white">
+  <img alt="License AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-6a3fb5?style=for-the-badge">
+</p>
+
+<p align="center">
+  <a href="#new-here-start-here"><b>New here? Start here</b></a> ·
+  <a href="#install-or-update-docker">Install</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#what-the-bots-do">What the bots do</a> ·
+  <a href="#the-dashboard">Dashboard</a> ·
+  <a href="#chat-commands">Chat commands</a> ·
+  <a href="#settings">Settings</a> ·
+  <a href="#reporting-problems">Report a problem</a>
+</p>
+
+**Playerbots fills your EveJS server with real characters who play the game on
+their own.** They live in their own corporations, mine, build, trade, run
+planetary colonies, patrol, fight wars, claim space and talk in Local, and they
+join your corporation or fleet and fly with you when you ask. You run it next
+to your EveJS server; the server stays in charge of every character, wallet,
+ship and item, and the add-on only decides what each bot does next.
+
+<p align="center">
+  <img src="docs/assets/screenshots/activity.png" alt="The dashboard's Activity page: pilots online, working and in space, and what they are doing" width="92%">
+</p>
+
+> [!NOTE]
+> **What this repository is, for now.** `eveC-playerbots-addon` holds the
+> **live, working version** of the Playerbots add-on: the JavaScript code
 > running on Luna's (@ubermidas) EveJS 261130.2 server today, published as it
 > is. It stays that way **until the conversion to C starts**; from then on this
-> repository becomes the home of the C version. Until that happens, treat
-> everything here as the current EveJS add-on, not as a C port.
->
-> Much of the newest work (hiring, trade deals, moon mining, ship SKINs, the
-> memory relief) is fresh from the live server and still being proven in play.
-> For the love of the Emperor, please open an issue on GitHub if something is
-> not working as intended, rather than reporting it in Discord.
->
-> **Install with Docker.** Docker Compose is the only suggested way to install
-> this version. The EVEJS Launcher / native Windows route is still in the
-> repository but is **not really supported** here: it is not what the live
-> server runs and it is not tested with each change.
+> repository becomes the home of the C version. Until then, treat everything
+> here as the current EveJS add-on, not as a C port.
 
-## Install or update in three commands (Docker)
+> [!IMPORTANT]
+> **Install with Docker.** Docker Compose is the only suggested way to install
+> this version. The EVEJS Launcher / native Windows route is still here but is
+> **not really supported**: it is not what the live server runs and it is not
+> tested with each change.
+
+| | |
+| --- | --- |
+| **Version** | 0.2.152 (native package 0.2.152.19), experimental test build |
+| **Works with** | EveJS `261130.2` with Docker Compose. May work natively with EVEJS Launcher 1.0.91+ or `StartServer.bat`, without support |
+| **Dashboard** | `http://127.0.0.1:8080` on the server machine |
+| **License** | AGPL-3.0-only |
+
+---
+
+## New here? Start here
+
+Never run a server add-on before? This section is for you. It takes about an
+hour, most of it waiting. If a step goes wrong, stop there and look at
+[When something looks wrong](#when-something-looks-wrong).
+
+### What you are about to get
+
+- **Hundreds to thousands of AI pilots** in your EveJS universe, each with a
+  job (mining, security, hauling, industry, trade, planetary, piracy or
+  sovereignty) and a corporation.
+- **A dashboard** in your web browser where you watch them and give orders.
+- **Nothing changes in your own game** except that the universe is busy: Local
+  has people in it, belts have miners, gates have campers, markets move.
+
+### What you need first
+
+| ✔ | What | Why | Where to get it |
+| :-: | --- | --- | --- |
+| ☐ | **EveJS 261130.2**, already working with Docker | Playerbots is an add-on for it; it does nothing on its own | EveJS's own setup (`doc/SETUP.md` in EveJS), or the [EveJS Discord](https://discord.gg/qrdfam8Mz) |
+| ☐ | **Docker Desktop** (Windows/Mac) or Docker with Compose v2 (Linux) | EveJS and the bots run in it | [docker.com](https://www.docker.com/products/docker-desktop/) |
+| ☐ | **Python 3.10 or newer** | Runs the installer | [python.org](https://www.python.org/downloads/) (on Windows, tick **Add python.exe to PATH**) |
+| ☐ | **Git** | Downloads this add-on and its updates | [git-scm.com](https://git-scm.com/downloads) |
+| ☐ | **16 GB of memory** (32 GB for thousands of bots) | Every bot is a real character the server keeps in memory | |
+
+> [!TIP]
+> Not sure EveJS works? Start it the way you normally do and log in with the
+> EVE client first. Fix that before adding bots: Playerbots can't fix an
+> EveJS setup that doesn't start.
+
+### Install in five steps
+
+**1. Open a terminal.** On Windows: press <kbd>Win</kbd>, type
+`powershell`, press <kbd>Enter</kbd>. On Mac or Linux: open Terminal.
+
+**2. Download the add-on.** Copy, paste, <kbd>Enter</kbd>:
+
+```sh
+git clone https://github.com/kroryan/eveC-playerbots-addon
+cd eveC-playerbots-addon
+```
+
+**3. Run the installer** with the path to your EveJS folder (the one with
+`compose.yaml` in it). Windows example:
+
+```powershell
+python install.py C:\EVE\evejs-261130.2 --start
+```
+
+Mac or Linux example:
+
+```sh
+python3 install.py ~/evejs --start
+```
+
+The installer checks your EveJS version and every file before it changes
+anything, backs up what it replaces, and never touches your game database.
+Then it rebuilds EveJS (**20 to 30 minutes**: let it run, even if it looks
+stuck) and starts everything.
+
+**4. Open the dashboard.** When the installer says it is done, open
+**<http://127.0.0.1:8080>** in your browser on the same computer.
+
+**5. Wait.** Really. The first pilots appear within minutes, but bots take
+**about an hour** to look busy and **up to a day** to settle into a full
+economy. Every restart starts the clock again. Have a coffee.
+
+### What normal looks like
+
+| After | You should see |
+| --- | --- |
+| 5 minutes | The dashboard opens. The pilot count starts climbing a few at a time. |
+| 30 minutes | Pilots on the Activity page say what they are doing: travelling, upgrading ships, running missions. |
+| 1 hour | Most online pilots are working. Local in busy systems has bots in it, and some talk. |
+| 1 day | Corporations have headquarters, fleets, markets and wars of their own. |
+
+### Everyday use
+
+- **Start, stop, update:** see [Running it](#running-it). On Windows, the
+  helpers in `tools/playerbots/windows-helpers` do it with a double-click:
+  `StartPlayerbots.bat`, `RebuildPlayerbots.bat` (after an update),
+  `FastRebuild.bat` (brain or dashboard changes, about a minute) and
+  `PlayerbotsLogs.bat` (saves the logs you attach to a bug report).
+- **Update to a new version:** in the add-on folder run `git pull`, then the
+  same install command as step 3.
+- **Talk to the bots in game:** say a pilot's name in Local, or try
+  `/botlocal` to see who is around. More in [Chat commands](#chat-commands).
+
+### When something looks wrong
+
+| What you see | What to do |
+| --- | --- |
+| The installer stops with a version or file warning | Read what it says: it changed nothing. Add `--dry-run` to see the full report. Make sure you pointed it at your EveJS **261130.2** folder. |
+| The dashboard page won't open | Wait until the rebuild has finished (up to 30 minutes). Then run `python addons/playerbots/playerbots.py status` from your EveJS folder. |
+| The dashboard says **busy** (503) | The server is still loading thousands of bots. Wait 10 minutes and refresh. |
+| Pilots are mostly idle | Normal for the first hour after any start. Each idle pilot says why on the Activity page. |
+| The game feels slow | Open **Performance** on the dashboard; lower **Most pilots online at once** in **Settings** (no restart needed). |
+| Something is plainly broken | [Report it](#reporting-problems), with the saved logs. |
+
+### Words you'll see
+
+| Word | Means |
+| --- | --- |
+| **Bot / pilot** | One AI character. It is a real EveJS character with its own wallet, ships and skills. |
+| **Roster** | All the bots on your server. Only some are online at once; they take turns. |
+| **Director** | The part that hands out jobs to idle pilots, a few at a time so the server stays smooth. |
+| **Live / on paper** | Near a player, bots fly for real. Out of sight, the same work is worked out on paper, which is much lighter for the server. |
+| **Brain** | Optional AI chat (Ollama or another provider) that gives pilots personalities. Without it, they use built-in lines. |
+| **Settle** | The hour or so after a start while bots load and find work. |
+
+---
+
+## Install or update (Docker)
 
 You need EveJS **261130.2** set up with Docker, Docker with the Compose v2
 plugin, Python 3.10+ and Git.
@@ -39,7 +188,9 @@ python3 install.py /path/to/evejs --start
 ```
 
 On Windows use `python` in place of `python3`, and your EveJS folder (for
-example `C:\EVE\evejs-261130.2`) in place of `/path/to/evejs`.
+example `C:\EVE\evejs-261130.2`) in place of `/path/to/evejs`. Without a path,
+`python3 install.py` (or double-clicking `install.cmd`) asks for the folder
+and how you run EveJS.
 
 The installer checks your EveJS version and every file it will replace before
 it writes anything, backs up what it replaces, never touches the game
@@ -47,88 +198,24 @@ database, rebuilds the EveJS image, starts the server, waits until it is
 healthy and starts the bots. An update is the same command: it recognises what
 the last install wrote and only stops to ask about server files someone
 changed by hand (rerun with `--replace-conflicts` to take the new ones). Add
-`--dry-run` to see what it would do without changing anything. Expect 20 to
-30 minutes for the rebuild, then open the dashboard at
-`http://127.0.0.1:8080`.
+`--dry-run` to see what it would do without changing anything. EveJS's
+**Market** service must be running (EveJS's own tools build it). Using EVEJS
+Launcher's Docker mode or Server Panel? Give the installer your extra Compose
+files once; see [Other Compose setups](GUIDE.md#other-compose-setups).
 
-**Give it time after every install or update:** bots take about an hour to
-look busy and up to a day to settle, and each restart starts that over.
+> [!WARNING]
+> **Give it time after every install or update:** bots take about an hour to
+> look busy and up to a day to settle, and each restart starts that over.
 
-**A living population for your EveJS server.** Playerbots are real EveJS
-characters, in real corporations, who play the game on their own. They mine,
-build, trade, run planetary colonies, patrol, fight wars and claim space, and
-they will join your corporation or fleet and fly with you when asked.
-
-The add-on is a companion process that sits next to your EveJS server. The
-server stays in charge of every character, wallet, ship, market order and
-item; the add-on only decides what each bot should do next, through a private
-API, and never opens the game database itself. It runs with **Docker
-Compose**, or on Windows as a mod for **EVEJS Launcher** with no Docker.
-
-| | |
-| --- | --- |
-| **Version** | 0.2.152 (native package 0.2.152.19), experimental test build |
-| **Works with** | EveJS `261130.2`, with Docker Compose. MAY work natively with EVEJS Launcher 1.0.91+ or `StartServer.bat`, but support is not guaranteed nor provided for this setup. Use Docker if you are having issues. |
-| **Dashboard** | `http://127.0.0.1:8080` on the server machine |
-| **License** | AGPL-3.0-only |
-
-**Contents:** [Quick start](#quick-start) · [What the bots do](#what-the-bots-do) ·
-[Running it](#running-it) · [The dashboard](#the-dashboard) ·
-[Chat commands](#chat-commands) · [Settings](#settings) ·
-[Your data and safety](#your-data-and-safety) · [More documentation](#more-documentation) ·
-[Credits](#credits)
-
----
-
-## Quick start
-
-Unpack `dist/evejs-playerbots-addon-v0.2.152.zip` (or clone this repository),
-then run the installer from that folder and answer its questions:
-
-```sh
-python3 install.py
-```
-
-On Windows, double-click `install.cmd`, or run `python install.py`.
-
-It asks for your EveJS folder and how you run EveJS:
-
-1. **Docker Compose** (the suggested route)
-2. **Native**: Node.js on this PC, through EVEJS Launcher or `StartServer.bat`
-   (not really supported in this repository; see the note at the top)
-
-Every route checks your EveJS version and every file it will replace before
-writing anything, backs up what it replaces, and never touches the game
-database. **Upgrading** is the same: run the new release's installer. It
-recognises what the last install wrote and only asks about server files
-someone changed by hand.
-
-### Docker
-
-You need EveJS **261130.2** set up with Docker, **Docker** with the Compose
-v2 plugin, **Python 3.10+**, and EveJS's **Market** service running
-(EveJS's own tools build the market; see `doc/SETUP.md` in EveJS).
-
-The installer copies the add-on in, writes a private API token into `.env`,
-rebuilds the EveJS image, starts the server, waits until it is healthy, and
-starts the bots. Without questions:
-
-```sh
-python3 install.py /path/to/evejs --start
-```
-
-Add `--dry-run` for a report without changes. Using EVEJS Launcher's Docker
-mode or Server Panel? Give the installer your extra Compose files once; see
-[Other Compose setups](GUIDE.md#other-compose-setups).
-
-### Native: EVEJS Launcher or StartServer.bat (no Docker - only semi-supported.)
+<details>
+<summary><strong>Native install: EVEJS Launcher or StartServer.bat (no Docker, semi-supported)</strong></summary>
 
 > **Not really supported here.** Docker is the only suggested way to install
 > this version. The native route below is kept for reference and may lag
 > behind the Docker add-on.
 
-You need EveJS **261130.2** run natively with **Node.js 26.13+** (what EveJS 261130.2 requires), and Python
-3.10+ for the installer. The native package is
+You need EveJS **261130.2** run natively with **Node.js 26.13+** (what EveJS
+261130.2 requires), and Python 3.10+ for the installer. The native package is
 `evejs-playerbots-windows-v0.2.152.19.zip`, built from the same source as the
 Docker add-on and carrying the Luna update by @ubermidas (Windows package by
 @xrizonx).
@@ -146,11 +233,50 @@ Docker add-on and carrying the Luna update by @ubermidas (Windows package by
 
 Then open the dashboard at `http://127.0.0.1:8080`. The roster grows toward
 500 pilots, a few at a time, once the server has taken two load readings.
-**Give it time:** bots can take an hour to look busy after a start, and a few
-hours (up to a day for a new or large roster) to settle. See the timings in
-[CHANGELOG.md](CHANGELOG.md) under "Important: give the bots time to settle".
 More: [Native installs](GUIDE.md#native-installs) and
 [`windows-native/README.md`](windows-native/README.md).
+
+</details>
+
+---
+
+## How it works
+
+```mermaid
+flowchart LR
+    client["🧑‍🚀 You<br/>in the EVE client"] -->|play| game
+    browser["🖥️ You<br/>in a web browser"] -->|"127.0.0.1:8080"| dash
+    subgraph docker["Docker on your PC"]
+        direction LR
+        dash["Playerbots add-on<br/>dashboard · bot cycle"] <-->|private API| overlay
+        subgraph server["EveJS server"]
+            overlay["Playerbots inside the server<br/>director · jobs · simulation · chat"] <--> game["Game<br/>characters · ships · market · space"]
+        end
+    end
+    brain["🧠 Brain, optional<br/>Ollama or another provider"] -.->|personalities and replies| dash
+```
+
+The server stays in charge of every character, wallet, ship, market order and
+item. The add-on talks to it only through a private API on the Docker network,
+and never opens the game database itself.
+
+**Live where you are, on paper everywhere else.** Thousands of bots flying
+real ships would drown a single game thread, so only the ones a player could
+see fly for real:
+
+```mermaid
+flowchart LR
+    job["A pilot starts a job:<br/>mine, patrol, haul, travel..."] --> near{"Is a player within<br/>a few jumps?"}
+    near -- yes --> live["🚀 Live<br/>undocks, warps, mines, fights,<br/>talks in Local"]
+    near -- no --> paper["📄 On paper<br/>same time, same results,<br/>no space simulation"]
+    paper -- "a player arrives" --> live
+    live -- "the player leaves" --> paper
+```
+
+Out of sight a miner still returns the ore its lasers would have mined, a
+patrol the kills and bounties a live patrol would have made, and losses happen
+at the rate live runs show. When you warp in, they are already at the belt or
+the gate.
 
 ---
 
@@ -275,6 +401,13 @@ work** off on the Settings page, and back on when seeding is done.
 
 ## The dashboard
 
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/screenshots/processes.png" alt="Processes page"><br><sub><b>Processes</b>: what carries the bots, each part glowing by state.</sub></td>
+    <td width="50%"><img src="docs/assets/screenshots/performance.png" alt="Performance page"><br><sub><b>Performance</b>: is the server keeping up, and where its time goes.</sub></td>
+  </tr>
+</table>
+
 Open `http://127.0.0.1:8080` on the server machine. There is no login,
 because the dashboard can command every bot; that is why it only listens on
 the local machine by default. From another computer, use an SSH tunnel, or
@@ -294,6 +427,10 @@ The menu on the left groups the pages by what you are doing:
 | **History** | Every finished and running job, with filters, a step-by-step timeline and CSV export. |
 | **World** | Systems, territory (fleets, wars, structures, sovereignty) and the killboard. |
 | **Performance** | Server load, director timing and long server ticks. |
+| **Processes** | Every part that carries the bots (game loop, director, scheduler, space, brain, saves) as tiles that glow by state. |
+| **Brain** | The AI chat provider and model, its health, and what the pilots said lately. |
+| **War economy** | Ships and ISK lost and destroyed, ammunition, fuel and replacements, per day and per corporation. |
+| **Projects** | What fleets, corporations and alliances are working toward (the coordinator; off by default, groundwork only for now). |
 | **Settings** | Autonomous work, seeding, population and work limits, timings, headquarters (home range, risk tolerance, alliance mode), bot fleets, the name library, Delete all bots. |
 | **Guide** | Plain-language help for every page and command, built in. |
 
@@ -411,6 +548,9 @@ recreated (`playerbots.py restart`). On Windows they are fields under
 also be given starting values here (`TARGET`, `MAX_ONLINE`, `MAX_PER_SYSTEM`
 and so on; see [Roster and population](GUIDE.md#roster-and-population)).
 
+<details>
+<summary><strong>Common variables</strong></summary>
+
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `RECRUITMENT_CORPORATION` | empty | Player corporation that `/bots corp inviteall` and automatic recruitment fill (name or ticker). On Docker, set `EVEJS_PLAYER_BOTS_RECRUITMENT_CORPORATION` in `.env`; manual inviteall falls back to your own corporation |
@@ -443,6 +583,8 @@ and so on; see [Roster and population](GUIDE.md#roster-and-population)).
 | `DASHBOARD_PORT` | `8080` | Dashboard port on the host |
 | `ADDON_TOKEN` | generated | Private key the server and add-on share; never post it |
 | `ADDON_MODE` | `auto` | `disabled` runs the bot cycle inside EveJS instead (no dashboard) |
+
+</details>
 
 <details>
 <summary><strong>All other variables</strong></summary>
@@ -529,8 +671,6 @@ and so on; see [Roster and population](GUIDE.md#roster-and-population)).
 
 </details>
 
----
-
 ### Quiet travel
 
 Bots only fly routes a real player could see. When a docked bot starts a trip
@@ -542,12 +682,17 @@ docked there: the job's own hop to its station is done on paper as well. A
 player coming near the route cancels the quiet trip and the bot flies the
 rest. This keeps the server's space simulation for the systems players are in.
 
+<details>
+<summary><strong>Quiet travel variables</strong></summary>
+
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `EVEJS_PLAYER_BOTS_QUIET_TRAVEL` | `1` | `0` turns quiet travel off |
 | `EVEJS_PLAYER_BOTS_QUIET_SECONDS_PER_JUMP` | `45` | Trip time per jump (5 – 600) |
 | `EVEJS_PLAYER_BOTS_QUIET_BUFFER_JUMPS` | `3` | How far from a player a route counts as watched (0 – 5) |
 | `EVEJS_PLAYER_BOTS_QUIET_FROM_SPACE` | `1` | `0` keeps ships already in space flying (routes and hops within a system) |
+
+</details>
 
 ### Industry chains
 
@@ -580,11 +725,16 @@ that). The brain's hourly review queues what a bot corporation needs, or
 profitable products when it needs nothing (two items a pass, five of its own
 open at most; it never touches what you queued).
 
+<details>
+<summary><strong>Industry chain variables</strong></summary>
+
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `EVEJS_PLAYER_BOTS_INDUSTRY_CHAINS` | `1` | `0` turns corporation chains off (the old per-pilot cycle runs instead) |
 | `EVEJS_PLAYER_BOTS_INDUSTRY_SPEED` | `10` | How much faster bot industry jobs finish (1 – 1000); player jobs are unchanged |
 | `EVEJS_PLAYER_BOTS_GATHER_ISK_PER_HOUR` | `20000000` | Value a gathering trip returns per hour of work |
+
+</details>
 
 ### Freight convoys
 
@@ -633,6 +783,9 @@ Idle bots are shown online during their own play hours (a daily curve, no
 session), and a combat pilot flies the hull size its job wants (see the
 guide).
 
+<details>
+<summary><strong>Offline simulation, combat pilots and projects variables</strong></summary>
+
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `EVEJS_PLAYER_BOTS_FLEETS_ON_PAPER` | `1` | `0` keeps every fleet's pilots flying live |
@@ -644,11 +797,17 @@ guide).
 | `EVEJS_PLAYER_BOTS_COORDINATOR` | `0` | `1` starts the coordinator: a separate process that keeps fleet, corporation and alliance projects and admits them under the caps. Groundwork only for now (no projects are created yet); the Projects page shows its state |
 | `EVEJS_PLAYER_BOTS_LOSS_FLOOR_ISK` | `5000000` | A ship lost on paper never charges a security or piracy pilot below this much ISK, so it keeps money for ammunition, fuel and repairs; `0` turns it off |
 | `EVEJS_PLAYER_BOTS_FREE_COMBAT_SHIP` | `1` | A security or piracy pilot with no ship, that neither it nor its corporation can pay for, gets a free ship from its ladder, only where no player can see it; `0` turns it off |
+| `EVEJS_PLAYER_BOTS_GM_OUTFITS_PER_MINUTE` | `4` | Most GM-assisted and free combat ships started a minute, server-wide, so a restart doesn't flood the game loop; `0` lifts the limit |
+| `EVEJS_PLAYER_BOTS_READINESS_PER_MINUTE` | `6` | Most skill-injector purchases a minute, server-wide; `0` lifts the limit |
 | `EVEJS_PLAYER_BOTS_OVERNIGHT_REFUND` | `1` | One-time refund of the NPC paper losses of 2026-12-08 (from 05:40 UTC to the first start of this build) to the security and piracy pilots who paid for them; `0` turns it off |
 | `EVEJS_PLAYER_BOTS_STALE_SPACE_MINUTES` | `45` | A working pilot still in space with no player near after this many minutes is docked at a station in its system, so its system stops ticking for nobody; `0` turns it off |
 | `EVEJS_PLAYER_BOTS_NAP` | `1` | `0` keeps docked pilots online between steps unless the job itself sleeps |
 | `EVEJS_PLAYER_BOTS_BOOT_NAP_HOURS` | `6` | After a restart, how long a docked pilot may wait offline for its first step before it is logged in anyway (0.5 to 24 hours) |
 | `EVEJS_PLAYER_BOTS_HEAP_SAMPLING` | `1` | `0` turns off the sampling heap profile behind the hourly "Heap" log lines and `heap-*.json` files |
+
+</details>
+
+---
 
 ## Your data and safety
 
@@ -690,6 +849,8 @@ guide).
   in its own null-sec region with structures, claims, sovereignty and ISK.
   See [GUIDE.md](GUIDE.md#world-seed-start-in-null-sec-without-the-wait).
 
+---
+
 ## More documentation
 
 | Document | What's in it |
@@ -702,9 +863,24 @@ guide).
 | [windows-native/README.md](windows-native/README.md) | The EVEJS Launcher package in detail |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Sources and licenses of EveJS code and the fittings |
 
+---
+
 ## Reporting problems
 
-For the love of the Emperor, please open an issue on [the linked GitHub](https://github.com/kroryan/evejs-playerbots-addon/issues) if something is not working as intended, rather than reporting it in Discord. Include what you did, what happened, and the output of `PlayerbotsLogs.bat` (or `python3 addons/playerbots/playerbots.py logs`) and `/playerbots test diag`.
+> [!CAUTION]
+> For the love of the Emperor, please open an issue on
+> [the linked GitHub](https://github.com/kroryan/evejs-playerbots-addon/issues)
+> if something is not working as intended, rather than reporting it in
+> Discord.
+
+A good report has:
+
+1. **What you did** (for example "restarted the server, then opened Corporations").
+2. **What happened**, and what you expected instead.
+3. **The logs:** on Windows double-click `PlayerbotsLogs.bat`; elsewhere run
+   `python3 addons/playerbots/playerbots.py logs > playerbots-logs.txt`.
+   Attach the file.
+4. The output of `/playerbots test diag` in game chat, if the server runs.
 
 ---
 
