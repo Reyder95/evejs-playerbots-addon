@@ -49,6 +49,9 @@ the Windows launcher package adds a fourth number for its own releases.
   the whole structure table to check market access, even for NPC stations.
   Only structures are checked now, which takes most of the lag off the game
   thread when many bots trade.
+- **Fixed: every idle sovereignty pilot set off to buy a Sovereignty Hub**
+  (69 at once in one corporation). Two pilots per corporation buy hubs, each
+  for a different system; the rest stand down.
 - **Mining missions out of sight are mined on paper.** They used to sit at
   the site with nothing to mine until they gave up; now the ore is mined in
   the site's time and handed in to the agent as usual.

@@ -125,13 +125,45 @@ function systemsNeedingHub(corporationID) {
 }
 
 // The hub job for a sovereignty pilot with nothing to capture, or null.
+// Pilots buying a hub right now, per corporation: characterID -> { systemID,
+// until }. Records only exist once a hub is bought or queued, so without
+// this every idle sovereignty pilot set off to buy one (69 at once in one
+// corporation).
+const buyers = new Map();
+const BUYER_MS = 3 * 60 * 60_000;
+function buyersOf(corporationID) {
+  const corp = positive(corporationID);
+  if (!buyers.has(corp)) buyers.set(corp, new Map());
+  const list = buyers.get(corp);
+  const now = deps.now();
+  for (const [id, entry] of list) if (entry.until <= now) list.delete(id);
+  return list;
+}
+// Holds (or takes) a buying slot for this pilot; false when the corporation
+// already has its pilots on it.
+function claimBuyer(corporationID, characterID, systemID) {
+  const list = buyersOf(corporationID);
+  const id = positive(characterID);
+  const held = list.get(id);
+  if (held) { held.until = deps.now() + BUYER_MS; return true; }
+  if (list.size + openRecords(corporationID).length >= MAX_IN_FLIGHT_PER_CORP) return false;
+  list.set(id, { systemID: positive(systemID), until: deps.now() + BUYER_MS });
+  return true;
+}
+function releaseBuyer(corporationID, characterID) {
+  buyersOf(corporationID).delete(positive(characterID));
+}
+
 function planFor(bot) {
   if (!enabled() || !bot) return null;
   const corp = positive(bot.corporationID);
   if (!corp || !allianceOf(corp)) return null;
-  if (openRecords(corp).length >= MAX_IN_FLIGHT_PER_CORP) return null;
-  const systemID = systemsNeedingHub(corp)[0] || 0;
-  return systemID ? { kind: "sov-hub", systemID } : null;
+  const list = buyersOf(corp);
+  if (list.size + openRecords(corp).length >= MAX_IN_FLIGHT_PER_CORP) return null;
+  const taken = new Set([...list.values()].map((entry) => entry.systemID));
+  const systemID = systemsNeedingHub(corp).find((id) => !taken.has(positive(id))) || 0;
+  if (!systemID || !claimBuyer(corp, bot.characterID, systemID)) return null;
+  return { kind: "sov-hub", systemID };
 }
 
 function priceOf(typeID) {
@@ -207,15 +239,18 @@ async function fundFromCorporation(bot, amount, reason) {
 async function advanceSupply(operation, bot, kit) {
   const corp = positive(operation.corporationID || bot.corporationID);
   const systemID = positive(operation.targetSystemID);
-  if (!enabled()) return kit.finish(operation, "Sovereignty Hub supply is switched off.");
-  if (!systemID || hasHub(systemID)) return kit.finish(operation, `System ${systemID} has a hub already.`);
+  const done = (text) => { releaseBuyer(corp, bot.characterID); return kit.finish(operation, text); };
+  if (!enabled()) return done("Sovereignty Hub supply is switched off.");
+  if (!systemID || hasHub(systemID)) return done(`System ${systemID} has a hub already.`);
+  // One or two pilots per corporation buy hubs; the rest stand down.
+  if (!claimBuyer(corp, bot.characterID, systemID)) return kit.finish(operation, "Corpmates are already getting the corporation's Sovereignty Hubs.");
   if (operation.stage === "source") {
     // Built by the corporation already: a freighter takes it from the office.
     const taken = new Set(load().hubs.map((entry) => positive(entry.itemID)).filter(Boolean));
     const stocked = corporationHub(corp, taken);
     if (stocked) {
       newRecord({ corporationID: corp, systemID, status: "ready", itemID: stocked.itemID, stationID: stocked.stationID, ownerID: corp, source: "corporation" });
-      return kit.finish(operation, `A Sovereignty Hub is in the corporation's hangar at ${stocked.stationID}; a corporation freighter takes it to ${systemID}.`);
+      return done(`A Sovereignty Hub is in the corporation's hangar at ${stocked.stationID}; a corporation freighter takes it to ${systemID}.`);
     }
     let sellers = [];
     try { sellers = deps.economy().findSellStationsForPackage([{ typeID: HUB_TYPE_ID, quantity: 1 }]) || []; } catch (_) { sellers = []; }
@@ -229,7 +264,7 @@ async function advanceSupply(operation, bot, kit) {
         newRecord({ corporationID: corp, systemID, status: "queued", source: "build" });
         stats.queued += 1;
       }
-      return kit.finish(operation, `No Sovereignty Hub is for sale; one is on the corporation's build queue for system ${systemID}.`);
+      return done(`No Sovereignty Hub is for sale; one is on the corporation's build queue for system ${systemID}.`);
     }
     let stationID = 0;
     try { stationID = positive(deps.operations().findUpgradeMarketStation(bot, { hullTypeID: HUB_TYPE_ID, moduleTypeIDs: [] })); } catch (_) { stationID = 0; }
@@ -275,7 +310,7 @@ async function advanceSupply(operation, bot, kit) {
     newRecord({ corporationID: corp, systemID, status: "ready", itemID: positive(hub.itemID), stationID, ownerID: positive(bot.characterID), source: "market" });
     stats.bought += 1;
     try { dispatch(deps.now(), { force: true }); } catch (_) { /* next pass */ }
-    return kit.finish(operation, `Bought a Sovereignty Hub at ${stationID}; a corporation freighter takes it to claimed system ${systemID}.`);
+    return done(`Bought a Sovereignty Hub at ${stationID}; a corporation freighter takes it to claimed system ${systemID}.`);
   }
   return kit.block(operation, "blocked", `Unknown Sovereignty Hub stage ${operation.stage}.`);
 }

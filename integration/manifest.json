@@ -1406,8 +1406,8 @@
     "server/src/services/playerbots/playerBotSovHubRuntime.js": {
       "baseSha256": null,
       "subsystem": "playerbots-core",
-      "sourceSha256": "6db45c6120111112224605aaa5547bdb9eb34fe8c5164c98d07d5458c3d74cdb",
-      "overlaySha256": "6db45c6120111112224605aaa5547bdb9eb34fe8c5164c98d07d5458c3d74cdb"
+      "sourceSha256": "9178a7c03ae2469ff308e4728ff5b76eb6aac30238521d158876fe98367e8b25",
+      "overlaySha256": "9178a7c03ae2469ff308e4728ff5b76eb6aac30238521d158876fe98367e8b25"
     },
     "server/src/services/playerbots/playerBotSovereigntyRuntime.js": {
       "baseSha256": null,
