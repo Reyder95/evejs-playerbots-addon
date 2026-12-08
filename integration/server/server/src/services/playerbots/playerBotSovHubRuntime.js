@@ -251,6 +251,11 @@ async function advanceSupply(operation, bot, kit) {
     const stationID = positive(operation.marketStationID);
     const held = kit.inventory.listHangar(bot, stationID, HUB_TYPE_ID)[0];
     if (!held) {
+      // The market buy spends against the operation's limit: one hub at the
+      // going price plus a margin (without it the quantity came out empty).
+      operation.spent = Number(operation.spent) || 0;
+      const price = priceOf(HUB_TYPE_ID);
+      operation.maxSpend = Math.max(Number(operation.maxSpend) || 0, operation.spent + Math.min(1_000_000_000, price > 0 ? Math.ceil(price * 1.25) : 1_000_000_000));
       const bought = await kit.buyMarketUnits(operation, bot, HUB_TYPE_ID, 1, stationID);
       if (bought && bought.review) return kit.block(operation, "review", bought.review);
       if (bought && bought.unavailable && positive(bought.sourceStationID) && positive(bought.sourceStationID) !== stationID) {
