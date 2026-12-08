@@ -25,6 +25,9 @@ cover security and piracy pilots only.
   when no player is nearby. Near you it buys its ship like anyone else, or
   waits. GM assistance follows the same rule for these pilots. Setting:
   `EVEJS_PLAYER_BOTS_FREE_COMBAT_SHIP`.
+- **Fixed:** a broke pilot whose corporation's style ship isn't a doctrine
+  ship kept trying (and failing) to buy it with corporation help it couldn't
+  get. It now gets the free ship out of sight instead.
 - **Last night's losses are paid back.** The pilots who paid for ships lost to
   the NPC bug on 2026-12-08 get that ISK back, once, about 10 minutes after
   the server starts. Look for `[Feature:refund]` lines in the logs. Setting:

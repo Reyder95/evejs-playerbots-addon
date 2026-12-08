@@ -69,7 +69,7 @@ test("with none in the hangar: GM assistance supplies one when on", () => {
 });
 
 test("GM off: the corporation helps buy the doctrine ship; with nothing to pay, the pilot waits", () => {
-  const rung = { name: "Caracal", minBalance: 30_000_000 };
+  const rung = { name: "Caracal", minBalance: 30_000_000, doctrine: true };
   const base = {
     require: () => ({ enabled: () => false }),
     readSharedCharacterRecord: () => ({ stationID: 60002222 }),

@@ -122,6 +122,20 @@ test("no ship and nobody can pay: a free ship from its ladder out of sight; near
   assert.equal(reasons.get(security.characterID), "waiting at headquarters for a combat ship (1,000,000 of 25,000,000 ISK for a Enforcer Security)");
 });
 
+test("corp help counts only toward doctrine ships, so a broke pilot gets the free ship instead of a failing upgrade", () => {
+  const base = { readSharedCharacterRecord: () => ({ stationID: 60002222, solarSystemID: 30004759 }), corpHeadquartersStation: () => 60002222,
+    getCharacterWallet: () => ({ balance: 0 }) };
+  const ops = { skillBlockedRung: () => null, boardHangarCombatShip: () => 0, hasRoleShipFit: () => false, corpShipAllowance: () => 100_000_000,
+    findUpgradeMarketStation: () => 60003760 };
+  const away = modules({ simulate: true });
+  const styled = loadRearm({ ...base, require: away.require }).chooseRearmAssignment(security, "security", { ...ops, nextShipUpgrade: () => enforcer });
+  assert.equal(styled.kind, "gm-outfit", "not a doctrine ship: the allowance does not count");
+  assert.equal(styled.plan.free, true);
+  const doctrine = { ...enforcer, doctrine: true };
+  const funded = loadRearm({ ...base, require: modules({ simulate: true }).require }).chooseRearmAssignment(security, "security", { ...ops, nextShipUpgrade: () => doctrine });
+  assert.equal(funded.kind, "upgrade");
+});
+
 test("a free ship at most once an hour per pilot, and EVEJS_PLAYER_BOTS_FREE_COMBAT_SHIP=0 turns it off", () => {
   const mods = modules({ simulate: true });
   const loaded = loadRearm({ require: mods.require, readSharedCharacterRecord: () => ({}), corpHeadquartersStation: () => 0, getCharacterWallet: () => ({}) });

@@ -1747,7 +1747,12 @@ function chooseRearmAssignment(bot, role, operationRuntime, options = {}, upgrad
   let short = "";
   if (rung && !upgradeCoolingDown(peekDirectorOperation(operationRuntime, id))) {
     const balance = Number(getCharacterWallet(id)?.balance) || 0;
-    const allowance = typeof operationRuntime.corpShipAllowance === "function" ? Number(operationRuntime.corpShipAllowance(bot)) || 0 : 0;
+    // Only doctrine ships get the corporation's allowance: the upgrade itself
+    // refuses any other ship the pilot can't pay for (startShipUpgrade), and
+    // counting it here sent broke pilots into an upgrade that failed every
+    // pass instead of on to the free ship (2026-12-08, d78).
+    const allowance = rung.doctrine && !rung.replenishOnly && typeof operationRuntime.corpShipAllowance === "function"
+      ? Number(operationRuntime.corpShipAllowance(bot)) || 0 : 0;
     const needed = getDirectorUpgradeMinBalance(operationRuntime, bot, rung);
     if (balance + allowance >= needed) {
       return { kind: "upgrade", role, rung, marketStationID: typeof operationRuntime.findUpgradeMarketStation === "function"
