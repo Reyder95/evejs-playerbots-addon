@@ -99,43 +99,50 @@ test("prompts: the system prompt carries the corporation's own guide and its lea
     { gossip: [{ from: "Ana", text: "Luna flies a mean Thrasher" }] });
   assert.match(chat, /Luna likes to be called Luna/);
   assert.match(chat, /said about Luna lately:\nAna: Luna flies a mean Thrasher/);
-  const banter = prompts.banterPrompt({ name: "A", specialty: "mining" }, { name: "B", specialty: "security" },
-    { past: [{ from: "A", text: "quiet day" }], player: { name: "Luna", facts: ["They killed A 2 time(s)."] } });
-  assert.match(banter, /Last time they talked:\nA: quiet day/);
-  assert.match(banter, /They talk about Luna to each other/);
-  assert.match(banter, /They killed A 2 time\(s\)\./);
+  const opening = prompts.conversationPrompt({ name: "A", specialty: "mining" },
+    { player: { name: "Luna", facts: ["They killed A 2 time(s)."] }, recall: { people: [{ name: "B", lines: [{ from: "B", text: "quiet day" }] }] } });
+  assert.match(opening, /You and B — last time:\n  B: quiet day/);
+  assert.match(opening, /Luna \(a player\) is in Local and can read this/);
+  assert.match(opening, /They killed A 2 time\(s\)\./);
+  const reply = prompts.conversationPrompt({ name: "A", specialty: "mining" }, { talk: [{ from: "B", text: "quiet day" }], toPlayer: "Luna" });
+  assert.match(reply, /The conversation you are in \(oldest first\):\nB: quiet day/);
+  assert.match(reply, /which Luna \(a player\) said/);
 });
 
-test("banter: waits while a player talks, gossips about players, and both bots remember it", async () => {
+test("conversations: wait while a player talks, gossip about players, and both bots remember it", async () => {
   const { brain, memory } = loadBrain();
   brain.state.modelReady = true;
   const asked = [];
+  const answers = [{ line: "Luna is back in that Thrasher", to: "", end: false }, { line: "Watch your cargo, then", to: "", end: false }];
   const realFetch = global.fetch;
   global.fetch = async (url, init) => {
-    const body = JSON.parse(init.body);
-    asked.push(body);
-    return { ok: true, status: 200, json: async () => ({ response: JSON.stringify({ first: "Luna is back in that Thrasher", second: "Watch your cargo, then" }) }) };
+    asked.push(JSON.parse(init.body));
+    return { ok: true, status: 200, json: async () => ({ response: JSON.stringify(answers[Math.min(asked.length - 1, answers.length - 1)]) }) };
   };
+  const random = Math.random;
   try {
     memory.callMe(9001, "Luna");
-    const bots = [{ characterID: 1, name: "Ana", corporationID: 5, specialty: "mining", systemID: 30000142 }, { characterID: 2, name: "Bo", corporationID: 5, specialty: "security", systemID: 30000142 }];
-    // A player spoke a minute ago: no banter over them.
-    await brain.banter({ bots, players: [{ characterID: 9001, name: "Luna", systemID: 30000142, lastSpokeAgoMs: 60_000 }] });
+    const systemID = 30000142;
+    const bots = [{ characterID: 1, name: "Ana", corporationID: 5, specialty: "mining", systemID }, { characterID: 2, name: "Bo", corporationID: 5, specialty: "security", systemID }];
+    // A player spoke a minute ago: nobody starts talking over them.
+    await brain.banter({ bots, players: [{ characterID: 9001, name: "Luna", systemID, lastSpokeAgoMs: 60_000 }] });
     assert.equal(asked.length, 0);
-    const random = Math.random;
     Math.random = () => 0.1; // talk about the player
-    try {
-      await brain.banter({ bots, players: [{ characterID: 9001, name: "Luna", systemID: 30000142, lastSpokeAgoMs: 600_000 }] });
-    } finally { Math.random = random; }
-    assert.equal(asked.length, 1);
-    assert.match(asked[0].prompt, /They talk about Luna to each other/);
+    const players = [{ characterID: 9001, name: "Luna", systemID, lastSpokeAgoMs: 600_000 }];
+    await brain.banter({ bots, players });
+    assert.equal(asked.length, 1, "one line a pass");
+    assert.match(asked[0].prompt, /Luna \(a player\) is in Local and can read this/);
     assert.ok(asked[0].system.includes("Never say you are an AI"), "the corporation's system prompt");
-    const said = brain.state.pending.filter((command) => command.type === "say").map((command) => command.text);
-    assert.deepEqual(said, ["Luna is back in that Thrasher", "Watch your cargo, then"]);
+    brain.state.conversations.get(systemID).nextAt = 0; // the gap between lines has passed
+    await brain.banter({ bots, players });
+    assert.equal(asked.length, 2);
+    assert.match(asked[1].prompt, /The conversation you are in \(oldest first\):\nAna: Luna is back in that Thrasher/);
+    const said = brain.state.pending.filter((command) => command.type === "say");
+    assert.deepEqual(said.map((command) => [command.characterID, command.text]), [[1, "Luna is back in that Thrasher"], [2, "Watch your cargo, then"]], "Bo answers Ana");
     assert.equal(memory.conversation(1, 2).length, 2, "Ana remembers the exchange with Bo");
     assert.equal(memory.conversation(2, 1).length, 2, "and Bo with Ana");
-    assert.deepEqual(memory.gossipAbout(9001).map((line) => line.from).sort(), ["Ana", "Bo"]);
-  } finally { global.fetch = realFetch; }
+    assert.deepEqual(memory.gossipAbout(9001).map((line) => line.from), ["Ana"]);
+  } finally { Math.random = random; global.fetch = realFetch; }
 });
 
 test("guides grow from what a corporation went through, pass the filter, and go back to the server", async () => {

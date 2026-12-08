@@ -19,7 +19,11 @@
 //                     (traders stock up or hold off; pilots talk about it)
 //                   personal events: pilots getting rich or going broke
 //   politics      every few hours: bot corporations that are broke or empty
-//                 are absorbed by a bigger friendly one (pilots and money);
+//                 are absorbed by a bigger friendly one (pilots and money).
+//                 The absorption is queued and its pilots move one at a time,
+//                 only while no player is online and the server is calm: each
+//                 move rewrites the whole corporation table, and moving a big
+//                 corporation in one go froze the server for minutes;
 //                 a bot CEO of a corporation that keeps losing is replaced by
 //                 its most loyal pilot; coalitions the brain forms drag their
 //                 members into each other's wars
@@ -34,12 +38,28 @@ const NEWS_EVERY_MS = 4 * 60_000;
 const BULLETIN_EVERY_MS = 60 * 60_000;
 const EVENT_EVERY_MS = 60 * 60_000;
 const POLITICS_EVERY_MS = 3 * 60 * 60_000;
-const INCURSION_MS = 3 * 24 * 60 * 60_000;
-const SHOCK_MS = 2 * 24 * 60 * 60_000;
-const INCURSION_CHANCE = 0.08;
-const SHOCK_CHANCE = 0.1;
+function cfgSetting(key, fallback) {
+  try { return require("./playerBotConfigurationRuntime").setting(key, fallback); } catch (_) { return fallback; }
+}
+// Settings > Story events.
+const DAY_MS = 24 * 60 * 60_000;
+const incursionMs = () => DAY_MS * Number(cfgSetting("incursionDays", 3));
+const shockMs = () => DAY_MS * Number(cfgSetting("marketShockDays", 2));
+const incursionChance = () => Number(cfgSetting("incursionChancePercent", 8)) / 100;
+const shockChance = () => Number(cfgSetting("marketShockChancePercent", 10)) / 100;
 const BROKE_ISK = 5_000_000;
-const ABSORB_MIN_MEMBERS = 3;
+const absorbMinMembers = () => Number(cfgSetting("absorbMinMembers", 3));
+// Absorbing: one step every ABSORB_STEP_MS at most (longer after a slow
+// step), each step stopping after ABSORB_BUDGET_MS once a pilot has moved.
+const ABSORB_STEP_MS = 20_000;
+const ABSORB_BUDGET_MS = 250;
+const ABSORB_LAG_OK_MS = 250;
+const ABSORB_MAX_QUEUED = 2;
+const ABSORB_GIVE_UP_STEPS = 30; // steps in a row that moved nothing
+// After a restart the politics wait: wallets and the roster are still
+// loading, and the server is busy enough.
+const STARTUP_QUIET_MS = 15 * 60_000;
+const LOADED_AT = Date.now();
 const RICH_ISK = 5_000_000_000;
 const STAPLES = Object.freeze([[34, "Tritanium"], [35, "Pyerite"], [36, "Mexallon"], [37, "Isogen"], [38, "Nocxium"], [39, "Zydrine"], [40, "Megacyte"],
   [4051, "Nitrogen Fuel Block"], [4246, "Hydrogen Fuel Block"], [4247, "Helium Fuel Block"], [4312, "Oxygen Fuel Block"]]);
@@ -67,13 +87,30 @@ const deps = {
   itemStore: lazy("../inventory/itemStore"),
   structures: lazy("../structure/structureState"),
   logger: lazy("../../utils/logger"),
+  lag: () => lagP95(),
+  uptimeMs: () => Date.now() - LOADED_AT,
   now: () => Date.now(),
 };
+
+// Event-loop delay (p95, ms) since the last call, as the hiring window reads it.
+let lagHistogram = null;
+function lagP95() {
+  try {
+    if (!lagHistogram) { lagHistogram = require("node:perf_hooks").monitorEventLoopDelay({ resolution: 20 }); lagHistogram.enable(); return 0; }
+    const value = lagHistogram.percentile(95) / 1e6;
+    lagHistogram.reset();
+    return Math.max(0, Math.round(value - 20));
+  } catch (_) { return 0; }
+}
+
+function playersOnline() {
+  try { return deps.sessions().getSessions().filter((session) => session && session._playerBotActor !== true && positive(session.characterID || session.charid)).length; } catch (_) { return 0; }
+}
 
 let store = null;
 let dirty = false;
 let saveTimer = null;
-const stats = { recorded: 0, news: 0, mails: 0, bulletins: 0, incursions: 0, shocks: 0, absorbed: 0, ceosReplaced: 0, lastError: "" };
+const stats = { recorded: 0, news: 0, mails: 0, bulletins: 0, incursions: 0, shocks: 0, absorbed: 0, ceosReplaced: 0, absorbWaiting: "", lastError: "" };
 
 function positive(value) {
   const number = Math.trunc(Number(value) || 0);
@@ -86,7 +123,7 @@ function enabled() {
 
 function blank() {
   return { nextID: 1, log: [], newsRoom: "", newsBotID: 0, lastNewsAt: 0, lastNewsID: 0, lastBulletinAt: 0, lastEventAt: 0, lastPoliticsAt: 0,
-    incursions: [], shocks: [], coalitions: {}, bulletins: {}, wealth: {},
+    incursions: [], shocks: [], coalitions: {}, absorbing: [], bulletins: {}, wealth: {},
     kills: [], lastKillReportAt: 0, lastNewsKind: "", joined: {}, readers: {}, lastDigestAt: 0, lastMentionAt: 0, nextMentionAt: 0, playerBulletins: {}, bulletinOptIn: {} };
 }
 
@@ -135,8 +172,19 @@ function roster() {
 
 // importance: 1 local colour, 2 news, 3 headline. characterIDs that are
 // players get the story by EVE mail (importance 2+).
+// Text kept to max characters at a sentence or word, never mid-word.
+function clip(text, max) {
+  const line = String(text || "").replace(/\s+/g, " ").trim();
+  if (line.length <= max) return line;
+  const cut = line.slice(0, max);
+  const sentence = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
+  if (sentence > max * 0.4) return cut.slice(0, sentence + 1);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > max * 0.6 ? cut.slice(0, space) : cut.slice(0, max - 1)).replace(/[\s,;:-]+$/, "")}…`;
+}
+
 function record({ kind = "event", text, corporationIDs = [], characterIDs = [], systemID = 0, importance = 1 } = {}) {
-  const body = String(text || "").replace(/\s+/g, " ").trim().slice(0, 300);
+  const body = clip(text, 400);
   if (!body) return null;
   const all = load();
   const entry = { id: all.nextID++, at: new Date(deps.now()).toISOString(), kind: String(kind).slice(0, 24), text: body,
@@ -181,7 +229,7 @@ function mailPlayers(entry) {
   const sender = newsBot();
   if (!sender) return;
   try {
-    deps.mail().send({ senderID: positive(sender.characterID), toCharacterIDs: players, title: `Galactic News: ${entry.text.slice(0, 80)}`, text: entry.text });
+    deps.mail().send({ senderID: positive(sender.characterID), toCharacterIDs: players, title: `Galactic News: ${clip(entry.text, 80)}`, text: entry.text });
     stats.mails += 1;
   } catch (_) { /* mail is a bonus */ }
 }
@@ -213,7 +261,7 @@ function postNews(text) {
 // headline when it wrote one, else the plain text).
 const headlines = new Map(); // storyID -> text
 function noteHeadline(storyID, text) {
-  if (positive(storyID) && text) headlines.set(positive(storyID), String(text).slice(0, 240));
+  if (positive(storyID) && text) headlines.set(positive(storyID), clip(text, 400));
   if (headlines.size > 200) headlines.delete(headlines.keys().next().value);
 }
 
@@ -235,7 +283,8 @@ function asReport(entry) {
   if (positive(entry.systemID)) {
     try { dateline = `${systemName(entry.systemID).toUpperCase()}, `; } catch (_) { dateline = ""; }
   }
-  return `${opener} ${dateline}${body}`.slice(0, 400);
+  // Long reports go out as a few messages (playerBotChatRuntime.speak).
+  return clip(`${opener} ${dateline}${body}`, 600);
 }
 
 function publishNews(now = deps.now()) {
@@ -299,17 +348,23 @@ function publishBulletins(now = deps.now()) {
 }
 
 // ---------------------------------------------------------------- newsroom
-// (Indra, 2026-12-05) A six-hourly kill report instead of a line per kill
+// (Luna, 2026-12-05) A six-hourly kill report instead of a line per kill
 // (no ISK figures), and the news reaches players: they are joined to the
 // Galactic News channel once (they can leave it), get one mail a day with
 // the top stories, now and then hear a bot in their system bring a story up
 // in Local, and get a news bulletin in their own corporation when a bot in
 // it has the right to post one (the CEO's choice).
-const KILL_REPORT_MS = 6 * 60 * 60_000;
+const killReportMs = () => 60 * 60_000 * Number(cfgSetting("killReportHours", 6));
 const DIGEST_MS = 24 * 60 * 60_000;
 // A pilot brings a story up in Local at a random 5 to 40 minutes after the last.
-const MENTION_MIN_MS = 5 * 60_000;
-const MENTION_MAX_MS = 40 * 60_000;
+// Settings > News and brain.
+function mentionWindow() {
+  try {
+    const setting = require("./playerBotConfigurationRuntime").setting;
+    const min = 60_000 * Number(setting("newsMentionMinMinutes", 5));
+    return { min, max: Math.max(min, 60_000 * Number(setting("newsMentionMaxMinutes", 40))) };
+  } catch (_) { return { min: 5 * 60_000, max: 40 * 60_000 }; }
+}
 const READER_DAYS_MS = 7 * 24 * 60 * 60_000;
 
 function typeName(typeID) {
@@ -345,11 +400,11 @@ function topOf(map) {
 function killReport(now = deps.now()) {
   const all = load();
   if (!all.lastKillReportAt) { all.lastKillReportAt = now; save(); return null; }
-  if (now - Number(all.lastKillReportAt) < KILL_REPORT_MS) return null;
+  if (now - Number(all.lastKillReportAt) < killReportMs()) return null;
   const since = Number(all.lastKillReportAt);
   all.lastKillReportAt = now;
   const kills = all.kills.filter((row) => row.at > since);
-  all.kills = all.kills.filter((row) => row.at > now - KILL_REPORT_MS * 2);
+  all.kills = all.kills.filter((row) => row.at > now - killReportMs() * 2);
   save();
   if (!kills.length) return null;
   const lost = new Map();
@@ -388,7 +443,7 @@ function humanSessions() {
 }
 
 // The daily mail goes to every player account, on its first character
-// (Indra, 2026-12-05). Bots and deleted characters are left out.
+// (Luna, 2026-12-05). Bots and deleted characters are left out.
 function digestReaders() {
   const firstByAccount = new Map();
   let ids = [];
@@ -459,12 +514,12 @@ function reachPlayers(now = deps.now()) {
     }
   }
   // Now and then a pilot in a player's system brings a story up in Local.
-  if (!Number(all.nextMentionAt)) all.nextMentionAt = Number(all.lastMentionAt || 0) + MENTION_MIN_MS + Math.random() * (MENTION_MAX_MS - MENTION_MIN_MS);
+  if (!Number(all.nextMentionAt)) all.nextMentionAt = Number(all.lastMentionAt || 0) + mentionWindow().min + Math.random() * (mentionWindow().max - mentionWindow().min);
   if (players.length && now >= Number(all.nextMentionAt)) {
     const story = all.log.filter((entry) => newsworthy(entry) && Date.parse(entry.at) > now - 6 * 60 * 60_000).slice(-1)[0];
     if (story) {
       all.lastMentionAt = now;
-      all.nextMentionAt = now + MENTION_MIN_MS + Math.random() * (MENTION_MAX_MS - MENTION_MIN_MS);
+      all.nextMentionAt = now + mentionWindow().min + Math.random() * (mentionWindow().max - mentionWindow().min);
       const session = players[Math.floor(Math.random() * players.length)];
       const systemID = positive(session.solarsystemid2 || session.solarsystemid);
       const here = roster().filter((bot) => {
@@ -477,7 +532,7 @@ function reachPlayers(now = deps.now()) {
       const bot = here[Math.floor(Math.random() * here.length)];
       if (bot) {
         const leads = ["Did you see the news?", "Heard on Galactic News:", "Word on the channels:", "Anyone else catch this?"];
-        try { deps.chat().speak(bot, `${leads[story.id % leads.length]} ${headlines.get(story.id) || story.text}`.slice(0, 200)); stats.mentions = (stats.mentions || 0) + 1; } catch (_) { /* next time */ }
+        try { deps.chat().speak(bot, `${leads[story.id % leads.length]} ${headlines.get(story.id) || story.text}`); stats.mentions = (stats.mentions || 0) + 1; } catch (_) { /* next time */ }
       }
     }
   }
@@ -558,7 +613,7 @@ function startIncursion(now) {
   if (!systems.length) return null;
   const allies = ranked.slice(1, 3).map(([id]) => id).filter((id) => regionOf(homeSystemOf(id)) === region);
   const corps = [leader, ...allies];
-  const incursion = { corps, regionID: region, systems: systems.slice(0, 40), until: now + INCURSION_MS };
+  const incursion = { corps, regionID: region, systems: systems.slice(0, 40), until: now + incursionMs() };
   load().incursions = [...load().incursions.filter((entry) => entry.until > now), incursion];
   stats.incursions += 1;
   record({ kind: "incursion", text: told(now / 60_000, [`Pirates surge into the low and null systems around ${systemName(systems[0])}: ${corps.map(corpName).join(", ")} are hunting there.`,
@@ -578,7 +633,7 @@ function incursionSystemFor(corporationID, now = deps.now()) {
 function startShock(now) {
   const [typeID, name] = STAPLES[Math.floor(Math.random() * STAPLES.length)];
   const kind = Math.random() < 0.5 ? "shortage" : "glut";
-  const shock = { typeID, name, kind, until: now + SHOCK_MS };
+  const shock = { typeID, name, kind, until: now + shockMs() };
   load().shocks = [...load().shocks.filter((entry) => entry.until > now && entry.typeID !== typeID), shock];
   stats.shocks += 1;
   record({ kind: "market", text: kind === "shortage"
@@ -622,6 +677,13 @@ function wealthEvents() {
 }
 
 // ---------------------------------------------------------------- politics
+
+// Every coalition in the news: { name: [corporationID] } (a copy).
+function coalitionList() {
+  const out = {};
+  for (const [name, members] of Object.entries(load().coalitions || {})) out[name] = [...members];
+  return out;
+}
 
 function coalitionOf(corporationID) {
   const id = String(positive(corporationID));
@@ -686,8 +748,9 @@ function membersOf(corporationID) {
   try { return (deps.corporations().getCharacterIDsInCorporation(positive(corporationID)) || []).map(positive).filter(Boolean); } catch (_) { return []; }
 }
 
+// null when the wallet cannot be read: an unread wallet is not a broke one.
 function walletOf(corporationID) {
-  try { return Number(deps.corpWallet().getCorporationWalletBalance(positive(corporationID), 1000)) || 0; } catch (_) { return 0; }
+  try { return Number(deps.corpWallet().getCorporationWalletBalance(positive(corporationID), 1000)) || 0; } catch (_) { return null; }
 }
 
 // The friendly corporation that takes over a failing one: its coalition,
@@ -704,7 +767,7 @@ function absorberFor(corporationID) {
   friends.delete(positive(corporationID));
   return [...friends].filter(isBotCorporation)
     .map((id) => ({ id, members: membersOf(id).length, money: walletOf(id) }))
-    .filter((row) => row.members >= ABSORB_MIN_MEMBERS && row.money > BROKE_ISK * 4)
+    .filter((row) => row.members >= absorbMinMembers() && row.money > BROKE_ISK * 4)
     .sort((a, b) => b.members - a.members || b.money - a.money)[0] || null;
 }
 
@@ -813,10 +876,22 @@ function closeAbsorbed(fromID, toID, oldCeo, absorberSession) {
   return true;
 }
 
-function absorb(corporationID) {
+// The absorber a queued absorption was given, while it can still take pilots.
+function queuedAbsorber(corporationID) {
+  const id = positive(corporationID);
+  const record = id ? deps.corporations().getCorporationRecord(id) : null;
+  return record && !record.deleted && isBotCorporation(id) ? { id } : null;
+}
+
+// options.into: the absorber chosen when the absorption was queued.
+// options.budgetMs: stop after this long once a pilot has been tried; the
+// result then says pending and the rest move on a later step. The wallets,
+// hangars, structures and the closing follow once every pilot has moved.
+function absorb(corporationID, options = {}) {
   const fromID = positive(corporationID);
-  const target = absorberFor(fromID);
+  const target = options.into ? queuedAbsorber(options.into) : absorberFor(fromID);
   if (!target) return null;
+  const budgetMs = Number.isFinite(Number(options.budgetMs)) ? Number(options.budgetMs) : Infinity;
   const absorber = deps.corporations().getCorporationRecord(target.id) || {};
   const ceo = deps.bots().getBotByCharacterID(positive(absorber.ceoID));
   if (!ceo) return null;
@@ -824,10 +899,14 @@ function absorb(corporationID) {
   const session = deps.bots().createBotSession(ceo);
   const registry = deps.registry();
   let moved = 0;
+  let tried = 0;
+  const startedAt = Date.now();
   for (const memberID of membersOf(fromID)) {
     if (memberID === oldCeoID) continue;
     const bot = deps.bots().getBotByCharacterID(memberID);
     if (!bot) continue;
+    if (tried > 0 && Date.now() - startedAt >= budgetMs) return { into: target.id, moved, closed: false, pending: true };
+    tried += 1;
     try { if (registry && deps.bots().acceptBotCorporationInvitation(registry, session, bot, target.id).success) moved += 1; } catch (_) { /* tried again next pass */ }
   }
   moveWallets(fromID, target.id);
@@ -865,15 +944,37 @@ function replaceCeo(corporationID, reason = "") {
   return heir;
 }
 
+function absorbQueue() {
+  const all = load();
+  if (!Array.isArray(all.absorbing)) all.absorbing = [];
+  return all.absorbing;
+}
+
 function politics() {
   const corps = new Map();
   for (const bot of roster()) if (isBotCorporation(bot.corporationID)) corps.set(positive(bot.corporationID), true);
+  const queue = absorbQueue();
+  const busy = new Set(queue.flatMap((entry) => [positive(entry.fromID), positive(entry.into)]));
   let absorbed = 0;
   let replaced = 0;
   for (const corporationID of [...corps.keys()].sort(() => Math.random() - 0.5).slice(0, 150)) {
+    if (busy.has(corporationID)) continue;
     const members = membersOf(corporationID).length;
-    if (absorbed < 2 && (members < ABSORB_MIN_MEMBERS || walletOf(corporationID) < BROKE_ISK)) {
-      if (absorb(corporationID)) { absorbed += 1; continue; }
+    const failing = () => {
+      if (members < absorbMinMembers()) return true;
+      const money = walletOf(corporationID);
+      return money !== null && money < BROKE_ISK;
+    };
+    if (queue.length < ABSORB_MAX_QUEUED && failing()) {
+      const target = absorberFor(corporationID);
+      if (target && !busy.has(target.id)) {
+        queue.push({ fromID: corporationID, into: target.id, at: deps.now(), idle: 0 });
+        require("./playerBotFeatureLog").note("absorb", "queued", `corporation ${corporationID} into ${target.id}`);
+        busy.add(corporationID); busy.add(target.id);
+        absorbed += 1;
+        save();
+        continue;
+      }
     }
     if (replaced < 2) {
       let losing = false;
@@ -883,6 +984,52 @@ function politics() {
   }
   spreadWars();
   return { absorbed, replaced };
+}
+
+// Is the server quiet enough to move pilots between corporations?
+function absorbWindow() {
+  if (deps.uptimeMs() < STARTUP_QUIET_MS) return { open: false, why: "the server is still starting" };
+  const players = playersOnline();
+  if (players > 0) return { open: false, why: `${players} player(s) online` };
+  const lag = deps.lag();
+  if (lag > ABSORB_LAG_OK_MS) return { open: false, why: `the server is busy (tick lag ${lag} ms)` };
+  return { open: true };
+}
+
+// One step of the first queued absorption.
+let nextAbsorbAt = 0;
+function continueAbsorbing(now = deps.now()) {
+  const queue = absorbQueue();
+  if (!queue.length || now < nextAbsorbAt) return null;
+  nextAbsorbAt = now + ABSORB_STEP_MS;
+  const window = absorbWindow();
+  stats.absorbWaiting = window.open ? "" : window.why;
+  if (!window.open) { require("./playerBotFeatureLog").note("absorb", "waiting", window.why || "window closed"); return null; }
+  const entry = queue[0];
+  const fromID = positive(entry.fromID);
+  const from = fromID ? deps.corporations().getCorporationRecord(fromID) : null;
+  const drop = (why) => {
+    queue.shift();
+    save();
+    if (why) deps.logger().warn(`[PlayerBots] Absorbing corporation ${fromID} into ${positive(entry.into)} stopped: ${why}`);
+    if (why) require("./playerBotFeatureLog").note("absorb", "stopped", `corporation ${fromID}: ${why}`, "warn");
+    return { fromID, dropped: true, why };
+  };
+  if (!from || from.deleted || !membersOf(fromID).length) return drop("");
+  if (!queuedAbsorber(entry.into)) return drop("the absorber is gone");
+  const startedAt = Date.now();
+  let out = null;
+  try { out = absorb(fromID, { into: entry.into, budgetMs: ABSORB_BUDGET_MS }); } catch (error) {
+    stats.lastError = `absorb: ${String(error && error.message || error).slice(0, 120)}`;
+  }
+  // A slow step waits longer before the next one.
+  nextAbsorbAt = now + Math.max(ABSORB_STEP_MS, (Date.now() - startedAt) * 20);
+  require("./playerBotFeatureLog").note("absorb", "step", `corporation ${fromID} into ${positive(entry.into)}: ${out && out.moved || 0} moved in ${Date.now() - startedAt} ms${out && out.closed ? ", closed" : ""}`);
+  if (out && out.closed) { drop(""); return out; }
+  entry.idle = out && out.moved > 0 ? 0 : (Number(entry.idle) || 0) + 1;
+  save();
+  if (entry.idle >= ABSORB_GIVE_UP_STEPS) return drop(`nothing moved in ${ABSORB_GIVE_UP_STEPS} steps`);
+  return out;
 }
 
 // ---------------------------------------------------------------- the beat
@@ -899,17 +1046,18 @@ function tick(now = deps.now()) {
     all.lastEventAt = now;
     save();
     try {
-      if (Math.random() < INCURSION_CHANCE && !all.incursions.some((entry) => entry.until > now)) startIncursion(now);
-      else if (Math.random() < SHOCK_CHANCE) startShock(now);
-      // Pilots getting rich or broke are not news (Indra, 2026-12-05: ISK
+      if (Math.random() < incursionChance() && !all.incursions.some((entry) => entry.until > now)) startIncursion(now);
+      else if (Math.random() < shockChance()) startShock(now);
+      // Pilots getting rich or broke are not news (Luna, 2026-12-05: ISK
       // gains and losses are not interesting to players).
     } catch (error) { stats.lastError = `events: ${String(error && error.message || error).slice(0, 120)}`; }
   }
-  if (now - Number(all.lastPoliticsAt || 0) >= POLITICS_EVERY_MS) {
+  if (deps.uptimeMs() >= STARTUP_QUIET_MS && now - Number(all.lastPoliticsAt || 0) >= POLITICS_EVERY_MS) {
     all.lastPoliticsAt = now;
     save();
     try { politics(); } catch (error) { stats.lastError = `politics: ${String(error && error.message || error).slice(0, 120)}`; }
   }
+  try { continueAbsorbing(now); } catch (error) { stats.lastError = `absorbing: ${String(error && error.message || error).slice(0, 120)}`; }
 }
 
 // The brain's corporate politics command.
@@ -935,10 +1083,11 @@ function brief(limit = 12) {
 }
 
 function status() {
-  return { enabled: enabled(), ...stats, newsRoom: load().newsRoom, logSize: load().log.length };
+  return { enabled: enabled(), ...stats, absorbing: absorbQueue().length, newsRoom: load().newsRoom, logSize: load().log.length };
 }
 
 module.exports = {
+  coalitionList,
   setBulletins,
   bulletinsOn,
   NEWS_CHANNEL_NAME,
@@ -958,6 +1107,7 @@ module.exports = {
   record,
   status,
   tick,
-  _testing: { deps, stats, digestReaders, reachPlayers, publishPlayerBulletins, startIncursion, startShock, absorb, replaceCeo, joinCoalition, spreadWars, politics, wealthEvents,
-    reset() { store = blank(); headlines.clear(); } },
+  _testing: { deps, stats, clip, digestReaders, reachPlayers, publishPlayerBulletins, startIncursion, startShock, absorb, replaceCeo, joinCoalition, spreadWars, politics, wealthEvents,
+    continueAbsorbing, absorbWindow, absorbQueue,
+    reset() { store = blank(); headlines.clear(); nextAbsorbAt = 0; } },
 };

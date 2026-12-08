@@ -915,15 +915,25 @@ function workingIDs() {
 // Shown online to players: a registered session, work under way (a pilot
 // sleeping between steps of its job is still at work), or an idle pilot in
 // its play hours (playerBotOnlineCurveRuntime: no session, no cost).
+// The pilot's session when it is in sight, without creating one: listed in
+// Local, or flying in space where a player can see it (a pilot over the
+// connection limit is in space but not listed). null for pilots on paper.
+function peekSightSession(characterID) {
+  const id = normalizePositiveID(characterID);
+  const registered = registeredActors.get(id);
+  if (registered) return registered;
+  const session = actorSessions.get(id);
+  return session && session._space ? session : null;
+}
+
 function isShownOnline(characterID) {
   const id = normalizePositiveID(characterID);
   if (!id) return false;
   if (registeredActors.has(id)) return true;
-  try { if (workingIDs().has(id)) return true; } catch (_) { /* fall through */ }
-  try {
-    if (!playerBots.getBotByCharacterID(id)) return false;
-    return require("./playerBotOnlineCurveRuntime").inPlayHours(id);
-  } catch (_) { return false; }
+  // Online is real: a session, or a job under way (Luna, 2026-12-06). An idle
+  // pilot is not shown online, even in its play hours; the director gives
+  // every pilot in its play hours a job instead.
+  try { return workingIDs().has(id); } catch (_) { return false; }
 }
 
 // The pilot's work sleeps until its next step: drop the admission that kept
@@ -1495,14 +1505,73 @@ function dock(bot, stationID) {
   }
 }
 
-function findStargateRoute(fromSystemID, toSystemID) {
+// Ansiblex jump bridges an alliance may use, as extra route links:
+// systemID -> [{ structureID, destinationStructureID, destinationSolarSystemID }].
+// Read from the structure table at most once every two minutes per alliance
+// (corporation markets phase 3, Luna 2026-12-07: every pilot routes through
+// its alliance's Ansiblex network).
+const BRIDGE_CACHE_MS = 2 * 60_000;
+const bridgeCache = new Map();
+const bridgeRefused = new Map(); // characterID -> until (a ship the bridges refuse)
+function allianceOfCorporation(corporationID) {
+  try {
+    return normalizePositiveID((require("../corporation/corporationState").getCorporationRecord(normalizePositiveID(corporationID)) || {}).allianceID);
+  } catch (_) { return 0; }
+}
+function allianceBridgeEdges(allianceID) {
+  const alliance = normalizePositiveID(allianceID);
+  if (!alliance) return null;
+  const cached = bridgeCache.get(alliance);
+  if (cached && Date.now() - cached.at < BRIDGE_CACHE_MS) return cached.edges;
+  let edges = null;
+  try {
+    const links = require("../structure/structureJumpBridgeLinks");
+    const structures = require("../structure/structureState").listStructures({ includeDestroyed: false, refresh: false }) || [];
+    for (const source of structures) {
+      if (!links.isAnsiblexStructure(source)) continue;
+      const owner = normalizePositiveID(source.allianceID) || allianceOfCorporation(source.ownerCorpID || source.ownerID);
+      if (owner !== alliance) continue;
+      const destination = links.getActiveJumpBridgeDestination(source, structures);
+      if (!destination) continue;
+      const systemID = normalizePositiveID(source.solarSystemID);
+      edges ||= new Map();
+      if (!edges.has(systemID)) edges.set(systemID, []);
+      edges.get(systemID).push({
+        ansiblex: true,
+        itemID: normalizePositiveID(source.structureID),
+        destinationID: normalizePositiveID(destination.structureID),
+        destinationSolarSystemID: normalizePositiveID(destination.solarSystemID),
+      });
+    }
+  } catch (_) { edges = null; }
+  // A changed network drops the alliance's cached routes.
+  const signature = edges ? [...edges.values()].flat().map((edge) => `${edge.itemID}>${edge.destinationID}`).sort().join(",") : "";
+  if (cached && cached.signature !== signature) {
+    for (const key of [...stargateRouteCache.keys()]) if (key.startsWith(`a${alliance}:`)) stargateRouteCache.delete(key);
+  }
+  if (bridgeCache.size > 500) bridgeCache.clear();
+  bridgeCache.set(alliance, { at: Date.now(), edges, signature });
+  return edges;
+}
+// Route options for a pilot: its alliance's bridges, unless its ship was
+// refused by one lately (capitals and some hulls may not use them).
+function routeOptionsFor(bot, corporationID = 0) {
+  const id = normalizePositiveID(bot && bot.characterID);
+  if (id && (bridgeRefused.get(id) || 0) > Date.now()) return {};
+  const alliance = allianceOfCorporation(corporationID || (bot && bot.corporationID));
+  return alliance ? { allianceID: alliance } : {};
+}
+
+function findStargateRoute(fromSystemID, toSystemID, options = {}) {
   const startID = normalizePositiveID(fromSystemID);
   const destinationID = normalizePositiveID(toSystemID);
   if (!startID || !destinationID || !worldData.getSolarSystemByID(startID) ||
       !worldData.getSolarSystemByID(destinationID)) {
     return { success: false, message: "The source or destination system does not exist." };
   }
-  const cacheKey = `${startID}:${destinationID}`;
+  const bridges = options && options.allianceID ? allianceBridgeEdges(options.allianceID) : null;
+  const prefix = bridges ? `a${normalizePositiveID(options.allianceID)}:` : "";
+  const cacheKey = `${prefix}${startID}:${destinationID}`;
   const cached = readCachedStargateRoute(cacheKey);
   if (cached) return cached;
   if (startID === destinationID) {
@@ -1528,7 +1597,7 @@ function findStargateRoute(fromSystemID, toSystemID) {
     const currentFrontier = routeFrontiersBySystem.get(current.systemID) || [];
     if (!currentFrontier.some((candidate) => candidate.sequence === current.sequence)) continue;
     if (current.systemID === destinationID) {
-      const destSelfKey = `${destinationID}:${destinationID}`;
+      const destSelfKey = `${prefix}${destinationID}:${destinationID}`;
       if (!stargateRouteCache.has(destSelfKey)) {
         const selfSystemIDs = [destinationID];
         rememberStargateRoute(destSelfKey, {
@@ -1543,7 +1612,7 @@ function findStargateRoute(fromSystemID, toSystemID) {
         for (let i = 1; i < current.systemIDs.length - 1; i += 1) {
           const hopSystemID = current.systemIDs[i];
           suffixCost -= routeSystemCost(hopSystemID);
-          const suffixKey = `${hopSystemID}:${destinationID}`;
+          const suffixKey = `${prefix}${hopSystemID}:${destinationID}`;
           if (!stargateRouteCache.has(suffixKey)) {
             const suffixSystemIDs = current.systemIDs.slice(i);
             rememberStargateRoute(suffixKey, {
@@ -1566,9 +1635,12 @@ function findStargateRoute(fromSystemID, toSystemID) {
     }
     if (current.gates.length >= MAX_STARGATE_ROUTE_HOPS) continue;
     // worldData builds the per-system adjacency lists in itemID order once.
-    const gates = worldData.getStargatesForSystem(current.systemID);
+    // The alliance's Ansiblex bridges are links too.
+    const gates = bridges && bridges.has(current.systemID)
+      ? [...worldData.getStargatesForSystem(current.systemID), ...bridges.get(current.systemID)]
+      : worldData.getStargatesForSystem(current.systemID);
     for (const gate of gates) {
-      const destinationGate = worldData.getStargateByID(gate.destinationID);
+      const destinationGate = gate.ansiblex ? null : worldData.getStargateByID(gate.destinationID);
       const nextSystemID = normalizePositiveID(gate.destinationSolarSystemID) ||
         normalizePositiveID(destinationGate && destinationGate.solarSystemID);
       if (!nextSystemID) continue;
@@ -1604,7 +1676,7 @@ function previewSystemRoute(bot, destinationSystemID) {
   const character = readCharacterRecord(bot && bot.characterID) || {};
   const session = getActorSession(bot);
   const currentSystemID = normalizePositiveID(session.solarsystemid || character.solarSystemID);
-  const route = findStargateRoute(currentSystemID, destinationID);
+  const route = findStargateRoute(currentSystemID, destinationID, routeOptionsFor(bot, character.corporationID));
   return route.success
     ? {
       success: true,
@@ -1655,9 +1727,10 @@ function advanceSystemRoute(bot, destinationSystemID) {
     };
   }
 
-  const route = findStargateRoute(currentSystemID, destinationID);
+  const route = findStargateRoute(currentSystemID, destinationID, routeOptionsFor(bot, attached.session.corporationID || attached.session.corpid));
   if (!route.success) return route;
   const sourceGate = route.gates[0];
+  if (sourceGate && sourceGate.ansiblex) return jumpAnsiblex(bot, attached, sourceGate, route, currentSystemID, destinationID);
   const destinationGate = worldData.getStargateByID(sourceGate && sourceGate.destinationID);
   const sourceEntity = sourceGate && attached.scene.getEntityByID(sourceGate.itemID);
   if (!sourceGate || !destinationGate) {
@@ -1803,6 +1876,49 @@ function advanceSystemRoute(bot, destinationSystemID) {
   }
 }
 
+// One hop through an Ansiblex: warp to it, approach, jump. A refusal (a hull
+// the bridge does not take, no access, no charge) keeps this pilot on
+// stargates for an hour.
+const ANSIBLEX_RANGE_METERS = 2_000;
+function jumpAnsiblex(bot, attached, bridge, route, currentSystemID, destinationID) {
+  const progress = { stage: "ansiblex", currentSystemID, destinationSystemID: destinationID,
+    nextSystemID: bridge.destinationSolarSystemID, gateID: bridge.itemID, remainingHops: route.gates.length };
+  const entity = attached.scene.getEntityByID(bridge.itemID);
+  const refuse = (why) => {
+    bridgeRefused.set(normalizePositiveID(bot.characterID), Date.now() + 60 * 60_000);
+    if (bridgeRefused.size > 20_000) bridgeRefused.clear();
+    return { success: true, deferred: true, delayMs: 2_000, message: `${bot.characterName} cannot use the Ansiblex (${why}); taking the stargates.`, progress };
+  };
+  if (!entity) return refuse("not on the overview");
+  if (attached.entity.mode === "WARP" || attached.session._transitionState) {
+    return { success: true, deferred: true, delayMs: 5000, message: `${bot.characterName} is finishing its current movement.`, progress };
+  }
+  const distance = getSurfaceDistanceBetweenEntities(attached.entity, entity);
+  if (distance > MIN_WARP_DISTANCE_METERS) {
+    const result = warp(bot, bridge.itemID);
+    return result.success ? { success: true, deferred: true, delayMs: 5000, message: result.message, progress } : refuse(result.message);
+  }
+  if (distance > ANSIBLEX_RANGE_METERS) {
+    const result = approach(bot, bridge.itemID);
+    return result.success ? { success: true, deferred: true, delayMs: 5000, message: `${bot.characterName} is approaching the Ansiblex.`, progress } : refuse(result.message);
+  }
+  try {
+    const Bridges = require("../structure/structureJumpBridgeMgrService");
+    // The jump settles asynchronously; a refusal there keeps the pilot on
+    // stargates, and the next step sees where it ended up.
+    Promise.resolve(new Bridges().Handle_CmdJumpThroughStructureStargate([bridge.itemID], attached.session)).catch((error) => {
+      bridgeRefused.set(normalizePositiveID(bot.characterID), Date.now() + 60 * 60_000);
+      log.info(`[PlayerBots] Ansiblex jump refused char=${bot.characterID} bridge=${bridge.itemID}: ${describeError(error)}.`);
+      require("./playerBotFeatureLog").note("ansiblex", "jump-refused", `${bot.characterName}: ${describeError(error)}`, "warn");
+    });
+    log.info(`[PlayerBots] Actor Ansiblex jump char=${bot.characterID} from=${bridge.itemID} to=${bridge.destinationID} destinationSystem=${bridge.destinationSolarSystemID}.`);
+    require("./playerBotFeatureLog").note("ansiblex", "jump", `${bot.characterName} to ${bridge.destinationSolarSystemID}`);
+    return { success: true, deferred: true, delayMs: 5_000, message: `${bot.characterName} is jumping through the Ansiblex to system ${bridge.destinationSolarSystemID}.`, progress };
+  } catch (error) {
+    return refuse(describeError(error));
+  }
+}
+
 function getSpaceState(bot) {
   const session = getActorSession(bot);
   if (isDockedSession(session)) return { inSpace: false, docked: true, busy: false, distanceTo: () => null };
@@ -1870,6 +1986,11 @@ function getDogmaService() {
 // Ore is credited by the server's own mining cycle settlement.
 const miningOreValueCache = new Map();
 const MINING_ORE_VALUE_CACHE_MS = 5 * 60 * 1000;
+
+// Module types that cannot mine a rock type ("typeID:yieldTypeID"), and rock
+// types a pilot's ship cannot mine at all ("characterID:yieldTypeID" -> until).
+const incompatibleMining = new Set();
+const unmineableYield = new Map();
 
 async function readOreMarketValuePerUnit(bot, stationID, typeID) {
   const cacheKey = `${Number(stationID)}:${Number(typeID)}`;
@@ -1957,6 +2078,7 @@ async function mineNearestAsteroid(bot, miningModules, approachMeters, marketSta
   const active = entity.activeModuleEffects instanceof Map ? entity.activeModuleEffects : new Map();
   const busyModules = miningModules.filter((module) => active.has(Number(module.itemID)));
   const matchesOre = entry => entry?.state?.yieldKind === "ore" &&
+      !((unmineableYield.get(`${bot.characterID}:${Number(entry.state.yieldTypeID) || 0}`) || 0) > Date.now()) &&
       (!options.missionInstanceID ||
         (entry.entity.dungeonMaterializedMiningRock === true &&
          Number(entry.entity.dungeonSiteInstanceID) === options.missionInstanceID &&
@@ -2094,9 +2216,32 @@ async function mineNearestAsteroid(bot, miningModules, approachMeters, marketSta
         getDogmaService().Handle_Deactivate([Number(module.itemID), "miningLaser"], session);
         active.delete(Number(module.itemID));
       }
-      getDogmaService().Handle_Activate([Number(module.itemID), "miningLaser", Number(asteroid.itemID), null], session);
+      // A module that cannot mine this kind of rock (an ice harvester on
+      // ore, plain lasers on mercoxit) is remembered and skipped, so it is
+      // not fired at it every cycle and the other lasers still run.
+      const yieldTypeID = Number(target.state && target.state.yieldTypeID) || 0;
+      const pairKey = `${Number(module.typeID) || Number(module.itemID)}:${yieldTypeID}`;
+      if (incompatibleMining.has(pairKey)) continue;
+      try {
+        getDogmaService().Handle_Activate([Number(module.itemID), "miningLaser", Number(asteroid.itemID), null], session);
+      } catch (error) {
+        if (!/TARGET_INVALID_FOR_MODULE/.test(describeError(error))) throw error;
+        if (incompatibleMining.size > 2_000) incompatibleMining.clear();
+        incompatibleMining.add(pairKey);
+        require("./playerBotFeatureLog").note("mining", "laser-skip", `module type ${Number(module.typeID) || module.itemID} cannot mine yield ${yieldTypeID}`);
+        continue;
+      }
       activatedModuleIDs.push(Number(module.itemID));
       activeMiningModuleIDs.push(Number(module.itemID));
+    }
+    if (!activeMiningModuleIDs.length) {
+      // None of this ship's modules can mine this rock: the next pick leaves
+      // its kind out.
+      const yieldTypeID = Number(target.state && target.state.yieldTypeID) || 0;
+      if (yieldTypeID) unmineableYield.set(`${bot.characterID}:${yieldTypeID}`, Date.now() + 6 * 60 * 60_000);
+      if (unmineableYield.size > 5_000) unmineableYield.clear();
+      require("./playerBotFeatureLog").note("mining", "rock-skipped", `${bot.characterName}: nothing fitted mines type ${yieldTypeID}`);
+      return { success: false, message: `No fitted mining module can mine asteroid ${asteroid.itemID} (type ${yieldTypeID}); another rock is chosen.` };
     }
   } catch (error) {
     return { success: false, message: `Miner activation was rejected: ${describeError(error)}.` };
@@ -2301,6 +2446,98 @@ function dockUnseenIdle(watched, working, now = Date.now()) {
   return docked;
 }
 
+// Working pilots left in space out of sight. A live trip lasts minutes; a
+// pilot still in space with no player near after staleSpaceMinutes() (default
+// 45, EVEJS_PLAYER_BOTS_STALE_SPACE_MINUTES, 0 off) is stuck there: its scene
+// keeps ticking for nobody and NPCs grind its ship down (2026-12-08: bot
+// sessions in space grew 8 -> 35 and scenes 22 -> 44 overnight with nobody
+// online, and the space tick held the game loop for seconds). It is docked at
+// a station in its system, like an idle pilot; its job carries on from the
+// station (undocking again, or going on paper, out of sight).
+const STALE_DOCKS_PER_SWEEP = 10;
+const unseenSince = new Map(); // characterID -> first seen in space out of sight
+const staleStats = { docked: 0, lastAt: null };
+function staleSpaceMinutes() {
+  const raw = process.env.EVEJS_PLAYER_BOTS_STALE_SPACE_MINUTES;
+  const value = raw === undefined || raw === "" ? 45 : Number(raw);
+  return Number.isFinite(value) && value >= 0 ? Math.min(24 * 60, value) : 45;
+}
+
+function dockStaleUnseen(watched, now = Date.now()) {
+  const minutes = staleSpaceMinutes();
+  const inSpace = inSpaceActors();
+  for (const id of [...unseenSince.keys()]) {
+    const systemID = inSpace.get(id);
+    if (!systemID || watched.has(systemID)) unseenSince.delete(id);
+  }
+  if (!(minutes > 0) || process.env.EVEJS_PLAYER_BOTS_OFFLINE_SIM === "0") return 0;
+  let humanControlled = new Set();
+  try { humanControlled = require("./playerBotCapacityRuntime").getHumanControlledBotIDs(); } catch (_) { humanControlled = new Set(); }
+  const quiet = require("./playerBotQuietTravelRuntime");
+  let docked = 0;
+  for (const [id, systemID] of inSpace) {
+    if (!systemID || watched.has(systemID) || humanControlled.has(id)) continue;
+    if (!unseenSince.has(id)) { unseenSince.set(id, now); continue; }
+    if (docked >= STALE_DOCKS_PER_SWEEP || now - unseenSince.get(id) < minutes * 60_000) continue;
+    try {
+      if (require("./playerBotFleetCommandRuntime").isEnrolled(id)) continue;
+      if (require("./playerBotLocalDefenseAdapter").hasLease(id)) continue;
+    } catch (_) { continue; }
+    const bot = playerBots.getBotByCharacterID(id);
+    if (!bot || bot.status === "paused") continue;
+    const session = actorSessions.get(id);
+    if (!session || isDockedSession(session) || session._transitionState) continue;
+    let shipTypeID = 0;
+    try {
+      if (!session._space) continue;
+      const scene = spaceRuntime.getSceneForSession(session);
+      const entity = scene && scene.getShipEntityForSession(session);
+      if (!entity) continue;
+      // Tackled or mid-warp: next sweep.
+      if (Number(entity.warpScrambleStatus) > 0 || entity.mode === "WARP" || entity.pendingWarp) continue;
+      shipTypeID = Number(entity.typeID) || 0;
+      const drones = require("./playerBotCombatRuntime").getControlledDrones(scene, entity.itemID);
+      if (drones.length > 0) {
+        // Drones are scooped by their own job; recall them and try again.
+        try { require("../drone/droneRuntime").commandReturnBay?.(session, drones.map((drone) => Number(drone.itemID))); } catch (_) { /* next sweep */ }
+        continue;
+      }
+    } catch (_) { continue; }
+    const corporationID = normalizePositiveID(session.corporationID || session.corpid || bot.corporationID);
+    const dockableID = quiet._testing.dockableIn(systemID, corporationID);
+    if (!dockableID) continue;
+    try {
+      const moved = require("../../space/transitions").jumpSessionToDockableLocation(session, dockableID);
+      if (moved && moved.success === false) continue;
+      docked += 1;
+      const outOfSightMinutes = Math.round((now - unseenSince.get(id)) / 60_000);
+      unseenSince.delete(id);
+      try { require("./playerBotFeatureLog").note("sight", "stale-docked", `${bot.characterName || id} (ship type ${shipTypeID}) in system ${systemID} after ${outOfSightMinutes} min in space out of sight`); } catch (_) { /* log is a bonus */ }
+    } catch (_) { /* next sweep */ }
+  }
+  if (docked) {
+    staleStats.docked += docked;
+    staleStats.lastAt = new Date(now).toISOString();
+    invalidateWorkSplit();
+    log.info(`[PlayerBots] Docked ${docked} working pilot(s) left in space out of sight for over ${minutes} min.`);
+  }
+  return docked;
+}
+
+// Scene and bot-session counts for the 30-minute [FeatureSummary] line.
+function spaceGauges() {
+  let scenes = 0;
+  let emptyScenes = 0;
+  try {
+    for (const scene of spaceRuntime.scenes.values()) {
+      scenes += 1;
+      if (!(scene && scene.sessions instanceof Map && scene.sessions.size > 0)) emptyScenes += 1;
+    }
+  } catch (_) { /* no runtime yet */ }
+  return { scenes, emptyScenes, botSessions: actorSessions.size, botsInSpace: inSpaceActors().size,
+    staleDocked: staleStats.docked, staleWatching: unseenSince.size };
+}
+
 let arrivalTimer = null;
 let lastPlayerSystems = new Set();
 let lastSleeping = new Map();
@@ -2326,6 +2563,7 @@ function checkArrivals() {
     }
     lastSleeping = split.sleeping;
     try { dockUnseenIdle(watched, split.all); } catch (error) { log.warn(`[PlayerBots] Idle docking failed: ${error.message}`); }
+    try { dockStaleUnseen(watched); } catch (error) { log.warn(`[PlayerBots] Stale space docking failed: ${error.message}`); }
     try { releaseBotSkillCaches(); } catch (error) { log.warn(`[PlayerBots] Skill cache release failed: ${error.message}`); }
     const systems = playerSystemIDs();
     const arrived = [...systems].some((systemID) => !lastPlayerSystems.has(systemID));
@@ -2354,6 +2592,7 @@ function start() {
   try { require("./playerBotProfilerRuntime").startWatch(); } catch (_) { /* profiling is optional */ }
   try { require("../_shared/guestLists").addListedGuestProvider(dockedDataGuests); } catch (_) { /* guest lists show sessions only */ }
   try { require("./playerBotPerfLogRuntime").start(); } catch (_) { /* the record is optional */ }
+  try { require("./playerBotHistoryRuntime").start(); } catch (_) { /* the graphs are optional */ }
   try { require("./playerBotCorpMixRuntime").start(); } catch (_) { /* corporations stay as they are */ }
   try { require("./playerBotHqStewardRuntime").start(); } catch (_) { /* no HQ stewards */ }
   try { require("./playerBotCorpSkinsRuntime").start(); } catch (_) { /* ships stay plain */ }
@@ -2415,6 +2654,7 @@ async function shutdown() {
   arrivalTimer = null;
   try { require("./playerBotProfilerRuntime").stopWatch(); } catch (_) { /* profiling is optional */ }
   try { require("./playerBotPerfLogRuntime").stop(); } catch (_) { /* the record is optional */ }
+  try { require("./playerBotHistoryRuntime").stop(); } catch (_) { /* the graphs are optional */ }
   if (corporationBotPresenceTimer) clearInterval(corporationBotPresenceTimer);
   corporationBotPresenceTimer = null;
   await require("./playerBotPortraitRuntime").stopPortraitRepair();
@@ -2456,7 +2696,14 @@ function releaseActor(characterID) {
   return true;
 }
 
+try { require("./playerBotFeatureLog").gauge("space", spaceGauges); } catch (_) { /* the summary is a bonus */ }
+
 module.exports = {
+  dockStaleUnseen,
+  spaceGauges,
+  staleSpaceMinutes,
+  routeOptionsFor,
+  allianceBridgeEdges,
   listedLocalPilots,
   dockedDataGuests,
   makeReal,
@@ -2521,6 +2768,7 @@ module.exports = {
   findStargateRoute,
   getBotLocation,
   getBotPresenceInfo,
+  peekSightSession,
   getConnectedBotCharacterIDs,
   getConnectionPlan: (bots, options) => buildConnectionPlan(bots || playerBots.listBots(), options || {}),
   isBotConnectedForWork,

@@ -4,6 +4,8 @@
 
 import { getJSON, postJSON } from "./api.js";
 import { $, esc, num, toast, confirmDialog, pageHead, icon, notice } from "./ui.js";
+import { renderBrainSettings } from "./view-brain.js";
+import { renderShipFits } from "./ship-fits.js";
 
 export const autoRefresh = false;
 
@@ -16,13 +18,14 @@ const FIELDS = [
   ["connectionWindowHours", "Online rotation (hours)", ["connectionWindowMs", 3_600_000], 0.083333333, 168, "any", "How long a group stays online before the next takes over.", "population"],
   ["maxPerSystem", "Most pilots per system", null, 1, 300, 1, "Stops pilots entering space in a full system; the director moves residents out.", "population"],
   ["directorLagLimitMs", "Director lag limit (ms)", null, 100, 10000, 1, "The director gives out fewer jobs while tick lag stays above this, and more while it stays under 40% of it.", "work"],
-  ["livingSharePercent", "Living floor (% of roster)", null, 0, 100, 1, "This share of the roster works at all times, players online or not: off-hours pilots are called in from the least busy corporations, and the autoscale never cuts below it. Never under 500 pilots, never over Work slots. 50% is about everyone inside their play hours.", "work"],
+  ["livingSharePercent", "Living floor (% of roster)", null, 0, 100, 1, "This share of the roster works at all times, players online or not: off-hours pilots are called in from the least busy corporations, and the autoscale never cuts below it. Never under 500 pilots, never over Work slots. It also never falls below the pilots inside their play hours: every one of them gets work.", "work"],
   ["directorCapFloor", "Director cap floor", null, 1, 25000, 1, "However laggy the server, the director keeps at least this many pilots working (up to Work slots). With the autoscale on, the living floor replaces it.", "work"],
   ["maxConcurrentWork", "Work slots", null, 1, 25000, 1, "Most pilots running jobs at once; the director works up to this while tick lag allows.", "work"],
   ["maxConcurrentRelocations", "Relocations at once", null, 1, 1000, 1, "", "work"],
   ["maxConcurrentColonySetups", "PI colony setups at once", null, 1, 500, 1, "", "work"],
   ["homeRangeJumps", "Stay within (jumps of HQ)", null, 0, 30, 1, "Between jobs, bots further than this from their corporation's headquarters fly home first. 0 lets them roam.", "home"],
   ["allianceMode", "Alliance mode (0 off, 1 karma, 2 population)", null, 0, 2, 1, "How bot corporations form alliances besides the ones you set up on the Alliances page: 0 none, 1 corporations with a shared enemy ally, 2 each empire's corporations band together at once.", "home"],
+  ["coalitionMaxCorps", "Corporations per news coalition", null, 2, 40, 1, "A coalition in the news becomes a real alliance with up to this many bot corporations; they leave their old alliances one at a time to join it.", "home"],
   ["riskTolerance", "Risk tolerance (0 high-sec, 1 low-sec, 2 null-sec)", null, 0, 2, 1, "How far into dangerous space bots work around their headquarters: 0 keeps miners in high-sec, 1 lets them into low-sec, 2 into null-sec.", "home"],
   ["maxBotFleets", "Bot fleets at once", null, 0, 1000, 1, "Mining and combat fleets the bot corporations form on their own.", "fleets"],
   ["botFleetSize", "Pilots per bot fleet", null, 2, 10, 1, "The commander included.", "fleets"],
@@ -39,7 +42,74 @@ const FIELDS = [
   ["rosterSeedMaxEventLoopP95Ms", "Pause above event-loop p95 (ms)", null, 25, 250, 1, "Hard cap 250 ms.", "seeding"],
   ["rosterSeedMaxProcessCpuPercent", "Pause above EveJS CPU (%)", null, 25, 95, 1, "Hard cap 95%.", "seeding"],
   ["rosterSeedMaximumSingleBotMs", "Slowest allowed pilot creation (ms)", null, 25, 1000, 1, "Hard cap 1,000 ms.", "seeding"],
+  // Population rules
+  ["floorFillMinutes", "Fill the living floor within (min)", null, 1, 120, 1, "Below the floor, the director sizes its batches to close the gap in this long. Shorter fills faster and loads the server more.", "rules"],
+  ["noJobRetrySeconds", "Retry after no job (s)", null, 15, 1800, 1, "A pilot that found nothing to do looks again after this long, doubling on repeat misses.", "rules"],
+  ["humanCorpWorkingMin", "Bots kept working while you're online", null, 0, 300, 1, "While a member of a player corporation is online, its bots wait for orders except this many, which keep working.", "rules"],
+  ["fallbackExplorePercent", "Idle pilots sent exploring (% of roster)", null, 0, 100, 1, "Pilots with no job of their own may be sent exploring, up to this share of the roster.", "rules"],
+  // Jobs
+  ["explorationRangeJumps", "Exploration range (jumps)", null, 1, 20, 1, "How far from their corporation's base explorers look for sites and wormholes.", "jobs"],
+  ["colonyWideSearchHops", "PI wider search (jumps)", null, 0, 30, 1, "With no colony site within the normal PI search range, a PI pilot looks this far.", "jobs"],
+  ["colonyWideRetryMinutes", "PI wider search, retry after (min)", null, 1, 240, 1, "The wider search is costly: a pilot that found nothing waits this long before the next.", "jobs"],
+  ["colonySearchHops", "PI search range (jumps)", null, 0, 10, 1, "Where a PI pilot looks for a colony site first.", "jobs"],
+  ["corpShipReissueMinutes", "Corporation ship re-issue wait (min)", null, 1, 240, 1, "A pilot issued a corporation ship is not issued another for this long.", "jobs"],
+  ["workOrderMoonRangeJumps", "Work-order moon field range (jumps)", null, 0, 10, 1, "Miners sent by a work order mine a corporation or alliance moon field this close to a low- or null-sec HQ before any belt.", "jobs"],
+  // Freight
+  ["convoysPerRegion", "Convoys per region", null, 0, 50, 1, "Public courier contracts open at once in a region.", "freight"],
+  ["convoyRewardPercent", "Courier reward (% of cargo value)", null, 0, 20, 1, "What a convoy contract pays its courier.", "freight"],
+  ["convoyRewardMinMillions", "Smallest courier reward (M ISK)", null, 0, 1000, 1, "", "freight"],
+  ["convoyRewardMaxMillions", "Largest courier reward (M ISK)", null, 1, 10000, 1, "", "freight"],
+  ["escortSmallMillions", "No escort below (M ISK of cargo)", null, 0, 1000000, 1, "Cheaper runs fly alone.", "escort"],
+  ["escortMediumMillions", "2 escorts below (M ISK)", null, 0, 1000000, 1, "", "escort"],
+  ["escortLargeMillions", "4 escorts below (M ISK)", null, 0, 1000000, 1, "Above this, a full fleet escorts the run.", "escort"],
+  // News and chat
+  ["newsMentionMinMinutes", "News in Local, at least every (min)", null, 1, 600, 1, "Bots bring up a news story in Local at a random time between these two.", "news"],
+  ["newsMentionMaxMinutes", "News in Local, at most every (min)", null, 1, 1440, 1, "", "news"],
+  ["chatReplyWaitSeconds", "Wait for a chat reply (s)", null, 1, 120, 1, "How long a bot waits for the brain's answer to a player before saying it's lagging.", "news"],
+  // Director pace
+  ["directorMaxPerTick", "Most pilots tried per tick", null, 10, 500, 1, "The director's largest batch (a tick is about 5 s). Larger fills the floor faster and loads the server more.", "pace"],
+  ["directorHoldLimitMinutes", "Stop a stuck job after (min)", null, 1, 240, 1, "A job waiting on the same reason this long is stopped so the pilot can take other work.", "pace"],
+  ["directorLagHalveFactor", "Halve batches at lag ×", null, 1, 20, 1, "Below the floor the director runs flat out, but halves its batch when tick lag passes this many times the Director lag limit.", "pace"],
+  // Sight
+  ["sightJumps", "Live within (jumps of a player)", null, 0, 3, 1, "Pilots this close to a player fly for real; further out they work on paper. 0: only a player's own system. Each jump adds load.", "sight"],
+  ["sightPinMinutes", "A pilot you talked to stays real for (min)", null, 1, 240, 1, "After a private chat or a trade, the pilot stays a real session this long wherever it is.", "sight"],
+  // Story events
+  ["killReportHours", "Kill report every (h)", null, 1, 48, 1, "Kills are gathered into one news report this often.", "story"],
+  ["incursionChancePercent", "Pirate incursion chance (% an hour)", null, 0, 100, 1, "Each hour, the chance pirate corporations surge into a nearby low/null region (one at a time).", "story"],
+  ["incursionDays", "Pirate incursions last (days)", null, 1, 14, 1, "", "story"],
+  ["marketShockChancePercent", "Market shock chance (% an hour)", null, 0, 100, 1, "Each hour, the chance of a shortage or glut traders react to.", "story"],
+  ["marketShockDays", "Market shocks last (days)", null, 1, 14, 1, "", "story"],
+  ["absorbMinMembers", "Absorb corporations under (members)", null, 1, 100, 1, "A failing bot corporation smaller than this (or broke) is absorbed by a bigger friendly one.", "story"],
+  ["convoyLeakPercent", "Convoy leak chance (%)", null, 0, 100, 1, "Chance a newly posted convoy's route leaks to intel channels for players to hunt.", "story"],
+  // Corporation stock and hiring
+  ["hqShipPilotsPerShip", "HQ combat ships: one per (fighters)", null, 1, 20, 1, "A bot corporation keeps one fitted combat ship at its HQ for every this many security and piracy pilots.", "stock"],
+  ["hireBaseMillions", "Hiring fee, small corporation (M ISK)", null, 0, 1000, 1, "What a new bot pilot costs a small corporation.", "stock"],
+  ["hireTopMillions", "Hiring fee, large corporation (M ISK)", null, 0, 10000, 1, "The fee rises to this at 500 members.", "stock"],
+  ["botHireMax", "Most pilots hired at once", null, 1, 1000, 1, "The largest single hiring order.", "stock"],
+  ["makerSwitchSpreadHours", "Ship-maker switch spread (h)", null, 0, 168, 1, "When a corporation's ship makers change, its pilots switch hulls spread over this long. 0 switches at once.", "stock"],
+  ["corpStimulusMillions", "Corporation stimulus (M ISK)", null, 0, 100000, 100, "Paid to a bot corporation that is running out of ISK, to keep it afloat. 0 turns it off (the default); 2000 is 2 billion.", "stock"],
+  ["corpStimulusBelowMillions", "Stimulus when the wallet is below (M ISK)", null, 0, 1000000, 10, "Only corporations with less than this in their master wallet get the stimulus.", "stock"],
+  ["corpStimulusEveryHours", "Stimulus at most every (h)", null, 1, 720, 1, "A corporation gets the stimulus at most once in this many hours.", "stock"],
 ];
+
+// The page's sections, in order.
+// Every on/off setting the page saves and resets.
+const BOOLEAN_KEYS = ["autoworkEnabled", "rosterSeedEnabled", "directorWhileSeeding", "botFleetsEnabled", "gmAssistEnabled", "smartAiEnabled",
+  "skillInjectorsEnabled", "capitalShipsEnabled", "directorProcessEnabled", "convoysEnabled", "salvageEnabled", "overheatEnabled", "bubblesEnabled"];
+
+const SECTIONS = [
+  ["work", "Work", "bolt"],
+  ["population", "Population", "users"],
+  ["jobs", "Jobs", "briefcase"],
+  ["freight", "Freight", "cargo"],
+  ["corps", "Corporations", "home"],
+  ["fits", "Ship fits", "ship"],
+  ["brain", "News and brain", "brain"],
+  ["advanced", "Advanced", "cpu"],
+  ["world", "Names and world", "world"],
+  ["danger", "Reset", "trash"],
+];
+let section = "work";
 
 let saved = null;
 let defaults = null;
@@ -104,29 +174,62 @@ async function refreshSeed(roster) {
 }
 
 function pageHtml(effectiveAutowork, roster) {
-  return `${pageHead("settings", "Settings", "Saved changes apply to EveJS and the add-on without a restart.")}
+  const sectionPanel = (iconName, title, text, body) => `<div class="panel"><div class="panel-head"><div><h2>${icon(iconName)}${title}</h2><p>${text}</p></div></div><div class="panel-body"><div class="form-grid">${body}</div></div></div>`;
+  return `${pageHead("settings", "Settings", "Every setting in one place. Saved changes apply to EveJS and the add-on without a restart.")}
+  <nav class="tabs" id="settings-tabs" aria-label="Settings sections">${SECTIONS.map(([id, label, iconName]) => `<button type="button" data-section="${id}" class="${id === section ? "active" : ""}" aria-pressed="${id === section}">${icon(iconName, { size: 18 })}${label}</button>`).join("")}</nav>
+  <div class="settings-sections" id="settings-sections" data-active="${esc(section)}">
   <form id="settings-form">
+    <div class="sec-work">
     <div class="panel"><div class="panel-head"><div><h2>${icon("bolt")}Autonomous work</h2><p>When off, the director gives no pilot new work. Running operations finish and dashboard orders still work.</p></div></div>
       <div class="panel-body"><div class="form-grid">
         ${checkHtml("autoworkEnabled", "Autonomous work", `The director hands out work on its own. Now ${effectiveAutowork ? "on" : "off"}.`)}
+        ${Object.hasOwn(saved, "directorProcessEnabled") ? checkHtml("directorProcessEnabled", "Director process", "A separate process gives out jobs and only pilots with work (or near players) are online. Off: the in-server director and online rotation.") : ""}
         ${checkHtml("rosterSeedEnabled", "Gradual roster seeding", "Creates pilots in small batches until the roster target is reached.")}
         ${Object.hasOwn(saved, "directorWhileSeeding") ? checkHtml("directorWhileSeeding", "Work while seeding", "When off, the director gives no pilot new work until seeding reaches the roster target.") : ""}
         ${Object.hasOwn(saved, "smartAiEnabled") ? checkHtml("smartAiEnabled", "Multi-doctrine combat AI & progression", "Enables 5-doctrine ship ladders (Drone, Missile, Projectile, Hybrid, Laser), pulsed active tank, propulsion, EWAR, and 3D tracking maneuvers.") : ""}
         ${Object.hasOwn(saved, "skillInjectorsEnabled") ? checkHtml("skillInjectorsEnabled", "Market Skill Injector progression", "Allows docked pilots with excess ISK above their next ship reserve to buy Skill Injectors from market sell orders and train higher-tier hulls.") : ""}
-        ${Object.hasOwn(saved, "capitalShipsEnabled") ? checkHtml("capitalShipsEnabled", "Lowsec/Nullsec capital ships", "Optional. Allows qualified lowsec/nullsec security pilots at capital-dockable stations or Fortizar/Keepstar structures to progress into Carriers and Dreadnoughts.") : ""}
+        ${Object.hasOwn(saved, "capitalShipsEnabled") ? checkHtml("capitalShipsEnabled", "Capital ladder for security pilots", "Optional. Qualified low and null-sec security pilots at capital-dockable stations or Fortizar/Keepstar structures climb into carriers and dreadnoughts on their own. Capitals a corporation buys, and its limit, are under Settings → Ship fits → Capitals.") : ""}
+        ${Object.hasOwn(saved, "salvageEnabled") ? checkHtml("salvageEnabled", "Tractor units and salvagers", "After a cleared anomaly the ratter drops a mobile tractor unit to gather the loot, then empties and scoops it; a corpmate in a salvage ship salvages the wrecks. Off: ratters loot by hand.") : ""}
+        ${Object.hasOwn(saved, "overheatEnabled") ? checkHtml("overheatEnabled", "Overheating against players", "Bots overheat tank, tackle and propulsion modules in fights with players, 40 seconds at a time.") : ""}
+        ${Object.hasOwn(saved, "bubblesEnabled") ? checkHtml("bubblesEnabled", "Warp bubbles", "Interdictors and heavy interdictors bubble in null-sec fights with players' ships within 20 km.") : ""}
       </div>
       <div id="seed-status" class="notice info mt-14"></div></div></div>
-    <div class="panel"><div class="panel-head"><div><h2>${icon("users")}Population</h2><p>How many pilots exist, how many are online, and where they may gather</p></div></div><div class="panel-body"><div class="form-grid">${group("population")}</div></div></div>
     <div class="panel"><div class="panel-head"><div><h2>${icon("briefcase")}Work capacity</h2><p>How much work runs at the same time</p></div></div><div class="panel-body"><div class="form-grid">${group("work")}</div></div></div>
+    </div>
+    <div class="sec-population">
+    ${sectionPanel("eye", "Sight", "How close to a player bots fly as real sessions. Everything further out works on paper and comes back when a player arrives.", group("sight"))}
+    <div class="panel"><div class="panel-head"><div><h2>${icon("users")}Population</h2><p>How many pilots exist, how many are online, and where they may gather</p></div></div><div class="panel-body"><div class="form-grid">${group("population")}</div></div></div>
+    ${sectionPanel("activity", "Population rules", "How fast the living floor fills, how idle pilots are handled, and how many of your corporation's bots keep working while you play.", group("rules"))}
+    </div>
+    <div class="sec-jobs">
+    ${sectionPanel("briefcase", "Jobs", "Ranges and waits for exploration, planetary industry, corporation ships and work orders.", group("jobs"))}
+    </div>
+    <div class="sec-freight">
+    ${sectionPanel("cargo", "Convoys", "Public courier contracts bot corporations post to move goods. Players can track and intercept them.", (Object.hasOwn(saved, "convoysEnabled") ? checkHtml("convoysEnabled", "Freight convoys", "Bot corporations post courier contracts for goods to move between their HQ, engineering complex, allies and outposts.") : "") + group("freight"))}
+    ${sectionPanel("shield", "Convoy escorts", "Escorts grow with the value of the cargo.", group("escort"))}
+    </div>
+    <div class="sec-corps">
+    ${sectionPanel("briefcase", "Ship stock and hiring", "Combat ships kept at headquarters, what hiring bot pilots costs, and how quickly pilots switch to new ship makers.", group("stock"))}
     <div class="panel"><div class="panel-head"><div><h2>${icon("home")}Headquarters</h2><p>Bots live and work around their corporation's headquarters: the HQ set with <code>/bots corp hq set</code>, or the Upwell structure the corporation built as its HQ. Miners work from it (or the nearest belt station), ratters look for sites around it, and pilots fly home between jobs. Traders still follow the markets; corporations without an HQ roam as before.</p></div></div><div class="panel-body"><div class="form-grid">${group("home")}</div></div></div>
     <div class="panel"><div class="panel-head"><div><h2>${icon("fleet")}Bot fleets</h2><p>Bot corporations fly together like players: a miner or ratter leads, and corpmates working the same station or system join its fleet. You can watch these fleets on the Fleets page but not change them.</p></div></div><div class="panel-body"><div class="form-grid">${checkHtml("botFleetsEnabled", "Bot fleets", "Bots form their own mining and combat fleets.")}${group("fleets")}</div></div></div>
     ${Object.hasOwn(saved, "gmAssistEnabled") ? `<div class="panel"><div class="panel-head"><div><h2>${icon("alert")}GM assistance</h2><p>Features that need GM powers. Off: bots earn, buy and train everything like players.</p></div></div><div class="panel-body"><div class="form-grid">${checkHtml("gmAssistEnabled", "GM assistance", "When on, pilots no player can see get the skills and ship their job needs for free (charged at Jita value), lost parts of those fits are restocked into the hangar, and bot industry jobs run 10× faster.")}</div></div></div>` : ""}
-    <div class="panel"><div class="panel-body pt-14"><details class="advanced"><summary>${icon("chevron-right", { size: 16 })}Advanced: director, add-on cycle and seeding safety</summary>
+    </div>
+    <div class="sec-brain">
+    ${sectionPanel("flag", "Story events", "How often the living universe produces incursions, market shocks, kill reports and absorptions.", group("story"))}
+    ${sectionPanel("history", "News and chat", "When bots bring up the news in Local, and how long they wait for the brain.", group("news"))}
+    </div>
+    <div class="sec-advanced">
+    ${sectionPanel("refresh", "Director pace", "How hard the director pushes to keep pilots working.", group("pace"))}
+    <div class="panel"><div class="panel-body pt-14">
       <h3 class="section-label">Director and add-on cycle</h3><div class="form-grid">${group("advanced")}</div>
-      <h3 class="section-label">Seeding safety</h3><div class="form-grid">${group("seeding")}</div></details></div></div>
+      <h3 class="section-label">Seeding safety</h3><div class="form-grid">${group("seeding")}</div></div></div>
+    </div>
     <div class="save-bar" id="settings-bar"><span class="muted" id="settings-saved">${saved.updatedAt ? `Last saved ${esc(new Date(saved.updatedAt).toLocaleString())}` : "Showing environment defaults"}</span>
       <span class="actions"><button type="button" class="btn ghost" id="settings-defaults">${icon("refresh")}<span>Reset to defaults</span></button><button type="submit" class="btn primary" id="settings-save">${icon("check")}<span>Save settings</span></button></span></div>
   </form>
+  <div class="sec-brain"><div id="settings-brain"></div></div>
+  <div class="sec-fits"><div id="settings-fits"><p class="muted">Loading…</p></div></div>
+  <div class="sec-world">
   <div class="panel"><div class="panel-head"><div><h2>${icon("hash")}Corporation and alliance names</h2><p>Applies to organizations created from now on. Empty lists keep the original naming.</p></div></div>
     <div class="panel-body"><textarea id="names-text" class="name-library-editor" rows="12" spellcheck="false" aria-label="Name library (JSON)"></textarea>
     <div class="save-bar"><span class="muted" id="names-status">Loading…</span><span class="actions"><button type="button" class="btn ghost" id="names-template">${icon("list")}<span>Load template</span></button><button type="button" class="btn primary" id="names-save">${icon("check")}<span>Save name library</span></button></span></div></div></div>
@@ -141,12 +244,27 @@ function pageHtml(effectiveAutowork, roster) {
     <div id="world-plan-view"></div>
     <div class="toolbar mt-10"><label class="stack">Type SEED NEW EDEN to confirm<input class="field" id="world-confirm" autocomplete="off" spellcheck="false"></label><button type="button" class="btn primary" id="world-start">${icon("check")}<span>Seed New Eden</span></button></div>
     <p class="muted" id="world-status" class="mt-10">Loading…</p></div></div>
+  </div>
+  <div class="sec-danger">
   <div class="panel"><div class="panel-head"><div><h2>${icon("history")}Recall all bots</h2><p>A clean start without deleting anyone: every bot's job stops, cooldowns are forgotten, bot fleets and gangs break up, and every bot is teleported, docked, to its corporation's headquarters (or its home station). Ships, cargo, skills, wallets, standings, grudges, wars, industry jobs, market orders and planetary colonies are kept. The director then assigns work fresh.</p></div></div>
     <div class="panel-body"><div class="toolbar"><button type="button" class="btn" id="recall-start">${icon("history")}<span>Recall all bots</span></button></div>
     <p class="muted" id="recall-status" class="mt-10">Loading…</p></div></div>
   <div class="panel danger-zone"><div class="panel-head"><div><h2>${icon("trash")}Delete all bots</h2><p>Cancels every playerbot's market orders, stops its work and deletes the character. Assets go to its corporation. Human characters are untouched. This cannot be undone.</p></div></div>
     <div class="panel-body"><div class="toolbar"><label class="stack">Type DELETE ALL BOTS to confirm<input class="field" id="reset-confirm" autocomplete="off" spellcheck="false"></label><label class="check"><input type="checkbox" id="reset-reseed" checked> Seed a new roster afterwards</label><button type="button" class="btn danger" id="reset-start">${icon("trash")}<span>Delete all bots</span></button></div>
-    <p class="muted" id="reset-status" class="mt-10">Loading…</p></div></div>`;
+    <p class="muted" id="reset-status" class="mt-10">Loading…</p></div></div>
+  </div>
+  </div>`;
+}
+
+function showSection(id) {
+  section = id;
+  const host = $("settings-sections");
+  if (host) host.dataset.active = id;
+  for (const button of document.querySelectorAll("#settings-tabs [data-section]")) {
+    const on = button.dataset.section === id;
+    button.classList.toggle("active", on);
+    button.setAttribute("aria-pressed", String(on));
+  }
 }
 
 function bodyFromForm(form) {
@@ -159,7 +277,7 @@ function bodyFromForm(form) {
     if (convert) body[convert[0]] = Math.round(value * convert[1]);
     else body[name] = value;
   }
-  for (const key of ["autoworkEnabled", "rosterSeedEnabled", "directorWhileSeeding", "botFleetsEnabled", "gmAssistEnabled", "smartAiEnabled", "skillInjectorsEnabled", "capitalShipsEnabled"]) {
+  for (const key of BOOLEAN_KEYS) {
     if (!isLocked(key) && Object.hasOwn(saved, key)) body[key] = form.elements.namedItem(key).checked;
   }
   return body;
@@ -294,6 +412,15 @@ async function load(fresh) {
   clearInterval(seedTimer);
   seedTimer = setInterval(() => void refreshSeed(roster), 10_000);
   $("settings-form").addEventListener("submit", (event) => void save(event));
+  // A section from the address (#settings/freight) opens that tab.
+  const wanted = String((ctxRef && ctxRef.param) || "");
+  if (SECTIONS.some(([id]) => id === wanted)) showSection(wanted);
+  $("settings-tabs").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-section]");
+    if (button) showSection(button.dataset.section);
+  });
+  void renderBrainSettings($("settings-brain"));
+  void renderShipFits($("settings-fits"), ctxRef.loadSummary);
   const markDirty = () => {
     $("settings-bar").classList.add("dirty");
     $("settings-saved").textContent = "Unsaved changes";
@@ -305,7 +432,7 @@ async function load(fresh) {
     saved = { ...saved, ...defaults };
     const form = $("settings-form");
     for (const field of FIELDS) if (!isLocked(settingKey(field))) form.elements.namedItem(field[0]).value = String(toForm(defaults, field) ?? "");
-    for (const key of ["autoworkEnabled", "rosterSeedEnabled", "directorWhileSeeding", "botFleetsEnabled", "gmAssistEnabled", "smartAiEnabled", "skillInjectorsEnabled", "capitalShipsEnabled"]) {
+    for (const key of BOOLEAN_KEYS) {
       const input = form.elements.namedItem(key);
       if (input && !isLocked(key)) input.checked = defaults[key] === true;
     }

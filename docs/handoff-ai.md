@@ -1,7 +1,7 @@
 # HANDOFF (AI-readable, compressed) — EveJS Playerbots, 2026-11-30 16:10 America/Denver
 
 ## 0. Read first
-- User: Indra (Bowers Creative, San Diego). Tone: terse, no filler. Grill (AskUserQuestion, ≤4 Qs, recommended option first) BEFORE non-trivial behavior changes; pure bug fixes/logging may proceed. User rebuilds/restarts themselves.
+- User: Luna (Bowers Creative, San Diego). Tone: terse, no filler. Grill (AskUserQuestion, ≤4 Qs, recommended option first) BEFORE non-trivial behavior changes; pure bug fixes/logging may proceed. User rebuilds/restarts themselves.
 - HARD RULES: do NOT use computer-use/screen ("don't use my pc"). device_bash file access to C:\EVE is OK. Never commit API keys. No slur prompts; never remove slur filter. Posts/PRs only when asked. Minimize tokens. Docs → offer Word/PDF (pandoc→docx→soffice). Prefs mention a Claudette folder (ABOUT ME/, OUTPUTS/<project>) — not connected in these sessions.
 - Code changes need a rebuild: user runs `C:\EVE\evejs-261126.2\RebuildPlayerbots.bat` (code baked into `evejs-local` image). Territory-map add-on serves files live (no rebuild).
 - Logs: user runs `PlayerbotsLogs.bat` → `_local\playerbots-logs.txt` (2h warnings/errors + last 400 server lines + brain/add-on). NEW: perf record `_local\playerbots-perf\perf-YYYY-MM-DD.jsonl` (1 JSON line/min) + `profile-*.json|.cpuprofile` — readable directly via device_bash; no user action needed.

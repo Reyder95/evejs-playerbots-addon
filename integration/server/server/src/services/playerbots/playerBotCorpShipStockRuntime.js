@@ -97,7 +97,8 @@ function stockTargets(corporationID, members = []) {
   if (!fighters) return [];
   const rungs = stockRungs(corporationID);
   if (!rungs.length) return [];
-  const ships = Math.max(1, Math.ceil(fighters / PILOTS_PER_SHIP));
+  const perShip = (() => { try { return Number(require("./playerBotConfigurationRuntime").setting("hqShipPilotsPerShip", PILOTS_PER_SHIP)); } catch (_) { return PILOTS_PER_SHIP; } })();
+  const ships = Math.max(1, Math.ceil(fighters / Math.max(1, perShip)));
   const totals = new Map();
   rungs.forEach((rung, index) => {
     const count = index === 0 ? Math.ceil(ships / rungs.length) : Math.floor(ships / rungs.length);
@@ -134,12 +135,12 @@ function units(item) {
 // A pilot issued a ship whose job did not take (live 2026-12-06: 1,201
 // issues in ten minutes) is not issued again for ISSUE_RETRY_MS; it gets a
 // ship from GM outfitting or a purchase meanwhile.
-const ISSUE_RETRY_MS = 20 * 60_000;
+function issueRetryMs() { try { return 60_000 * Number(require("./playerBotConfigurationRuntime").setting("corpShipReissueMinutes", 20)); } catch (_) { return 20 * 60_000; } }
 const lastIssued = new Map(); // characterID -> ms
 function issue(bot, role, stationID) {
   if (!enabled() || !bot || !positive(stationID)) return null;
   const pilotID = positive(bot.characterID);
-  if (Date.now() - (lastIssued.get(pilotID) || 0) < ISSUE_RETRY_MS) return null;
+  if (Date.now() - (lastIssued.get(pilotID) || 0) < issueRetryMs()) return null;
   if (lastIssued.size > 20_000) lastIssued.clear();
   const corporationID = positive(bot.corporationID);
   if (!isBotCorporation(corporationID)) return null;

@@ -53,22 +53,31 @@ tick(wallclockNowMs) {
     this._lastTickStartedAtMonotonicMs = startedAtMonotonicMs;
 
     const now = toFiniteNumber(wallclockNowMs, getWallclockNowMs());
+    // Playerbots add-on: where the time outside the scenes' own ticks goes
+    // (structure pass, hazard recovery, per-scene upkeep, empty-system
+    // collection), for the tick stall watch.
+    const outsideMs = { structures: 0, hazards: 0, sceneUpkeep: 0, sceneFeatures: 0, collection: 0 };
+    let segmentAt = getMonotonicTimeMs();
     // Playerbots add-on: a throttled pass when the add-on provides one.
     if (typeof structureState.tickStructuresForSpaceTick === "function") {
       structureState.tickStructuresForSpaceTick(now);
     } else {
       structureState.tickStructures(now);
     }
+    outsideMs.structures += getMonotonicTimeMs() - segmentAt;
     let tickedSceneCount = 0;
     let hazardRecoveryBlocked = false;
     for (const scene of this.scenes.values()) {
+      segmentAt = getMonotonicTimeMs();
       try {
         require("../../../services/dungeon/siteHazardOutcomes").recoverForScene(scene);
       } catch (error) {
         hazardRecoveryBlocked = true;
         log.warn(`[SpaceRuntime] Holding scene ${scene.sceneKey} for hazard health recovery: ${error.message}`);
+        outsideMs.hazards += getMonotonicTimeMs() - segmentAt;
         continue;
       }
+      outsideMs.hazards += getMonotonicTimeMs() - segmentAt;
       const sceneActivity = getSceneActivityState(scene, now);
       if (!sceneActivity.shouldTick) {
         // Asleep: its next Gameplay tick is a wake, which resyncs its
@@ -78,8 +87,10 @@ tick(wallclockNowMs) {
       }
       // This loop is preceded by structureState.tickStructures(now) above, so
       // the per-scene projection read must not run that global tick again.
+      segmentAt = getMonotonicTimeMs();
       scene.syncStructureEntitiesFromState({ refresh: false });
       scene.destroyExpiredInventoryBackedEntities(sceneActivity.sceneNowMs);
+      outsideMs.sceneUpkeep += getMonotonicTimeMs() - segmentAt;
       tickProfiler.beginScene(scene);
       const gameplayTickStartMs = getMonotonicTimeMs();
       const sceneTickResult = scene.tick(now);
@@ -91,7 +102,9 @@ tick(wallclockNowMs) {
       // Its per-scene features, after its tick, each in its own try (Scene
       // feature hooks): a docking approach that flew into range docks here,
       // as Tranquility docks it, without asking the client again.
+      const featuresStartMs = getMonotonicTimeMs();
       sceneFeatureHooks.tickSceneFeatures(scene, now);
+      outsideMs.sceneFeatures += getMonotonicTimeMs() - featuresStartMs;
       const gameplayTickWorkMs = Math.max(0, getMonotonicTimeMs() - gameplayTickStartMs);
       scene._lastTickWorkMs = gameplayTickWorkMs;
       tickProfiler.endScene(scene, gameplayTickWorkMs);
@@ -121,6 +134,7 @@ tick(wallclockNowMs) {
     if (!hazardRecoveryBlocked && now >= this._emptySolarSystemCollectionSchedule.nextSweepAtMs) {
       this._emptySolarSystemCollectionSchedule.nextSweepAtMs =
         now + EMPTY_SOLAR_SYSTEM_COLLECTION_SWEEP_INTERVAL_MS;
+      segmentAt = getMonotonicTimeMs();
       try {
         collectionSummary = this.collectEmptySolarSystems(now);
       } catch (error) {
@@ -128,6 +142,7 @@ tick(wallclockNowMs) {
           `[SpaceRuntime] Empty solar-system collection sweep failed: ${error.message}`,
         );
       }
+      outsideMs.collection += getMonotonicTimeMs() - segmentAt;
     }
     const finishedAtMonotonicMs = getMonotonicTimeMs();
     const tickDurationMs = Math.max(0, finishedAtMonotonicMs - startedAtMonotonicMs);
@@ -146,6 +161,7 @@ tick(wallclockNowMs) {
       worstScene: breakdown.worstScene,
       perfStartMs: breakdown.perfStartMs,
       perfEndMs: breakdown.perfEndMs,
+      outsideMs,
     };
     this._lastTickSummary = tickSummary;
     try {

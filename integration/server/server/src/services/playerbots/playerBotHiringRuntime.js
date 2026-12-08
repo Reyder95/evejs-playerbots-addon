@@ -26,10 +26,14 @@
 
 const TABLE = "playerBots";
 const PATH = "/_hiring";
-const HIRE_BASE_ISK = 5_000_000;
-const HIRE_TOP_ISK = 25_000_000;
+function cfgSetting(key, fallback) {
+  try { return require("./playerBotConfigurationRuntime").setting(key, fallback); } catch (_) { return fallback; }
+}
+// Settings > Corporations (hiring).
+const hireBaseIsk = () => 1_000_000 * Number(cfgSetting("hireBaseMillions", 5));
+const hireTopIsk = () => Math.max(hireBaseIsk(), 1_000_000 * Number(cfgSetting("hireTopMillions", 25)));
 const HIRE_TOP_AT_MEMBERS = 500;
-const BOT_HIRE_MAX = 100;
+const botHireMax = () => Number(cfgSetting("botHireMax", 100));
 const BOT_HIRE_MIN = 10;
 const BOT_HIRE_MIN_AT_MEMBERS = 250;
 const PLAYER_PER_NIGHT = 500;
@@ -134,13 +138,13 @@ function balance(corporationID) {
 // What one new pilot costs a corporation of this size.
 function priceFor(members) {
   const share = Math.min(1, Math.max(0, Number(members) || 0) / HIRE_TOP_AT_MEMBERS);
-  return Math.round((HIRE_BASE_ISK + (HIRE_TOP_ISK - HIRE_BASE_ISK) * share) / 100_000) * 100_000;
+  return Math.round((hireBaseIsk() + (hireTopIsk() - hireBaseIsk()) * share) / 100_000) * 100_000;
 }
 
 // How many a bot corporation asks for in a night: 100 down to 10.
 function botHireSize(members) {
   const share = Math.min(1, Math.max(0, Number(members) || 0) / BOT_HIRE_MIN_AT_MEMBERS);
-  return Math.round(BOT_HIRE_MAX - (BOT_HIRE_MAX - BOT_HIRE_MIN) * share);
+  return Math.round(botHireMax() - (botHireMax() - Math.min(BOT_HIRE_MIN, botHireMax())) * share);
 }
 
 // Room left under the corporation's member limit.

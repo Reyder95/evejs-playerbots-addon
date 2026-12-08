@@ -10,11 +10,15 @@ any OpenAI-compatible chat API, or the Claude API.
 - **Chat, always.** A bot that is attacked or interrupted calls for help in
   local and corp chat and talks back to the attacker. Hunters announce
   intruders in claimed space. Bots answer players who talk in local (one reply
-  per system every 30 s) and banter with each other a few times an hour where
-  players can hear. The model writes every line for that bot.
+  per system every 30 s) and hold conversations in Local where players can
+  hear: a line at a time, each written after reading the last, by any pilot in
+  sight there; a player who speaks joins in. Every line knows the pilot's ship,
+  fit, hold, job, money, place and grid. Pilots out of sight (on paper) write
+  no lines. The model writes every line for that bot.
 - **Memory.** Bots remember what players asked to be called ("call me Luna"),
-  their banter with each other (and pick it up next time), and what they said
-  about players: half the banter near a player is gossip about that player.
+  what happened to them (a diary), their talks with each pilot and player,
+  their own last lines, and what they said about players. Older memories are
+  summed up by the brain, never dropped.
 - **Corporation guides.** Every corporation has a system prompt: the rules its
   leadership writes (`/bots corp voice set ...` or the dashboard's
   Corporations page) and lessons the brain learns for it on its own from its

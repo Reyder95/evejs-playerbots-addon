@@ -2046,6 +2046,12 @@ function createStructureMarketRowAccessScope(session, nowMs = Date.now()) {
     if (accessByStationID.has(stationID)) {
       return accessByStationID.get(stationID);
     }
+    // NPC stations are never structures: no structure snapshot (a copy of
+    // every structure, made per market read) is needed for them.
+    if (stationID > 0 && stationID < 1000000000) {
+      accessByStationID.set(stationID, true);
+      return true;
+    }
 
     ensureStructureSnapshot();
     const structure = structuresByID.get(stationID) || null;

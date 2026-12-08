@@ -27,7 +27,17 @@ const { createOrderedProcessHost } = require(path.join(
 ));
 
 const TABLE_NAME = "scheduledJobs";
-const DEFAULT_LEASE_MS = 30_000;
+// Playerbots add-on: a job's lease outlives a blocked game loop. The game
+// thread validates and renews leases; when its loop is held for tens of
+// seconds a 30 s lease expired before the renewal arrived, and the step ran
+// again as a second copy (2026-12-08: 3,437 failed renewals and 1,343
+// superseded industry steps in two hours). EVEJS_SCHEDULER_LEASE_MS, default
+// 120 s (30 s to 10 min). A crashed handler's job is handed out again after
+// the lease, so longer only delays that retry.
+const DEFAULT_LEASE_MS = (() => {
+  const value = Math.trunc(Number(process.env.EVEJS_SCHEDULER_LEASE_MS));
+  return Number.isFinite(value) && value > 0 ? Math.max(30_000, Math.min(600_000, value)) : 120_000;
+})();
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 // A job that cannot succeed used to retry forever. With the backoff capped at
 // 256s that is ~15 attempts/hour of invisible failure -- one settlement job

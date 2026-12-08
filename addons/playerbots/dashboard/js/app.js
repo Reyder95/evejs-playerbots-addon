@@ -2,7 +2,8 @@
 // page shares, search, keyboard shortcuts, notifications and the theme.
 
 import { getJSON, recentResponses } from "./api.js";
-import { $, esc, rel, setCorporationLogos, notifications, toast, devBlock, devToggle } from "./ui.js";
+import { $, esc, rel, setCorporationLogos, notifications, toast, devBlock, devToggle, skeleton } from "./ui.js";
+import { installChartHover } from "./charts.js";
 import { icon, brandMark } from "./icons.js";
 import { closeDrawer } from "./drawer.js";
 import { prefs, setPref, onPrefs, applyTheme, effectiveTheme, REFRESH_CHOICES } from "./prefs.js";
@@ -19,15 +20,17 @@ import * as killmails from "./view-killmails.js";
 import * as story from "./view-story.js";
 import * as brain from "./view-brain.js";
 import * as economy from "./view-economy.js";
+import * as projects from "./view-projects.js";
 import * as industry from "./view-industry.js";
 import * as director from "./view-director.js";
 import * as performance from "./view-performance.js";
 import * as processes from "./view-processes.js";
 import * as settings from "./view-settings.js";
 import * as guide from "./view-guide.js";
+import * as freight from "./view-freight.js";
 import { PAGE_TOPICS } from "./guide-content.js";
 
-const VIEWS = { story, activity, corporations, industry, alliances, fleets, reputation, history, world, killmails, brain, economy, director, performance, processes, settings, guide };
+const VIEWS = { freight, story, activity, corporations, industry, alliances, fleets, reputation, history, world, killmails, brain, economy, projects, director, performance, processes, settings, guide };
 export const NAV = [
   { view: "activity", label: "Activity", icon: "activity", key: "a", group: "Monitor" },
   { view: "world", label: "World", icon: "world", key: "w", group: "Monitor" },
@@ -35,6 +38,7 @@ export const NAV = [
   { view: "story", label: "Story", icon: "history", key: "y", group: "Monitor" },
   { view: "history", label: "History", icon: "history", key: "h", group: "Monitor" },
   { view: "brain", label: "Brain", icon: "brain", key: "b", group: "Monitor" },
+  { view: "freight", label: "Freight", icon: "cargo", key: "t", group: "Monitor" },
   { view: "economy", label: "War economy", icon: "target", key: "e", group: "Monitor" },
   { view: "director", label: "Director", icon: "briefcase", key: "d", group: "Monitor" },
   { view: "performance", label: "Performance", icon: "performance", key: "p", group: "Monitor" },
@@ -42,6 +46,7 @@ export const NAV = [
   { view: "corporations", label: "Corporations", icon: "corporations", key: "c", group: "Manage" },
   { view: "industry", label: "Industry", icon: "briefcase", key: "i", group: "Manage" },
   { view: "alliances", label: "Alliances", icon: "flag", key: "n", group: "Manage" },
+  { view: "projects", label: "Projects", icon: "list", key: "j", group: "Manage" },
   { view: "fleets", label: "Fleets", icon: "fleet", key: "f", group: "Manage" },
   { view: "reputation", label: "Reputation", icon: "shield", key: "r", group: "Manage" },
   { view: "settings", label: "Settings", icon: "settings", key: "s", group: "Manage" },
@@ -49,7 +54,7 @@ export const NAV = [
 ];
 const TITLES = Object.fromEntries(NAV.map((item) => [item.view, item.label]));
 // Old hashes from earlier dashboards keep working.
-const ALIASES = { help: "guide", docs: "guide", overview: "activity", pilots: "activity", operations: "history", priorities: "corporations", systems: "world", fleet: "fleets", karma: "reputation", alliance: "alliances", grievances: "reputation", wars: "reputation", territory: "world/territory", wormholes: "world/wormholes", wormhole: "world/wormholes", killboard: "killmails", kills: "killmails", ai: "brain", llm: "brain", chat: "brain", live: "processes", tree: "processes", news: "story", timeline: "story" };
+const ALIASES = { coordinator: "projects", help: "guide", docs: "guide", overview: "activity", pilots: "activity", operations: "history", priorities: "corporations", systems: "world", fleet: "fleets", karma: "reputation", alliance: "alliances", grievances: "reputation", wars: "reputation", territory: "world/territory", wormholes: "world/wormholes", wormhole: "world/wormholes", killboard: "killmails", kills: "killmails", ai: "brain", llm: "brain", chat: "brain", live: "processes", tree: "processes", news: "story", timeline: "story", cargo: "freight", haulers: "freight", convoys: "freight" };
 const TREND_POINTS = 40;
 
 export const store = {
@@ -249,6 +254,9 @@ async function show(force = false) {
   help.classList.toggle("hidden", route.view === "guide");
   const view = VIEWS[route.view];
   const fresh = changed || force;
+  // A new page clears the last one at once: a slow answer left the previous
+  // page's content under the new page's title for seconds.
+  if (changed) $("view").innerHTML = skeleton(3);
   try {
     renderStartedAt = new Date().toISOString();
     await view.render({ param: route.param, fresh, store, loadSummary, setCrumbs });
@@ -511,6 +519,7 @@ function applyDeveloper() {
 }
 
 function start() {
+  installChartHover();
   applyTheme();
   applyDeveloper();
   // Pages that draw after a delayed load replace their header: put the

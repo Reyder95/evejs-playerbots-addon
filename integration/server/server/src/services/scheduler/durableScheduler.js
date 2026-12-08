@@ -87,6 +87,8 @@ function createDurableScheduler(options = {}) {
     EVEJS_GAMESTORE_OWNER_INSTANCE: persistenceOwnerInstanceId,
     EVEJS_SCHEDULER_MAX_CONCURRENT_DISPATCH: String(maxConcurrentDispatch),
     EVEJS_SCHEDULER_START_PAUSED: options.startPaused === true ? "1" : "0",
+    // Playerbots add-on: the worker's lease length (durableSchedulerProcess.worker.js).
+    ...(process.env.EVEJS_SCHEDULER_LEASE_MS ? { EVEJS_SCHEDULER_LEASE_MS: String(process.env.EVEJS_SCHEDULER_LEASE_MS) } : {}),
   };
   const configuredAcquireWait =
     childEnvironment.EVEJS_PERSISTENCE_OWNER_ACQUIRE_WAIT_MS === undefined

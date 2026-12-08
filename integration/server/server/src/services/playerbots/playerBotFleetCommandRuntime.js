@@ -67,7 +67,14 @@ const RESTART_BACKOFF_MS = 20_000;
 const STALE_STEP_MS = 30_000;
 const MAX_LAUNCHED_DRONES = 5;
 const THREAT_MEMORY_MS = 60_000;
-const FOLLOW_RANGE = Object.freeze({ mining: 5_000, combat: 5_000, hauling: 2_500, escort: 2_500 });
+const FOLLOW_RANGE = Object.freeze({ mining: 5_000, combat: 5_000, hauling: 2_500, escort: 2_500, "ore-hauling": 2_500 });
+// Duties bot fleets give out that a person's fleet does not choose.
+const INTERNAL_TYPES = Object.freeze({
+  "ore-hauling": Object.freeze({ label: "Ore hauling", role: "ore-hauler" }),
+});
+function typeDef(type) {
+  return FLEET_TYPES[type] || INTERNAL_TYPES[type] || null;
+}
 const ESCORT_GUARD_RADIUS_METERS = 30_000;
 const DRONE_CONTROL_RANGE_METERS = 20_000;
 
@@ -377,15 +384,20 @@ function weaponModules(items) {
   // brings them online first (playerBotModuleOnlineRuntime).
   return items.filter((item) => HIGH_SLOT_FLAGS.includes(Number(item.flagID)) && fitting.isFittedModuleItem(item) &&
     fitting.isEffectivelyOnlineModule(item))
-    .map((item) => ({ item, effect: weaponEffectName(item.typeID) }))
+    .map((item) => ({ item, effect: weaponEffectName(item.typeID, item) }))
     .filter((entry) => entry.effect);
 }
 
-function weaponEffectName(typeID) {
+function weaponEffectName(typeID, item = null) {
   try {
     const record = require("../../space/runtime/moduleActivationEffectRecord").resolveDefaultActivationEffect(positive(typeID));
     const name = String(record && record.name || "");
-    return WEAPON_EFFECTS.has(name.toLowerCase()) ? name : "";
+    if (WEAPON_EFFECTS.has(name.toLowerCase())) return name;
+    // Vorton projectors and any other turret or launcher the weapon rules
+    // know: their own activation effect.
+    if (!name) return "";
+    const family = require("./playerBotModuleUseRuntime").kindOf(item || { typeID: positive(typeID) });
+    return family && family.kind === "weapon" ? name : "";
   } catch {
     return "";
   }
@@ -432,6 +444,11 @@ function shipFitsJob(bot, fleetType, fittingID = 0) {
     if (typeof operations.getMiningModules === "function" && operations.getMiningModules(bot).length) return { ok: true, reason: "Mining lasers fitted." };
     if (droneStacks(bot, shipID, true).length) return { ok: true, reason: "Mining drones aboard." };
     return { ok: false, reason: "No mining lasers or mining drones." };
+  }
+  if (fleetType === "ore-hauling") {
+    if (isOreHaulerHull(character.shipTypeID)) return { ok: true, reason: "Ore hauler." };
+    if (isBulkFreighterHull(character.shipTypeID)) return { ok: true, reason: "Freighter for compressed ore." };
+    return { ok: false, reason: "Not an ore hauler." };
   }
   if (fleetType === "hauling") {
     if (operations.hasRoleShipFit(bot, "logistics")) return { ok: true, reason: "Hauler fit." };
@@ -834,6 +851,7 @@ function memberRole(doctrine, botID) {
   const entry = botFleetForCommander(doctrine.commanderID);
   // A guard that lost its ship stays a guard: it refits for combat and comes
   // back alongside its replacement.
+  if (entry && (entry.haulerIDs || []).includes(positive(botID))) return "ore-hauling";
   return entry && ((entry.guardIDs || []).includes(positive(botID)) || (entry.lostGuardIDs || []).includes(positive(botID))) ? "escort" : fleetType;
 }
 
@@ -854,10 +872,16 @@ function formEscortFleets(active, taken, settings) {
     if (!bot || !availableForFleet(bot)) continue;
     taken.add(commanderID);
     // Freight convoys: the escort grows with the cargo's value; cheap runs
-    // fly alone (Indra, 2026-12-06).
+    // fly alone (Luna, 2026-12-06).
     const value = Number(operation.convoyValue) || 0;
     const wanted = operation.kind === "alliance-courier" && value > 0
-      ? (value < 300_000_000 ? 0 : value < 1_000_000_000 ? 2 : value < 3_000_000_000 ? 4 : settings.size - 1)
+      ? (() => {
+        // Settings > Freight: no escort, 2, 4, then a full fleet as the cargo's value rises.
+        let set = (key, fallback) => fallback;
+        try { set = require("./playerBotConfigurationRuntime").setting; } catch (_) { /* defaults */ }
+        const m = 1_000_000;
+        return value < set("escortSmallMillions", 300) * m ? 0 : value < set("escortMediumMillions", 1_000) * m ? 2 : value < set("escortLargeMillions", 3_000) * m ? 4 : settings.size - 1;
+      })()
       : settings.size - 1;
     if (wanted <= 0) { taken.delete(commanderID); continue; }
     const chosen = escortRecruits(corporationID, positive(character.solarSystemID), taken).slice(0, Math.min(wanted, settings.size - 1));
@@ -916,6 +940,19 @@ function formBotFleets() {
     const chosen = recruits.slice(0, settings.size - 1);
     if (!chosen.length) continue;
     for (const entry of chosen) taken.add(positive(entry.bot.characterID));
+    // A command ship's fleet gets an ore hauler: a pilot who flies one, or
+    // the last miner (it fetches the hauler fit) when the fleet has three.
+    const haulerIDs = [];
+    if (group.fleetType === "mining" && fleetHangarInfo(commanderCharacter.shipID, commanderCharacter.shipTypeID).capacity > 0) {
+      const haulers = oreHaulerRecruits(group.corporationID, systemID, taken, hasCompressor(leader.bot.characterID));
+      for (const entry of haulers) { chosen.push(entry); taken.add(positive(entry.bot.characterID)); }
+      if (!haulers.some((entry) => isOreHaulerHull(readCharacter(entry.bot.characterID).shipTypeID)) && chosen.filter((entry) => !entry.hauler).length >= 3) {
+        const pick = chosen.filter((entry) => !entry.hauler).slice(-1)[0];
+        pick.hauler = true;
+      }
+      for (const entry of chosen) if (entry.hauler) haulerIDs.push(positive(entry.bot.characterID));
+    }
+    group.haulerIDs = haulerIDs;
     if (group.fleetType === "mining") {
       const guard = guardRecruit(group.corporationID, systemID, taken);
       if (guard) {
@@ -954,6 +991,7 @@ function formBotFleet(group, leader, recruits) {
     commanderID: positive(leader.characterID),
     commanderName: String(leader.characterName || ""),
     fleetType: group.fleetType,
+    haulerIDs: Array.isArray(group.haulerIDs) ? group.haulerIDs.slice() : [],
     name: `${ticker ? `[${ticker}] ` : ""}${leader.characterName}'s ${group.fleetType} fleet`,
     corporationID: group.corporationID,
     formedAtMs: Date.now(),
@@ -1234,12 +1272,17 @@ function refitFor(doctrine, bot, state, previous) {
       fleetDutyCommanderID: doctrine.commanderID,
     });
   } else {
-    result = operations.startShipUpgrade(bot.characterName, FLEET_TYPES[fleetType].role, {
+    // The ore hauler buys the first fit of its ladder (Settings > Ship fits,
+    // mining command: ore hauler), or reboards one it owns.
+    const role = typeDef(fleetType).role;
+    const rung = fleetType === "ore-hauling" ? oreHaulerRung(bot) : null;
+    result = operations.startShipUpgrade(bot.characterName, role, {
       fleetDutyCommanderID: doctrine.commanderID,
+      ...(rung ? { rung } : {}),
     });
   }
   if (result && result.success) {
-    state.note = `Fetching a ${FLEET_TYPES[fleetType].label.toLowerCase()} ship: ${String(result.message || "").slice(0, 160)}`;
+    state.note = `Fetching a ${typeDef(fleetType).label.toLowerCase()} ship: ${String(result.message || "").slice(0, 160)}`;
     state.refitError = "";
     return result;
   }
@@ -1272,7 +1315,7 @@ function reconcileBot(botID, doctrine) {
   }
   const role = memberRole(doctrine, botID);
   if (active && ["fit", "upgrade"].includes(current.kind) && positive(current.fleetDutyCommanderID) === doctrine.commanderID) {
-    state.note = `Fetching a ${FLEET_TYPES[role].label.toLowerCase()} ship (${current.stage}).`;
+    state.note = `Fetching a ${typeDef(role).label.toLowerCase()} ship (${current.stage}).`;
     return;
   }
   if (current && (current.pending || current.loadSheddingPaused === true)) {
@@ -1305,7 +1348,7 @@ function reconcileBot(botID, doctrine) {
       state.refitForOperationID !== String(current.operationID || "")) {
     if (refitFor(doctrine, bot, state, current)) return;
     fitWaived = role;
-    state.note = `No ${FLEET_TYPES[role].label.toLowerCase()} ship: ${state.refitError || "the refit did not work"} It follows the FC without working.`;
+    state.note = `No ${typeDef(role).label.toLowerCase()} ship: ${state.refitError || "the refit did not work"} It follows the FC without working.`;
   }
   const started = operations.startFleetDuty(bot.characterName, doctrine.commanderID, {
     fleetType: role,
@@ -1459,7 +1502,7 @@ function keepNear(bot, attached, targetID, range) {
 // ------------------------------------------------------------- the duty
 
 function describe(type) {
-  return FLEET_TYPES[type] ? FLEET_TYPES[type].label.toLowerCase() : "fleet";
+  return typeDef(type) ? typeDef(type).label.toLowerCase() : "fleet";
 }
 
 // Records what the pilot is doing. Within one stage the note is refreshed at
@@ -1616,6 +1659,30 @@ async function advanceFleetDuty(operation, bot, kit) {
 
   // 3. Dock and undock with the FC.
   const dockedStationID = positive(character.stationID || character.structureID);
+  // The ore hauler unloads at home, then goes back to the FC.
+  if (operation.haulingHome) {
+    const home = positive(operation.haulHomeStationID) || (operation.haulHomeStationID = oreHaulerHome(commanderID, bot));
+    if (dockedStationID && dockedStationID === home) {
+      let units = 0;
+      try { units = Object.values(deps.inventory().unloadCargo(bot).unloaded || {}).reduce((total, value) => total + (Number(value) || 0), 0); } catch (error) { warn(`char=${bot.characterID} could not unload ore: ${error.message}`); }
+      operation.haulingHome = false;
+      operation.haulHomeStationID = 0;
+      operation.oreHauled = (Number(operation.oreHauled) || 0) + units;
+      kit.record(operation, `Unloaded ${units.toLocaleString("en-US")} unit(s) of the fleet's ore at home; going back to the FC.`);
+      await saveFleetKit(kit, operation);
+      return { delayMs: 1_000 };
+    }
+    if (home) {
+      if (spaceState().inSpace && !spaceState().busy) {
+        const attachedNow = deps.space().getActorSpace(bot);
+        if (await runRecallEverything(operation, attachedNow, kit)) return { delayMs: WARP_WAIT_MS };
+      }
+      await setStageDurable(operation, "hauling-home", `Taking the fleet's ore home to ${home}.`, kit);
+      const step = await kit.travelToStation(operation, bot, home);
+      return step || { delayMs: WARP_WAIT_MS };
+    }
+    operation.haulingHome = false;
+  }
   if (dockedStationID && operation.withdrawing) {
     await finishWithdrawal(operation, bot, kit);
     return { delayMs: 1_000 };
@@ -1705,6 +1772,7 @@ async function advanceFleetDuty(operation, bot, kit) {
   }
   if (fleetType === "mining") return await workMining(context);
   if (fleetType === "hauling") return await workHauling(context);
+  if (fleetType === "ore-hauling") return await workOreHauling(context);
   return await workCombat(context, fleetType === "escort");
 }
 
@@ -1889,6 +1957,18 @@ async function settlePaperShare(operation, bot, kit, cutShort) {
 }
 
 async function handOverWhileDocked(operation, bot, commander, kit) {
+  // The ore hauler keeps what it carries in its own hangar here.
+  if (operation.fleetType === "ore-hauling") {
+    try {
+      const unloaded = deps.inventory().unloadCargo(bot);
+      const units = Object.values(unloaded && unloaded.unloaded || {}).reduce((total, value) => total + (Number(value) || 0), 0);
+      if (units > 0) {
+        kit.record(operation, `Unloaded ${units.toLocaleString("en-US")} unit(s) of the fleet's ore into its own hangar.`);
+        await saveFleetKit(kit, operation);
+      }
+    } catch (error) { warn(`char=${bot.characterID} could not unload ore while docked: ${error.message}`); }
+    return;
+  }
   const filter = operation.fleetType === "hauling" ? () => true : operation.fleetType === "mining" ? isOre : null;
   if (!filter) return;
   if (!deps.inventory().listCargo(bot).some(filter)) return;
@@ -2037,6 +2117,11 @@ async function unloadOre(context, cargo) {
     await setStageDurable(operation, "unloading", `Hold ${Math.round(cargo.used)}/${Math.round(cargo.capacity)} m³; flying to the FC to unload.`, kit);
     return { delayMs: STEP_MS };
   }
+  // Ore compresses at the command ship first, when its compressors run.
+  if (commander.isBot && commanderCompresses(commander.characterID || operation.commanderID)) {
+    const compressed = compressAboard(bot, commander.shipID, [ORE_HOLD_FLAG, CARGO_FLAG]);
+    if (compressed) kit.record(operation, `Compressed ${compressed} ore stack(s) at the FC.`);
+  }
   const delivered = deliverToCommander(bot, commander, isOre);
   if (delivered.moved) {
     delete operation.unloading;
@@ -2073,6 +2158,347 @@ async function unloadOre(context, cargo) {
   }
   await setStageDurable(operation, "unloading", `Could not unload: ${why}; jettison failed (${String(result && result.errorMsg || "unknown").slice(0, 80)}).`, kit);
   return { delayMs: 15_000 };
+}
+
+// ------------------------------------------------------ mining command
+//
+// Luna, 2026-12-07: a mining command ship (Orca, Rorqual) runs its Mining
+// Foreman Bursts, turns on its industrial core and ore compressors, compresses
+// the ore its fleet puts in the fleet hangar, mines with drones and sends
+// combat drones at rats that attack the fleet. Miners compress their holds
+// before unloading. The fleet's ore hauler (a Miasmos) takes the ore out of
+// the fleet hangar, compressed first, carries it home when its hold is full
+// and comes back; a freighter in the fleet carries compressed ore only. The
+// fleet stays until the belt or moon field is mined out.
+
+const ORE_HOLD_FLAG = 134;
+const CARGO_FLAG = 5;
+const BURST = /Mining Foreman Burst/i;
+const BURST_CHARGE = /Mining Foreman Burst Charges/i;
+const INDUSTRIAL_CORE = /Industrial Core/i;
+const COMPRESSOR = /Compressor/i;
+const HEAVY_WATER = 16272;
+const HAULER_GROUP = 28;
+const FREIGHTER_GROUP = 513;
+const MIN_FREIGHTER_CARGO = 100_000; // not the Bowhead, which carries ships
+
+function oreHoldCapacity(typeID) {
+  try { return Number(deps.fitting().getTypeAttributeValue(positive(typeID), "specialOreHoldCapacity", "generalMiningHoldCapacity")) || 0; } catch { return 0; }
+}
+
+// A Miasmos and its editions: a hauler with an ore hold.
+function isOreHaulerHull(typeID) {
+  const info = typeInfo(typeID);
+  return positive(info && info.groupID) === HAULER_GROUP && oreHoldCapacity(typeID) > 0;
+}
+
+function isBulkFreighterHull(typeID) {
+  const info = typeInfo(typeID);
+  return positive(info && info.groupID) === FREIGHTER_GROUP && Number(info.capacity || 0) >= MIN_FREIGHTER_CARGO;
+}
+
+function isCompressed(item) {
+  return /^Compressed /i.test(String(typeInfo(item && item.typeID)?.name || ""));
+}
+
+function fittedModules(characterID, shipID) {
+  try { return deps.fitting().getFittedModuleItems(positive(characterID), positive(shipID)) || []; } catch { return []; }
+}
+
+function moduleActive(entity, item) {
+  const active = entity && entity.activeModuleEffects instanceof Map ? entity.activeModuleEffects : null;
+  const state = active && active.get(Number(item.itemID));
+  return Boolean(state && !(Number(state.deactivatedAtMs) > 0));
+}
+
+function activateModule(session, item, targetID = null) {
+  try {
+    const record = require("../../space/runtime/moduleActivationEffectRecord").resolveDefaultActivationEffect(positive(item.typeID));
+    new (require("../dogma/dogmaService"))().Handle_Activate([Number(item.itemID), String(record && record.name || ""), targetID, null], session);
+    return true;
+  } catch { return false; }
+}
+
+function nameOf(item) {
+  return String(typeInfo(item && item.typeID)?.name || "");
+}
+
+// Each burst gets a charge, a different kind per burst where the hold has
+// several, then runs.
+function runBursts(bot, attached) {
+  const session = attached.session;
+  const shipID = positive(attached.entity.itemID);
+  const bursts = fittedModules(bot.characterID, shipID).filter((item) => BURST.test(nameOf(item)));
+  if (!bursts.length) return 0;
+  const charges = listItemsAtLocation(deps.itemStore(), bot.characterID, shipID, CARGO_FLAG)
+    .filter((item) => BURST_CHARGE.test(String(typeInfo(item.typeID)?.groupName || "")) || /Field Enhancement|Optimization|Preservation/.test(nameOf(item)));
+  const used = new Set();
+  let running = 0;
+  for (const burst of bursts) {
+    let loaded = null;
+    try { loaded = deps.fitting().getLoadedChargeByFlag(positive(bot.characterID), shipID, burst.flagID); } catch { loaded = null; }
+    if (loaded) used.add(positive(loaded.typeID));
+    if (!loaded && charges.length) {
+      const stack = charges.find((item) => !used.has(positive(item.typeID))) || charges[0];
+      used.add(positive(stack.typeID));
+      try { new (require("../dogma/dogmaService"))().Handle_LoadAmmo([shipID, [Number(burst.itemID)], [Number(stack.itemID)], shipID], session); } catch { /* next step */ }
+      continue; // reloading takes a moment
+    }
+    if (!loaded) continue;
+    if (moduleActive(attached.entity, burst) || activateModule(session, burst)) running += 1;
+  }
+  return running;
+}
+
+// The industrial core (with Heavy Water aboard) and then the compressors.
+function runCompression(bot, attached) {
+  const session = attached.session;
+  const shipID = positive(attached.entity.itemID);
+  const modules = fittedModules(bot.characterID, shipID);
+  const core = modules.find((item) => INDUSTRIAL_CORE.test(nameOf(item)));
+  const compressors = modules.filter((item) => COMPRESSOR.test(nameOf(item)));
+  if (!core || !compressors.length) return false;
+  if (!moduleActive(attached.entity, core)) {
+    const fuel = listItemsAtLocation(deps.itemStore(), bot.characterID, shipID, CARGO_FLAG, HEAVY_WATER).length;
+    if (!fuel) return false;
+    activateModule(session, core);
+    return false; // the compressors come on next step, with the core running
+  }
+  for (const compressor of compressors) if (!moduleActive(attached.entity, compressor)) activateModule(session, compressor);
+  return compressors.some((compressor) => moduleActive(attached.entity, compressor));
+}
+
+// Compresses ore stacks this pilot owns aboard its ship (its holds, or the
+// fleet hangar for a command ship) at a compressing ship in range.
+function compressAboard(bot, facilityShipID, flags) {
+  const session = deps.space().getActorSession(bot);
+  const shipID = positive(session && session.shipID);
+  if (!shipID || !positive(facilityShipID)) return 0;
+  let service;
+  try { service = new (require("../mining/inSpaceCompressionMgrService"))(); } catch { return 0; }
+  let compressed = 0;
+  for (const flagID of flags) {
+    for (const item of listItemsAtLocation(deps.itemStore(), bot.characterID, shipID, flagID)) {
+      if (!isOre(item) || isCompressed(item)) continue;
+      try { if (service.Handle_CompressItemInSpace([Number(item.itemID), positive(facilityShipID)], session)) compressed += 1; } catch { /* not compressible here */ }
+    }
+  }
+  return compressed;
+}
+
+// The command ship's fleet hangar holds compressing ships' fleets' ore.
+function commanderCompresses(commanderID) {
+  try {
+    const attached = deps.space().getActorSpace(getBot(commanderID));
+    if (!attached || !attached.entity) return false;
+    return fittedModules(commanderID, attached.entity.itemID).some((item) => COMPRESSOR.test(nameOf(item)) && moduleActive(attached.entity, item));
+  } catch { return false; }
+}
+
+function hasCompressor(characterID) {
+  const character = readCharacter(characterID);
+  return fittedModules(characterID, character.shipID).some((item) => COMPRESSOR.test(nameOf(item)));
+}
+
+// Asteroids with ore left on the grid, or null when it cannot tell.
+function rocksLeft(attached) {
+  try {
+    return require("../mining/miningNpcOperations")
+      .resolveAvailableMineableTargetEntries(attached.scene, null, attached.entity, { localGridOnly: true })
+      .filter((entry) => entry && entry.state && entry.state.yieldKind === "ore" && Number(entry.state.remainingQuantity) > 0).length;
+  } catch { return null; }
+}
+
+// One step of a command ship on its belt (called by the mining operation).
+// Returns { rocks } (null when unknown) so the operation knows when the belt
+// is mined out, and hangarFull when its fleet hangar is full and no hauler
+// empties it.
+function commandShipStep(bot) {
+  const attached = deps.space().getActorSpace(bot);
+  if (!attached || !attached.entity || !attached.scene) return { rocks: null };
+  const shipID = positive(attached.entity.itemID);
+  // Its tank (hardeners, boosters) by the tactical engine's rules.
+  try {
+    const tactics = require("./playerBotFitTactics");
+    tactics.manageActiveDefense(attached.session, attached.entity, tactics.getShipCapabilities(positive(bot.characterID), shipID));
+  } catch { /* next step */ }
+  const bursts = runBursts(bot, attached);
+  const compressing = runCompression(bot, attached);
+  const compressed = compressing ? compressAboard(bot, shipID, [FLEET_HANGAR_FLAG, ORE_HOLD_FLAG, CARGO_FLAG]) : 0;
+  // Defend the fleet: combat drones at whatever attacked a pilot of it.
+  const fleet = fleetOfCommander(positive(bot.characterID));
+  const policy = deps.combatPolicy();
+  const threat = [recentThreat(bot.characterID), ...memberThreats(fleet)]
+    .map((id) => attached.scene.getEntityByID(id)).find((entity) => isAlive(entity) && distanceBetween(attached.entity, entity) <= DRONE_CONTROL_RANGE_METERS * 2);
+  const session = attached.session;
+  const out = controlledDrones(attached.scene, shipID);
+  let fighting = false;
+  if (threat && (policy.isPirateNpc(threat) || (() => { const allowed = deps.combatRuntime().authorizeFleetAttackTarget(bot, threat, attached.scene); return allowed && allowed.success; })())) {
+    const miners = out.filter((drone) => droneGroup(drone) === MINING_DRONE_GROUP);
+    if (miners.length) { try { deps.droneRuntime().commandReturnBay(session, miners.map((drone) => Number(drone.itemID))); } catch { /* recalled later */ } }
+    const fighters = out.filter((drone) => droneGroup(drone) !== MINING_DRONE_GROUP);
+    if (fighters.length < MAX_LAUNCHED_DRONES) launchDrones(session, droneStacks(bot, shipID, false), MAX_LAUNCHED_DRONES - fighters.length - miners.length);
+    const idle = controlledDrones(attached.scene, shipID).filter((drone) => droneGroup(drone) !== MINING_DRONE_GROUP && positive(drone.targetID) !== positive(threat.itemID));
+    if (idle.length) { try { deps.space().lockTarget(bot, positive(threat.itemID)); deps.droneRuntime().commandEngage(session, idle.map((drone) => Number(drone.itemID)), positive(threat.itemID)); } catch { /* retried */ } }
+    fighting = true;
+  }
+  // Mine with drones while nothing attacks.
+  const rockID = nearestRock(attached);
+  if (!fighting && rockID) {
+    let miners = out.filter((drone) => droneGroup(drone) === MINING_DRONE_GROUP);
+    const bay = droneStacks(bot, shipID, true);
+    if (miners.length < MAX_LAUNCHED_DRONES && bay.length && out.length < MAX_LAUNCHED_DRONES) {
+      launchDrones(session, bay, MAX_LAUNCHED_DRONES - out.length);
+      miners = controlledDrones(attached.scene, shipID).filter((drone) => droneGroup(drone) === MINING_DRONE_GROUP);
+    }
+    const idle = miners.filter((drone) => positive(drone.targetID) !== rockID);
+    if (idle.length) { try { deps.droneRuntime().commandMineRepeatedly(session, idle.map((drone) => Number(drone.itemID)), rockID); } catch { /* retried */ } }
+  }
+  const hangar = fleetHangarInfo(shipID, attached.entity.typeID);
+  const entry = botFleetForCommander(positive(bot.characterID));
+  const hangarFull = hangar.capacity > 0 && hangar.free < hangar.capacity * 0.05 && !((entry && entry.haulerIDs) || []).length;
+  return { rocks: rocksLeft(attached), bursts, compressing, compressed, fighting, hangarFull };
+}
+
+// Leaving the belt: drones home, then bursts, compressors and the industrial
+// core off. An active core holds the ship in place until its cycle ends, so
+// the caller waits while this returns { ready: false }.
+function standDownCommand(bot) {
+  const attached = deps.space().getActorSpace(bot);
+  if (!attached || !attached.entity || !attached.scene) return { ready: true };
+  const shipID = positive(attached.entity.itemID);
+  const out = controlledDrones(attached.scene, shipID);
+  if (out.length) {
+    try { deps.droneRuntime().commandReturnBay(attached.session, out.map((drone) => Number(drone.itemID))); } catch { /* retried */ }
+  }
+  let coreRunning = false;
+  for (const item of fittedModules(bot.characterID, shipID)) {
+    const name = nameOf(item);
+    if (!(BURST.test(name) || COMPRESSOR.test(name) || INDUSTRIAL_CORE.test(name))) continue;
+    const active = attached.entity.activeModuleEffects instanceof Map ? attached.entity.activeModuleEffects.get(Number(item.itemID)) : null;
+    if (!active || Number(active.deactivatedAtMs) > 0) continue;
+    if (INDUSTRIAL_CORE.test(name)) coreRunning = true;
+    try { new (require("../dogma/dogmaService"))().Handle_Deactivate([Number(item.itemID), active.effectName], attached.session); } catch { /* ends with its cycle */ }
+  }
+  return { ready: !out.length && !coreRunning, drones: out.length, coreRunning };
+}
+
+// Docked at home: the command ship's fleet hangar goes into its hangar.
+function unloadFleetHangar(bot) {
+  const session = deps.space().getActorSession(bot);
+  const character = readCharacter(bot.characterID);
+  const stationID = positive(character.stationID);
+  const shipID = positive(session && session.shipID) || positive(character.shipID);
+  const unloaded = {};
+  if (!stationID || !shipID) return unloaded;
+  const inventory = deps.inventory();
+  for (const item of listItemsAtLocation(deps.itemStore(), bot.characterID, shipID, FLEET_HANGAR_FLAG).filter(isOre)) {
+    const before = inventory.countHangar(bot, stationID, item.typeID);
+    try {
+      if (!invBroker) invBroker = new (require("../inventory/invBrokerService"))();
+      const previous = session.currentBoundObjectID;
+      const bound = invBroker.Handle_GetInventory([stationID], session, null);
+      const boundID = bound && bound.value && Array.isArray(bound.value.value) ? bound.value.value[0] : null;
+      try {
+        session.currentBoundObjectID = boundID;
+        invBroker.Handle_Add([Number(item.itemID), shipID], session, { flag: deps.itemStore().ITEM_FLAGS.HANGAR, qty: inventory.unitsOf(item) });
+      } finally {
+        session.currentBoundObjectID = previous;
+        if (boundID && typeof invBroker._unbindInventoryObject === "function") { try { invBroker._unbindInventoryObject(boundID, session); } catch {} }
+      }
+    } catch (error) { warn(`char=${bot.characterID} could not unload the fleet hangar: ${error.message}`); break; }
+    const moved = Math.max(0, inventory.countHangar(bot, stationID, item.typeID) - before);
+    if (moved) unloaded[String(item.typeID)] = (unloaded[String(item.typeID)] || 0) + moved;
+  }
+  return unloaded;
+}
+
+// The fleet's ore hauler: empties the command ship's fleet hangar (compressed
+// ore first; a freighter takes compressed ore only), goes home to unload when
+// its holds are 90% full, then comes back.
+async function workOreHauling(context) {
+  const { operation, bot, kit, attached, commander, distance } = context;
+  const inventory = deps.inventory();
+  const cargo = inventory.getCargoCapacity(bot);
+  const freighter = isBulkFreighterHull(attached.entity.typeID);
+  const hangar = fleetHangarInfo(commander.shipID, commander.shipTypeID);
+  if (cargo.capacity > 0 && cargo.used >= cargo.capacity * UNLOAD_AT_FILL) {
+    operation.haulingHome = true;
+    kit.record(operation, `Holds ${Math.round(cargo.used).toLocaleString("en-US")}/${Math.round(cargo.capacity).toLocaleString("en-US")} m³; taking the fleet's ore home.`);
+    await saveFleetKit(kit, operation);
+    return { delayMs: 1_000 };
+  }
+  const waiting = hangar.capacity > 0
+    ? deps.itemStore().listContainerItems(null, positive(commander.shipID), FLEET_HANGAR_FLAG).filter(isOre).filter((item) => !freighter || isCompressed(item))
+      .sort((left, right) => Number(isCompressed(right)) - Number(isCompressed(left)))
+    : [];
+  if (!waiting.length) {
+    keepNear(bot, attached, commander.shipID, FOLLOW_RANGE["ore-hauling"]);
+    await setStageDurable(operation, "following", `Waiting by the FC for ore (holds ${Math.round(cargo.used).toLocaleString("en-US")}/${Math.round(cargo.capacity).toLocaleString("en-US")} m³).`, kit);
+    return { delayMs: STEP_MS * 2 };
+  }
+  if (distance > TRANSFER_RANGE_METERS) {
+    keepNear(bot, attached, commander.shipID, 1_000);
+    await setStageDurable(operation, "collecting", "Flying to the FC to take on ore.", kit);
+    return { delayMs: STEP_MS };
+  }
+  const session = attached.session;
+  const shipID = positive(attached.entity.itemID);
+  const flag = oreHoldCapacity(attached.entity.typeID) > 0 && !freighter ? ORE_HOLD_FLAG : CARGO_FLAG;
+  let free = cargo.free;
+  let moved = 0;
+  let error = "";
+  for (const item of waiting) {
+    const volume = inventory.getUnitVolume(item);
+    const quantity = volume > 0 ? Math.min(inventory.unitsOf(item), Math.floor((free + 1e-9) / volume)) : inventory.unitsOf(item);
+    if (quantity <= 0) break;
+    try {
+      withBoundShip(session, shipID, (broker) => broker.Handle_Add([Number(item.itemID), positive(commander.shipID)], session, { flag, qty: quantity }));
+      moved += quantity;
+      free -= quantity * volume;
+    } catch (cause) { error = String(cause && cause.message || cause).slice(0, 140); break; }
+  }
+  if (moved) kit.record(operation, `Took ${moved.toLocaleString("en-US")} unit(s) of ore from the FC's fleet hangar.`);
+  await setStageDurable(operation, "collecting", moved ? "Taking on the fleet's ore." : `Could not take ore from the fleet hangar: ${error || "no room"}.`, kit);
+  return { delayMs: moved ? 1_500 : STEP_MS * 2 };
+}
+
+// Ore hauling: home is where the fleet mines from.
+function oreHaulerHome(commanderID, bot) {
+  try {
+    const job = deps.operations().getOperation(positive(commanderID));
+    if (job && positive(job.homeStationID)) return positive(job.homeStationID);
+  } catch { /* nearest */ }
+  return nearestStation(bot);
+}
+
+function oreHaulerRung(bot) {
+  const operations = deps.operations();
+  let ladder = [];
+  try { ladder = require("./playerBotCorpDoctrineRuntime").ladderFor(bot, "ore-hauler") || []; } catch { ladder = []; }
+  if (!ladder.length) { try { ladder = operations.roleLadder("ore-hauler", bot) || []; } catch { ladder = []; } }
+  const usable = ladder.filter((rung) => { try { return operations._testing.canUseRung(bot, rung); } catch { return true; } });
+  return usable[0] || ladder[0] || null;
+}
+
+// Idle corporation pilots docked in the system who fly an ore hauler (or, for
+// a compressing commander, a freighter): at most one of each.
+function oreHaulerRecruits(corporationID, systemID, taken, compressing) {
+  const out = [];
+  let miasmos = false;
+  let freighter = false;
+  for (const bot of deps.playerBots().listBots()) {
+    if (miasmos && (freighter || !compressing)) break;
+    const id = positive(bot.characterID);
+    if (taken.has(id) || positive(bot.corporationID) !== positive(corporationID) || !availableForFleet(bot)) continue;
+    const character = readCharacter(id);
+    if (positive(character.solarSystemID) !== positive(systemID) || !positive(character.stationID || character.structureID)) continue;
+    const current = deps.operations().getOperation(id);
+    if (current && (["active", "holding", "review"].includes(current.status) || current.pending)) continue;
+    if (!miasmos && isOreHaulerHull(character.shipTypeID)) { miasmos = true; out.push({ bot, stop: false, hauler: true }); continue; }
+    if (compressing && !freighter && isBulkFreighterHull(character.shipTypeID)) { freighter = true; out.push({ bot, stop: false, hauler: true }); }
+  }
+  return out;
 }
 
 // ------------------------------------------------------------ hauling
@@ -2671,8 +3097,20 @@ module.exports = {
   reconcileDurable,
   runCommand,
   shipFitsJob,
+  commandShipStep,
+  standDownCommand,
+  unloadFleetHangar,
+  isOreHaulerHull,
+  isBulkFreighterHull,
   _testing: {
     botFleets,
+    memberRole,
+    workOreHauling,
+    oreHaulerRecruits,
+    runBursts,
+    runCompression,
+    compressAboard,
+    INTERNAL_TYPES,
     escortRecruits,
     formBotFleets,
     maintainBotFleets,

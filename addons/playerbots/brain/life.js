@@ -44,8 +44,8 @@ function createLife({ askJSON, chatIdle, memory, prompts, filter, clean, state, 
   function check(pilot, answer) {
     if (!answer || Number(answer.id) !== Number(pilot.characterID)) return null;
     const command = { type: "life", characterID: pilot.characterID };
-    const mood = clean(answer.mood || "").slice(0, 40);
-    const thought = clean(answer.thought || "").slice(0, 200);
+    const mood = clean(answer.mood || "", 40);
+    const thought = clean(answer.thought || "", 200);
     if (mood && filter.allowed(mood)) command.mood = mood;
     if (thought && filter.allowed(thought)) command.thought = thought;
     if (answer.traits && typeof answer.traits === "object") {
@@ -63,10 +63,10 @@ function createLife({ askJSON, chatIdle, memory, prompts, filter, clean, state, 
     const intent = answer.intent && typeof answer.intent === "object" ? answer.intent : null;
     const kind = intent ? String(intent.kind || "none").toLowerCase() : "none";
     if (INTENTS.has(kind) && kind !== "none") {
-      const text = clean(intent.text || "").slice(0, 200);
+      const text = clean(intent.text || "", 200);
       if (text && !filter.allowed(text)) return command;
       const playerID = Number(intent.playerID) || 0;
-      const out = { kind, ...(text ? { text } : {}), ...(playerID && known.has(playerID) ? { playerID } : {}), why: clean(intent.why || "").slice(0, 80) };
+      const out = { kind, ...(text ? { text } : {}), ...(playerID && known.has(playerID) ? { playerID } : {}), why: clean(intent.why || "", 80) };
       if (kind === "say" && !pilot.heard) return command; // nobody to hear it
       if (["seek", "ask_help", "offer_work", "grudge", "apply"].includes(kind) && !out.playerID) return command;
       if (kind === "ad") out.ad = ["wts", "wtb", "recruit"].includes(String(intent.ad)) ? String(intent.ad) : "";
@@ -102,15 +102,22 @@ function createLife({ askJSON, chatIdle, memory, prompts, filter, clean, state, 
     }
   }
 
+  const recentHeadlines = [];
   async function headlines(deadline) {
     if (!stories.length || Date.now() >= deadline) return;
     const batch = stories.splice(0, NEWS_BATCH);
     try {
-      const answer = await askJSON(prompts.newsPrompt(batch), 120 * batch.length);
+      const answer = await askJSON(prompts.newsPrompt(batch, recentHeadlines.slice(-8)), 120 * batch.length);
       for (const row of Array.isArray(answer && answer.headlines) ? answer.headlines : []) {
         const story = batch.find((entry) => entry.storyID === Number(row.storyID));
-        const text = clean(row.text || "").slice(0, 240);
+        const text = clean(row.text || "", 400);
         if (!story || !text || !filter.allowed(text)) continue;
+        // A report that opens like a recent one is not used: the plain story
+        // stands instead (variance, Luna 2026-12-07).
+        const opening = text.toLowerCase().split(/\s+/).slice(0, 4).join(" ");
+        if (recentHeadlines.some((old) => old.toLowerCase().split(/\s+/).slice(0, 4).join(" ") === opening)) continue;
+        recentHeadlines.push(text);
+        if (recentHeadlines.length > 30) recentHeadlines.splice(0, recentHeadlines.length - 30);
         state.pending.push({ type: "news", storyID: story.storyID, text });
         stats.headlines += 1;
       }

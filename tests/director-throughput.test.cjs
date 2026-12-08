@@ -106,16 +106,26 @@ test("director: a pilot with nothing found gets a job from its own trade", () =>
 
 test("director: a PI pilot with no colony site near looks wider, then takes a made job", () => {
   const source = require("node:fs").readFileSync(path.join(dir, "playerBotDirectorRuntime.js"), "utf8");
-  assert.match(source, /const COLONY_WIDE_SEARCH_HOPS = 12;/);
-  assert.match(source, /if \(!colonyPlan && widerHops > colonySearchHops && now - wideMissAt > COLONY_WIDE_RETRY_MS\)/);
+  assert.match(source, /setting\("colonyWideSearchHops", 12\)/);
+  assert.match(source, /if \(!colonyPlan && widerHops > colonySearchHops && now - wideMissAt > colonyWideRetryMs\(\)\)/);
   assert.match(source, /if \(picked && picked\.kind === "colony" && colonyQueueReason\) picked = null;/);
 });
 
 test("director: stuck upgrades end, off-hours pilots are offered below the floor", () => {
   const fs = require("node:fs");
   const ops = fs.readFileSync(path.join(dir, "playerBotOperationRuntime.js"), "utf8");
-  assert.match(ops, /if \(!previous\) return block\(operation, "blocked", `Missing skills/);
+  assert.match(ops, /if \(!previous\) \{[\s\S]{0,400}?return block\(operation, "blocked", `Missing skills/);
   assert.match(ops, /No room in the hold for cargo \$\{typeID\}; flying without the rest\./);
   const proc = fs.readFileSync(path.join(dir, "playerBotDirectorProcessRuntime.js"), "utf8");
   assert.match(proc, /const shortfall = minWorking\(bots\.length\) - working\.size;/);
+});
+
+test("director: online is real (a session or a job) and every pilot in its play hours is covered by the floor", () => {
+  const fs = require("node:fs");
+  const space = fs.readFileSync(path.join(dir, "playerBotSpaceRuntime.js"), "utf8");
+  const shown = space.slice(space.indexOf("function isShownOnline"), space.indexOf("function releaseAdmission"));
+  assert.doesNotMatch(shown, /inPlayHours/);
+  const proc = fs.readFileSync(path.join(dir, "playerBotDirectorProcessRuntime.js"), "utf8");
+  assert.match(proc, /Math\.max\(Math\.ceil\(total \* livingShare\(\)\), lastInHours\)/);
+  assert.match(proc, /lastInHours = Math\.max\(0, bots\.length - offHours\);/);
 });
