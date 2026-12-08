@@ -404,9 +404,13 @@ function syncActorSession(session, character, fallbackCharacterID = 0) {
   const corporationID = normalizePositiveID(character && character.corporationID);
   const allianceID = normalizePositiveID(character && character.allianceID);
   const warFactionID = normalizePositiveID(character && character.warFactionID);
-  const stationID = normalizePositiveID(character && character.stationID);
-  const structureID = normalizePositiveID(character && character.structureID);
-  const systemID = normalizePositiveID(character && character.solarSystemID);
+  const liveScene = session && session._space ? spaceRuntime.getSceneForSession(session) : null;
+  const liveSystemID = normalizePositiveID(liveScene && liveScene.systemID);
+  const stationID = liveSystemID ? 0 : normalizePositiveID(character && character.stationID);
+  const structureID = liveSystemID ? 0 : normalizePositiveID(character && character.structureID);
+  const systemID = liveSystemID || normalizePositiveID(character && character.solarSystemID);
+  const regionID = normalizePositiveID((worldData.getSolarSystemByID(systemID) || {}).regionID) ||
+    normalizePositiveID(character && character.regionID)
   const shipID = normalizePositiveID(character && character.shipID);
   const shipTypeID = normalizePositiveID(character && character.shipTypeID);
   Object.assign(session, {
@@ -416,7 +420,7 @@ function syncActorSession(session, character, fallbackCharacterID = 0) {
     corporationID,
     corpid: corporationID,
     allianceID,
-    allianceid: allianceID,
+    allianceid: allianceID, 
     warFactionID,
     warfactionid: warFactionID,
     stationID: stationID || null,
@@ -426,8 +430,8 @@ function syncActorSession(session, character, fallbackCharacterID = 0) {
     structureid: structureID || null,
     solarsystemid: systemID || null,
     solarsystemid2: systemID || null,
-    regionID: normalizePositiveID(character && character.regionID) || null,
-    regionid: normalizePositiveID(character && character.regionID) || null,
+    regionID: regionID || null,
+    regionid: regionID || null,
     shipID: shipID || null,
     shipid: shipID || null,
     shipTypeID: shipTypeID || null,
@@ -534,7 +538,14 @@ function syncLocalPresence() {
       if (roomName === (session._playerBotLocalRoom || "")) continue;
       if (session._playerBotLocalRoom) xmpp.broadcastPlayerBotLocalPresence(session._playerBotLocalRoom, characterID, false);
       if (roomName) xmpp.broadcastPlayerBotLocalPresence(roomName, characterID, true);
+
+      try {
+        require("../../_secondary/chat/chatRuntime").moveLocalLsc(session, session._playerBotLocalSystemID || 0);
+      } catch (error) {
+        log.debug(`[PlayerBots] Local gateway move failed char=${characterID}: ${error.message}`);
+      }
       session._playerBotLocalRoom = roomName;
+      session._playerBotLocalSystemID = normalizePositiveID(session.solarsystemid2 || session.solarsystemid);
     } catch (error) {
       log.debug(`[PlayerBots] Local presence sync failed char=${characterID}: ${error.message}`);
     }
@@ -584,10 +595,13 @@ function syncListedPresence(bots) {
   for (const [roomName, before] of listedByRoom) {
     const now = next.get(roomName) || new Set();
     for (const id of before) {
+      if (now.has(id)) continue;
       // A pilot that is now registered is announced by syncLocalPresence.
-      if (!now.has(id) && !registeredActors.has(id)) {
-        try { xmpp.broadcastPlayerBotLocalPresence(roomName, id, false); } catch (_) { /* next pass */ }
-      }
+      // its session is already tracked in this same room; otherwise withdraw
+      // the docked listing here, or nothing ever will.
+      const session = registeredActors.get(id);
+      if (session && (session._playerBotLocalRoom || "") === roomName) continue;
+      try { xmpp.broadcastPlayerBotLocalPresence(roomName, id, false); } catch (_) { /* next pass */ }
     }
   }
   for (const [roomName, now] of next) {
