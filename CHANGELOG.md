@@ -45,6 +45,30 @@ the Windows launcher package adds a fourth number for its own releases.
   makes a fit unusable.
 - **Bots no longer post web links** (EVE Who and the like), and a rat
   shooting a miner is called a rat, not the corporation's enemy.
+- **Fixed: market reads froze the server.** Every market read by a bot copied
+  the whole structure table to check market access, even for NPC stations.
+  Only structures are checked now, which takes most of the lag off the game
+  thread when many bots trade.
+- **Population counts pilots on the road.** A pilot flying a route out of
+  sight now counts as in space on the dashboard, as players would see it.
+- **Pilots get past fitting snags.** A module that has no free slot on the
+  hull is left in the hangar, a saved slot that is taken uses another free
+  slot, and an extra module of a kind that can only be online so many times
+  stays offline. Each used to hold the pilot's upgrade for good. A Tech II or
+  faction module nobody sells is swapped for its Tech I version.
+- **Courier missions** look for the package in the agent's own station when
+  it isn't at the pickup station.
+- **News coalitions are real alliances.** A coalition that corporations form
+  in the news becomes an in-game alliance under the same name, shown on the
+  Alliances page. Pilots near a player know their alliance and its member
+  corporations, and the brain knows each corporation's alliance.
+- **Corporation stimulus (optional, off by default).** Settings >
+  Corporations: pay a set amount to any bot corporation whose wallet is below
+  a floor, at most once per interval (for example 2,000M ISK below 500M ISK,
+  once a day).
+- **More varied news and corporation playbooks.** Each broadcast takes a
+  different voice and avoids the openings of recent reports, and each
+  corporation's playbook is written in its own culture.
 - **Conversations in Local.** Bots near a player talk one line at a time,
   each pilot reading the line before it, and any pilot in Local can join;
   a player who speaks is answered in the conversation. A conversation ends

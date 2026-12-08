@@ -707,7 +707,15 @@ function buildSnapshot() {
     } catch (_) { shipStyle = null; }
     let coalition = null;
     try { const found = require("./playerBotStoryRuntime").coalitionOf(row.corporationID); coalition = found ? found.name : null; } catch (_) { coalition = null; }
-    return { ...row, hostile, ...(name ? { name } : {}), ...(shipStyle ? { shipStyle } : {}), ...(coalition ? { coalition } : {}) };
+    // Its real alliance (coalitions in the news become one).
+    let alliance = null;
+    try {
+      const corps = require("../corporation/corporationState");
+      const allianceID = Number((corps.getCorporationRecord(row.corporationID) || {}).allianceID) || 0;
+      const record = allianceID ? corps.getAllianceRecord(allianceID) : null;
+      alliance = record ? String(record.allianceName || "") : null;
+    } catch (_) { alliance = null; }
+    return { ...row, hostile, ...(name ? { name } : {}), ...(shipStyle ? { shipStyle } : {}), ...(coalition ? { coalition } : {}), ...(alliance ? { alliance } : {}) };
   });
   const players = [];
   for (const session of require("../chat/sessionRegistry").getSessions()) {

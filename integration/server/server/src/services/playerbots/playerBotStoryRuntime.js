@@ -678,6 +678,13 @@ function wealthEvents() {
 
 // ---------------------------------------------------------------- politics
 
+// Every coalition in the news: { name: [corporationID] } (a copy).
+function coalitionList() {
+  const out = {};
+  for (const [name, members] of Object.entries(load().coalitions || {})) out[name] = [...members];
+  return out;
+}
+
 function coalitionOf(corporationID) {
   const id = String(positive(corporationID));
   const all = load();
@@ -1077,6 +1084,7 @@ function status() {
 }
 
 module.exports = {
+  coalitionList,
   setBulletins,
   bulletinsOn,
   NEWS_CHANNEL_NAME,

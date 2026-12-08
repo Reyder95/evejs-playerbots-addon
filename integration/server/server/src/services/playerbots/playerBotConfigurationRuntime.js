@@ -156,6 +156,11 @@ function defaults() {
     hireTopMillions: envInteger("EVEJS_PLAYER_BOTS_HIRE_TOP_M", 25, 0, 10_000),
     botHireMax: envInteger("EVEJS_PLAYER_BOTS_BOT_HIRE_MAX", 100, 1, 1_000),
     makerSwitchSpreadHours: envInteger("EVEJS_PLAYER_BOTS_MAKER_SWITCH_SPREAD_HOURS", 24, 0, 168),
+    // Corporation stimulus: million ISK paid to a bot corporation whose
+    // wallet is below the floor, at most once per interval. 0 = off.
+    corpStimulusMillions: envInteger("EVEJS_PLAYER_BOTS_CORP_STIMULUS_M", 0, 0, 100_000),
+    corpStimulusBelowMillions: envInteger("EVEJS_PLAYER_BOTS_CORP_STIMULUS_BELOW_M", 500, 0, 1_000_000),
+    corpStimulusEveryHours: envInteger("EVEJS_PLAYER_BOTS_CORP_STIMULUS_EVERY_H", 24, 1, 720),
   };
 }
 
@@ -237,6 +242,9 @@ const BOUNDS = Object.freeze({
   hireTopMillions: [0, 10_000],
   botHireMax: [1, 1_000],
   makerSwitchSpreadHours: [0, 168],
+  corpStimulusMillions: [0, 100_000],
+  corpStimulusBelowMillions: [0, 1_000_000],
+  corpStimulusEveryHours: [1, 720],
 });
 
 function readStored() {

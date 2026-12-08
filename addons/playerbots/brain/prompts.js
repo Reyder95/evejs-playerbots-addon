@@ -216,10 +216,29 @@ function summaryPrompt(item) {
 // The brain grows each corporation's guide: from the guide so far and what
 // the corporation went through, a few short lessons on how its pilots talk
 // and handle danger.
+// Each corporation's culture, fixed by its ID, so playbooks differ from one
+// corporation to the next (Luna, 2026-12-07: variance in corp guides).
+const CULTURES = Object.freeze([
+  "strict and military: ranks, orders, discipline",
+  "mercenary and pragmatic: everything has a price",
+  "paranoid survivors: trust nobody, always have an exit",
+  "loud show-offs: reputation and kill boards matter",
+  "quiet professionals: few words, clean work",
+  "zealous believers in their empire's cause",
+  "merchants first: profit, contracts and logistics",
+  "a cheerful band of friends who fly for fun",
+  "old veterans who have seen every trick",
+  "ambitious upstarts hungry for territory",
+]);
+function cultureOf(corporationID) {
+  const id = Math.abs(Math.trunc(Number(corporationID) || 0));
+  return CULTURES[(id * 2654435761 >>> 0) % CULTURES.length];
+}
 function guidePrompt(corporation, guide) {
   const log = (guide.log || []).slice(-25).map((entry) => `- ${entry.text}`).join("\n");
   return [
     `You keep the playbook of the EVE Online corporation ${corporation.name || corporation.corporationID} (${corporation.members || "?"} pilots${corporation.specialty ? `, mostly ${corporation.specialty}` : ""}).`,
+    `Its culture: ${cultureOf(corporation.corporationID)}. Write the lessons in that culture's own voice and priorities, not generic advice.`,
     corporation.voice ? `Its leadership's own rules (do not contradict them):\n${String(corporation.voice).slice(0, 800)}` : "",
     (guide.lessons || []).length ? `Lessons so far:\n${guide.lessons.map((lesson) => `- ${lesson}`).join("\n")}` : "No lessons yet.",
     log ? `What happened lately:\n${log}` : "",
@@ -339,12 +358,28 @@ function lifePrompt(pilots, universe) {
 }
 
 // News headlines for the Galactic News channel. Answered as JSON.
-function newsPrompt(stories) {
+// News desks, one picked per broadcast, so the news does not read the same
+// every time (Luna, 2026-12-07).
+const NEWS_DESKS = Object.freeze([
+  "a dry wire service: short, factual, no adjectives",
+  "a breathless war correspondent near the front",
+  "a financial desk that sees everything as markets and supply",
+  "a gossip column that loves feuds and grudges",
+  "a pirate radio station sneering at the empires",
+  "a pompous empire state broadcaster",
+  "a weary capsuleer veteran reading the news between fights",
+  "a local station's evening bulletin for dock workers",
+]);
+function newsPrompt(stories, recent = []) {
+  const desk = NEWS_DESKS[Math.floor(Math.random() * NEWS_DESKS.length)];
+  const before = (Array.isArray(recent) ? recent : []).slice(-8).map((line) => `- ${String(line).slice(0, 160)}`).join("\n");
   return [
+    `This broadcast's voice: ${desk}. Keep that voice in every report.`,
+    before ? `Reports already broadcast (do not reuse their openings, phrasing or structure):\n${before}` : "",
     "You write the Galactic News, an in-character news broadcast for an EVE Online universe. Write each story as a short news report a newsreader would read: who, what and where first, then one line of context or reaction, 20 to 45 words, varied openings (never start two reports the same way). No ISK amounts or wealth. Do not invent facts beyond the story.",
     "Stories: " + JSON.stringify(stories.map((row) => ({ storyID: row.storyID, story: row.text }))),
     'Answer JSON only: {"headlines":[{"storyID":1,"text":"..."}]}',
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 }
 
 module.exports = { lifePrompt, newsPrompt, orderPrompt, fitPrompt, conversationPrompt, summaryPrompt, lineRules, situationLines, recallLines, BASE_SYSTEM, KIND, TONE, chatPrompt, guidePrompt, personaPrompt, systemPrompt, standards, fill };

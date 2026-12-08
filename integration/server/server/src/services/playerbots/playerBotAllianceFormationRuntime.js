@@ -62,6 +62,7 @@ const deps = {
   playerBots: lazy("./playerBotRuntime"),
   space: lazy("./playerBotSpaceRuntime"),
   grievances: lazy("./playerBotGrievanceRuntime"),
+  story: lazy("./playerBotStoryRuntime"),
   wars: lazy("../corporation/warRuntimeState"),
   logger: lazy("../../utils/logger"),
   settings: () => require("./playerBotConfigurationRuntime").getSettings(),
@@ -159,6 +160,12 @@ function nameTaken(name, shortName) {
   } catch {
     return false;
   }
+}
+
+// A ticker from a coalition's name: its initials (up to 5), padded to 3.
+function coalitionTicker(name) {
+  const letters = String(name || "").replace(/[^A-Za-z ]/g, " ").split(/\s+/).filter(Boolean).map((word) => word[0].toUpperCase()).join("");
+  return (letters + "XXX").slice(0, Math.max(3, Math.min(5, letters.length)));
 }
 
 function nextSciFiName() {
@@ -285,7 +292,18 @@ function planAutomatic(corps) {
   const mode = allianceMode();
   if (mode === 0) return;
   planFirstAlliance(corps);
-  const groups = mode === 2 ? populationGroups(corps) : karmaCoalitions(corps);
+  // Coalitions in the news are real alliances (Luna, 2026-12-07): each one
+  // the story holds becomes an alliance design under the coalition's own
+  // name, ahead of the automatic groups.
+  const newsGroups = [];
+  try {
+    const coalitions = deps.story().coalitionList();
+    for (const [coalitionName, members] of Object.entries(coalitions || {})) {
+      const group = (members || []).map(Number).filter((id) => corps.has(id));
+      if (group.length >= 2) newsGroups.push(Object.assign(group, { coalitionName }));
+    }
+  } catch (_) { /* no story */ }
+  const groups = [...newsGroups, ...(mode === 2 ? populationGroups(corps) : karmaCoalitions(corps))];
   for (const group of groups) {
     const free = group.filter((id) => !designFor(id));
     const existing = group.map((id) => designFor(id)).find(Boolean) ||
@@ -303,14 +321,14 @@ function planAutomatic(corps) {
     const candidates = free.filter((id) => !corps.get(id).allianceID)
       .sort((left, right) => corps.get(right).members - corps.get(left).members || left - right);
     if (candidates.length < 2) continue;
-    const name = nextSciFiName();
+    const name = group.coalitionName ? { name: String(group.coalitionName).slice(0, 50), ticker: coalitionTicker(group.coalitionName) } : nextSciFiName();
     if (!name) return;
     load().designs.push({
       id: `auto-${Date.now().toString(36)}-${candidates[0]}`,
-      source: mode === 2 ? "population" : "karma",
+      source: group.coalitionName ? "news" : mode === 2 ? "population" : "karma",
       name: name.name,
       ticker: name.ticker,
-      description: mode === 2 ? "Founded by the corporations of one empire." : "Brought together by a common enemy.",
+      description: group.coalitionName ? "Formed in the news by its member corporations." : mode === 2 ? "Founded by the corporations of one empire." : "Brought together by a common enemy.",
       url: "",
       logo: "",
       founderCorporationID: candidates[0],

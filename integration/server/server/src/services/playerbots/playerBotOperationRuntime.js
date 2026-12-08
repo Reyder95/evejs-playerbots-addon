@@ -4314,17 +4314,19 @@ async function advanceUpgrade(operation, bot) {
       }
       const candidates = fitting.getSlotFlagsForFamily(family, Number(session.shipTypeID), fitted, shipID);
       const occupied = new Set(fitted.map((item) => Number(item.flagID)));
-      const flag = plannedSlots
-        ? Number(planned.flagID)
-        : candidates.find((candidate) => !occupied.has(Number(candidate)));
+      const free = candidates.find((candidate) => !occupied.has(Number(candidate)));
+      let flag = plannedSlots ? Number(planned.flagID) : free;
+      // A saved slot that is taken or not on this hull: any free slot of the
+      // same kind, as a pilot would.
+      if (plannedSlots && (!candidates.includes(flag) || occupied.has(flag))) flag = free;
       if (!Number.isSafeInteger(flag) || flag <= 0) {
-        return failFit("blocked", `No available ${family} slot for ${itemType && itemType.name || typeID} on ${operation.name}.`);
-      }
-      if (plannedSlots && !candidates.includes(flag)) {
-        return failFit("blocked", `Saved slot ${flag} is unavailable for ${itemType && itemType.name || typeID} on ${operation.name}.`);
-      }
-      if (occupied.has(flag)) {
-        return failFit("blocked", `Saved fitting slot ${flag} is already occupied on ${operation.name}.`);
+        // More modules than the hull has slots (a fit written for another
+        // hull or a slot layout change): the extra module stays in the
+        // hangar and the pilot flies without it instead of waiting for good.
+        const index = (operation.moduleTypeIDs || []).findIndex((id) => Number(id) === typeID);
+        if (index >= 0) operation.moduleTypeIDs.splice(index, 1);
+        record(operation, `No free ${family} slot for ${itemType && itemType.name || typeID} on ${operation.name}; flying without it.`);
+        continue;
       }
       if (inventory.countCargo(bot, typeID) > 0) {
         const unloaded = inventory.unloadCargo(bot, typeID);
@@ -4539,12 +4541,20 @@ async function advanceUpgrade(operation, bot) {
             } catch (_) { /* not a catalog fit */ }
             return failFit("blocked", `Could not online required module ${typeID} (${shortage} short); this fit is retired and the pilot will pick another.`);
           }
+          // Only so many of this kind may be online at once: the extra one
+          // stays offline and the pilot flies with the rest.
+          if (!retried && /MaxGroupOnline/i.test(getSpace().describeError(error))) {
+            operation.offlineTypeIDs = [...new Set([...(operation.offlineTypeIDs || []), Number(typeID)])];
+            record(operation, `Module ${typeID} stays offline: only so many of its kind can be online.`);
+            continue;
+          }
           if (!retried) return failFit("holding", `Could not online required module ${typeID}: ${getSpace().describeError(error)}.`);
         }
       }
     }
     const finalOnlineFailures = itemStore.listCharacterItems(bot.characterID, { locationID: shipID })
       .filter((item) => (operation.moduleTypeIDs || []).includes(Number(item.typeID)) &&
+        !(operation.offlineTypeIDs || []).includes(Number(item.typeID)) &&
         fitting.isFittedModuleItem(item) && !fitting.isEffectivelyOnlineModule(item));
     if (finalOnlineFailures.length) {
       return failFit("holding", `${finalOnlineFailures.length} combat fit module(s) remain offline.`);

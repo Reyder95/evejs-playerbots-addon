@@ -426,6 +426,9 @@ and so on; see [Roster and population](GUIDE.md#roster-and-population)).
 | `SALVAGE` | `1` | Ratters drop a mobile tractor unit after an anomaly and call a corpmate to salvage; `0` turns it off |
 | `OVERHEAT` | `1` | Bots overheat modules in fights with players; `0` turns it off |
 | `BUBBLES` | `1` | Bots with interdiction spheres or field generators bubble players in null-sec; `0` turns it off |
+| `CORP_STIMULUS_M` | `0` | Million ISK paid to a bot corporation running out of ISK; `0` is off |
+| `CORP_STIMULUS_BELOW_M` | `500` | The stimulus is paid only below this wallet balance (million ISK) |
+| `CORP_STIMULUS_EVERY_H` | `24` | At most once per this many hours per corporation |
 | `CORP_MIN_PROFIT_SHARE_ISK` | 1 | Smallest corporation payout |
 | `AGENT_MISSIONS_ENABLED` | `1` | `0` stops giving pilots level 1 agent missions |
 | `MAX_AGENT_MISSIONS` | 12 | Most agent missions running at once (0–32; `0` lets running ones finish) |

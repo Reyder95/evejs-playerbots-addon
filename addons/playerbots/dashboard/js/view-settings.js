@@ -86,6 +86,9 @@ const FIELDS = [
   ["hireTopMillions", "Hiring fee, large corporation (M ISK)", null, 0, 10000, 1, "The fee rises to this at 500 members.", "stock"],
   ["botHireMax", "Most pilots hired at once", null, 1, 1000, 1, "The largest single hiring order.", "stock"],
   ["makerSwitchSpreadHours", "Ship-maker switch spread (h)", null, 0, 168, 1, "When a corporation's ship makers change, its pilots switch hulls spread over this long. 0 switches at once.", "stock"],
+  ["corpStimulusMillions", "Corporation stimulus (M ISK)", null, 0, 100000, 100, "Paid to a bot corporation that is running out of ISK, to keep it afloat. 0 turns it off (the default); 2000 is 2 billion.", "stock"],
+  ["corpStimulusBelowMillions", "Stimulus when the wallet is below (M ISK)", null, 0, 1000000, 10, "Only corporations with less than this in their master wallet get the stimulus.", "stock"],
+  ["corpStimulusEveryHours", "Stimulus at most every (h)", null, 1, 720, 1, "A corporation gets the stimulus at most once in this many hours.", "stock"],
 ];
 
 // The page's sections, in order.

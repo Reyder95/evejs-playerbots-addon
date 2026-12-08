@@ -539,7 +539,12 @@ async function advance(operation, bot, kit) {
   if (operation.stage === "pickup") {
     const typeID = Number(record.cargo.typeID), quantity = Number(record.cargo.quantity);
     if (inventory.countCargo(bot, typeID) >= quantity) return await setStageDurable(operation, kit, "turn-in", "The courier cargo is aboard.");
-    const pickup = Number(record.pickupLocation.locationID);
+    // The package waits at the pickup station; some agents hand it over in
+    // their own station instead, so both are looked at before giving up.
+    let pickup = Number(record.pickupLocation.locationID);
+    const agentStationID = Number(agent.stationID) || 0;
+    if (!inventory.listHangar(bot, pickup, typeID)[0] && agentStationID && agentStationID !== pickup &&
+        inventory.listHangar(bot, agentStationID, typeID)[0]) pickup = agentStationID;
     const travel = await kit.travelToStation(operation, bot, pickup);
     if (travel) return travel;
     const remaining = quantity - inventory.countCargo(bot, typeID);

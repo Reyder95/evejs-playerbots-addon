@@ -2512,6 +2512,8 @@ async function runDirectorInternal(bots = [], options = {}) {
         : territory.reconcileClaims(allRosterBots);
       if (claimPass.claimed) summary.territoryClaimsMade = claimPass.claimed;
       if (claimPass.dropped) summary.territoryClaimsDropped = claimPass.dropped;
+      // The optional corporation stimulus (off unless an amount is set).
+      try { await require("./playerBotCorpStimulusRuntime").tick(); } catch (_) { /* paid next pass */ }
       // Bought and built Sovereignty Hubs go to a corporation freighter.
       try { require("./playerBotSovHubRuntime").dispatch(); } catch (error) {
         require("../../utils/logger").warn(`[PlayerBots] Sovereignty Hub dispatch skipped: ${String(error && error.message || error).slice(0, 160)}.`);

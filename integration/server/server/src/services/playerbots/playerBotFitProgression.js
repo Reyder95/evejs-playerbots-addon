@@ -1047,9 +1047,46 @@ function needsAmmunitionOrFighters(bot, rung, shipID) {
   return false;
 }
 
+// The Tech I module of the same kind, for any Tech II or faction module the
+// market has none of ("Nanofiber Internal Structure II" -> "... I", "Caldari
+// Navy Small Shield Extender" -> "Small Shield Extender I"): the same group,
+// published, ending in " I", and the longest shared tail of the name. Found
+// once per type.
+const techOneCache = new Map();
+function techOneVariant(typeID) {
+  const id = Number(typeID) || 0;
+  if (techOneCache.has(id)) return techOneCache.get(id);
+  let found = 0;
+  try {
+    const registry = require("../inventory/itemTypeRegistry");
+    const type = registry.resolveItemByTypeID(id);
+    const name = String((type && (type.name || type.typeName)) || "");
+    const groupID = Number(type && type.groupID) || 0;
+    if (name && groupID && !/ I$/.test(name)) {
+      const words = name.replace(/ (II|III|IV)$/, "").split(/\s+/);
+      let best = null;
+      for (const candidate of registry.listItemTypes() || []) {
+        if (Number(candidate.groupID) !== groupID || candidate.published === false || Number(candidate.typeID) === id) continue;
+        const other = String(candidate.name || "");
+        if (!/ I$/.test(other) || /Blueprint/.test(other)) continue;
+        const otherWords = other.replace(/ I$/, "").split(/\s+/);
+        let shared = 0;
+        while (shared < words.length && shared < otherWords.length && words[words.length - 1 - shared] === otherWords[otherWords.length - 1 - shared]) shared += 1;
+        const exact = shared === otherWords.length;
+        const score = shared * 10 + (exact ? 5 : 0) - Math.abs(otherWords.length - shared);
+        if (shared > 0 && (!best || score > best.score)) best = { id: Number(candidate.typeID), score };
+      }
+      found = best ? best.id : 0;
+    }
+  } catch (_) { found = 0; }
+  if (techOneCache.size > 2000) techOneCache.clear();
+  techOneCache.set(id, found);
+  return found;
+}
+
 function substituteUnavailableModule(operation, unavailableTypeID) {
   if (!operation || !Array.isArray(operation.moduleTypeIDs)) return 0;
-  const fallbacks = MODULE_SUBSTITUTIONS[Number(unavailableTypeID)];
+  const fallbacks = MODULE_SUBSTITUTIONS[Number(unavailableTypeID)] || [techOneVariant(unavailableTypeID)].filter(Boolean);
   if (!fallbacks || !fallbacks.length) return 0;
   const replacementID = fallbacks[0];
   let replaced = 0;
@@ -1079,4 +1116,5 @@ module.exports = {
   needsAmmunitionOrFighters,
   selectPilotLadder,
   substituteUnavailableModule,
+  techOneVariant,
 };

@@ -221,6 +221,20 @@ function inSight(bot) {
   return Boolean(safe(() => deps.space().peekSightSession(bot && bot.characterID), null));
 }
 
+// The pilot's alliance and its member corporations, so it can speak for its
+// side ("our alliance", allies by name, its enemies' alliances).
+function allianceText(corporationID) {
+  return safe(() => {
+    const corps = deps.corporations();
+    const allianceID = positive((corps.getCorporationRecord(positive(corporationID)) || {}).allianceID);
+    if (!allianceID) return "";
+    const alliance = (typeof corps.getAllianceRecord === "function" && corps.getAllianceRecord(allianceID)) || {};
+    const name = String(alliance.allianceName || alliance.name || "");
+    const members = (corps.getAllianceCorporationIDs(allianceID) || []).map(Number).filter((id) => id !== positive(corporationID)).slice(0, 5).map(corpName).filter(Boolean);
+    return name ? `Your alliance: ${name}${alliance.shortName ? ` [${alliance.shortName}]` : ""}${members.length ? `, with ${members.join(", ")}` : ""}.` : "";
+  }, "");
+}
+
 function situation(bot) {
   const id = positive(bot && bot.characterID);
   if (!id || !inSight(bot)) return null;
@@ -230,7 +244,7 @@ function situation(bot) {
   const corporationID = positive(record.corporationID || bot.corporationID);
   const grid = gridOf(bot, corporationID);
   const value = {
-    text: [whereText(record, corporationID), shipText(bot, record), jobText(bot), moneyText(bot, corporationID)].filter(Boolean).join("\n"),
+    text: [whereText(record, corporationID), allianceText(corporationID), shipText(bot, record), jobText(bot), moneyText(bot, corporationID)].filter(Boolean).join("\n"),
     grid: grid.lines.join("\n"),
     fight: grid.fight,
   };
