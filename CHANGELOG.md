@@ -49,6 +49,13 @@ the Windows launcher package adds a fourth number for its own releases.
   the whole structure table to check market access, even for NPC stations.
   Only structures are checked now, which takes most of the lag off the game
   thread when many bots trade.
+- **Mining missions out of sight are mined on paper.** They used to sit at
+  the site with nothing to mine until they gave up; now the ore is mined in
+  the site's time and handed in to the agent as usual.
+- **Miners stop firing lasers that can't mine the rock.** A module that
+  can't mine a rock type (an ice harvester on ore, for example) is skipped,
+  the other lasers still run, and a rock nothing on the ship can mine is left
+  for another.
 - **Population counts pilots on the road.** A pilot flying a route out of
   sight now counts as in space on the dashboard, as players would see it.
 - **Pilots get past fitting snags.** A module that has no free slot on the

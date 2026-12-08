@@ -1862,6 +1862,11 @@ function getDogmaService() {
 const miningOreValueCache = new Map();
 const MINING_ORE_VALUE_CACHE_MS = 5 * 60 * 1000;
 
+// Module types that cannot mine a rock type ("typeID:yieldTypeID"), and rock
+// types a pilot's ship cannot mine at all ("characterID:yieldTypeID" -> until).
+const incompatibleMining = new Set();
+const unmineableYield = new Map();
+
 async function readOreMarketValuePerUnit(bot, stationID, typeID) {
   const cacheKey = `${Number(stationID)}:${Number(typeID)}`;
   const cached = miningOreValueCache.get(cacheKey);
@@ -1948,6 +1953,7 @@ async function mineNearestAsteroid(bot, miningModules, approachMeters, marketSta
   const active = entity.activeModuleEffects instanceof Map ? entity.activeModuleEffects : new Map();
   const busyModules = miningModules.filter((module) => active.has(Number(module.itemID)));
   const matchesOre = entry => entry?.state?.yieldKind === "ore" &&
+      !((unmineableYield.get(`${bot.characterID}:${Number(entry.state.yieldTypeID) || 0}`) || 0) > Date.now()) &&
       (!options.missionInstanceID ||
         (entry.entity.dungeonMaterializedMiningRock === true &&
          Number(entry.entity.dungeonSiteInstanceID) === options.missionInstanceID &&
@@ -2085,9 +2091,30 @@ async function mineNearestAsteroid(bot, miningModules, approachMeters, marketSta
         getDogmaService().Handle_Deactivate([Number(module.itemID), "miningLaser"], session);
         active.delete(Number(module.itemID));
       }
-      getDogmaService().Handle_Activate([Number(module.itemID), "miningLaser", Number(asteroid.itemID), null], session);
+      // A module that cannot mine this kind of rock (an ice harvester on
+      // ore, plain lasers on mercoxit) is remembered and skipped, so it is
+      // not fired at it every cycle and the other lasers still run.
+      const yieldTypeID = Number(target.state && target.state.yieldTypeID) || 0;
+      const pairKey = `${Number(module.typeID) || Number(module.itemID)}:${yieldTypeID}`;
+      if (incompatibleMining.has(pairKey)) continue;
+      try {
+        getDogmaService().Handle_Activate([Number(module.itemID), "miningLaser", Number(asteroid.itemID), null], session);
+      } catch (error) {
+        if (!/TARGET_INVALID_FOR_MODULE/.test(describeError(error))) throw error;
+        if (incompatibleMining.size > 2_000) incompatibleMining.clear();
+        incompatibleMining.add(pairKey);
+        continue;
+      }
       activatedModuleIDs.push(Number(module.itemID));
       activeMiningModuleIDs.push(Number(module.itemID));
+    }
+    if (!activeMiningModuleIDs.length) {
+      // None of this ship's modules can mine this rock: the next pick leaves
+      // its kind out.
+      const yieldTypeID = Number(target.state && target.state.yieldTypeID) || 0;
+      if (yieldTypeID) unmineableYield.set(`${bot.characterID}:${yieldTypeID}`, Date.now() + 6 * 60 * 60_000);
+      if (unmineableYield.size > 5_000) unmineableYield.clear();
+      return { success: false, message: `No fitted mining module can mine asteroid ${asteroid.itemID} (type ${yieldTypeID}); another rock is chosen.` };
     }
   } catch (error) {
     return { success: false, message: `Miner activation was rejected: ${describeError(error)}.` };
