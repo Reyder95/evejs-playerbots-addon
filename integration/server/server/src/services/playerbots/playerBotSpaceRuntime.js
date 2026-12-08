@@ -583,6 +583,7 @@ function syncListedPresence(bots) {
         let operation = null;
         try { operation = require("./playerBotOperationRuntime").peekOperation(id); } catch (_) { operation = null }
         if (operation && sight().onPaperInSpace(operation)) continue;
+        if (registeredActors.has(id)) continue;
         const roomName = rules.getLocalChatRoomNameForSolarSystemID(systemID);
         if (!roomName || rules.isSuppressedLocalChatRoomName(roomName)) continue;
         // Delayed Local lists a pilot once it has spoken there, as players.
