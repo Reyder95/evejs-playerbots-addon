@@ -178,13 +178,15 @@ function hasBlackOpsIn(systemID, corporationID, characterID) {
   if (cached && Date.now() - cached.at < 5 * 60_000) return cached.yes;
   let yes = false;
   try {
-    const space = require("./playerBotSpaceRuntime");
+    // Character records only: no actor sessions are made for the scan.
+    const characters = require("../character/characterState");
+    const reader = characters.peekCharacterRecord || characters.getCharacterRecord;
     const registry = require("../inventory/itemTypeRegistry");
     for (const other of require("./playerBotRuntime").listBots() || []) {
       if (positiveID(other.corporationID) !== corporationID || positiveID(other.characterID) === characterID) continue;
-      const session = space.getActorSession(other);
-      if (!session || positiveID(session.solarsystemid2 || session.solarsystemid) !== systemID) continue;
-      const type = registry.resolveItemByTypeID(positiveID(session.shipTypeID)) || {};
+      const record = reader(positiveID(other.characterID)) || {};
+      if (positiveID(record.solarSystemID) !== systemID) continue;
+      const type = registry.resolveItemByTypeID(positiveID(record.shipTypeID)) || {};
       if (positiveID(type.groupID) === 898) { yes = true; break; }
     }
   } catch (_) { yes = false; }

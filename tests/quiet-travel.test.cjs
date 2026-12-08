@@ -109,8 +109,7 @@ test("a bot already docked in the destination system out of sight completes with
 
 test("a docked jump freighter jumps to a corpmate's cyno even where players are; a bomber is bridged by a corp black ops", () => {
   const groupOf = { 28848: 902, 12038: 834, 22430: 898, 587: 25 };
-  const records = { 8: { solarSystemID: 5 } };
-  const sessions = { 9: { solarsystemid2: 1, shipTypeID: 22430 } };
+  const records = { 8: { solarSystemID: 5 }, 9: { solarSystemID: 1, shipTypeID: 22430 } };
   const loadWith = () => {
     const module = { exports: {} };
     const context = {
@@ -123,7 +122,6 @@ test("a docked jump freighter jumps to a corpmate's cyno even where players are;
         if (id === "../structure/structureJumpBridgeCapacitor") return { getClientLightYearDistance: () => 6 };
         if (id === "../character/characterState") return { getCharacterRecord: (cid) => records[cid] || {} };
         if (id === "./playerBotRuntime") return { listBots: () => [{ characterID: 8, corporationID: 98000001 }, { characterID: 9, corporationID: 98000001 }] };
-        if (id === "./playerBotSpaceRuntime") return { getActorSession: (other) => sessions[other.characterID] || {} };
         throw new Error(`unexpected require ${id}`);
       },
     };

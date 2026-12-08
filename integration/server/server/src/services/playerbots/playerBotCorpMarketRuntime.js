@@ -472,8 +472,14 @@ async function advance(operation, bot, kit) {
     }
     const funded = plan.length ? await fundFromCorporation(bot, total, "Corporation market buy orders") : 0;
     let placed = 0;
-    if (funded >= total * 0.99) {
+    let left = funded;
+    {
+      // As many orders as the money covers (the corporation may pay less
+      // than asked when it keeps its reserve).
       for (const bid of plan) {
+        if (bid.units * bid.price > left) bid.units = Math.floor(left / bid.price);
+        if (bid.units < 100) continue;
+        left -= bid.units * bid.price;
         try {
           const result = await deps.trade().placeBuyOrder(bot.characterName, bid.typeID, bid.units, bid.price, 30);
           if (result && result.success) { entry.bids[String(bid.typeID)] = deps.now(); placed += 1; }

@@ -134,9 +134,11 @@ async function tick(allianceIDs = [], now = deps.now(), options = {}) {
     if (systems.filter((system) => system.bridge).length >= MAX_PAIRS * 2) continue;
     const pair = bestPair(systems);
     if (!pair) continue;
+    // Both systems must be held by bot corporations: a player's system never
+    // gets a bridge it did not ask for.
     const payer = pair.a.corporationID;
     let isBot = false;
-    try { isBot = deps.styles().isBotCorporation(payer); } catch (_) { isBot = false; }
+    try { isBot = deps.styles().isBotCorporation(payer) && deps.styles().isBotCorporation(pair.b.corporationID); } catch (_) { isBot = false; }
     if (!isBot) continue;
     const cost = priceOf(ANSIBLEX_TYPE_ID) * 2;
     if (!(await pay(payer, cost, "Ansiblex Jump Bridge pair"))) { stats.lastNote = `corporation ${payer} cannot pay for an Ansiblex pair`; continue; }

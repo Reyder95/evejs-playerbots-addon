@@ -1053,6 +1053,21 @@ function needsAmmunitionOrFighters(bot, rung, shipID) {
 // published, ending in " I", and the longest shared tail of the name. Found
 // once per type.
 const techOneCache = new Map();
+// Published "... I" modules by group, built once (one copy of the type list,
+// not one per unsold module).
+let techOneByGroup = null;
+function techOneGroups(registry) {
+  if (techOneByGroup) return techOneByGroup;
+  techOneByGroup = new Map();
+  for (const candidate of registry.listItemTypes() || []) {
+    const name = String(candidate.name || "");
+    if (candidate.published === false || !/ I$/.test(name) || /Blueprint/.test(name)) continue;
+    const groupID = Number(candidate.groupID) || 0;
+    if (!techOneByGroup.has(groupID)) techOneByGroup.set(groupID, []);
+    techOneByGroup.get(groupID).push({ typeID: Number(candidate.typeID), name });
+  }
+  return techOneByGroup;
+}
 function techOneVariant(typeID) {
   const id = Number(typeID) || 0;
   if (techOneCache.has(id)) return techOneCache.get(id);
@@ -1065,10 +1080,9 @@ function techOneVariant(typeID) {
     if (name && groupID && !/ I$/.test(name)) {
       const words = name.replace(/ (II|III|IV)$/, "").split(/\s+/);
       let best = null;
-      for (const candidate of registry.listItemTypes() || []) {
-        if (Number(candidate.groupID) !== groupID || candidate.published === false || Number(candidate.typeID) === id) continue;
-        const other = String(candidate.name || "");
-        if (!/ I$/.test(other) || /Blueprint/.test(other)) continue;
+      for (const candidate of techOneGroups(registry).get(groupID) || []) {
+        if (candidate.typeID === id) continue;
+        const other = candidate.name;
         const otherWords = other.replace(/ I$/, "").split(/\s+/);
         let shared = 0;
         while (shared < words.length && shared < otherWords.length && words[words.length - 1 - shared] === otherWords[otherWords.length - 1 - shared]) shared += 1;
