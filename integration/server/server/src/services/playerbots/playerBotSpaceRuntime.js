@@ -1486,14 +1486,73 @@ function dock(bot, stationID) {
   }
 }
 
-function findStargateRoute(fromSystemID, toSystemID) {
+// Ansiblex jump bridges an alliance may use, as extra route links:
+// systemID -> [{ structureID, destinationStructureID, destinationSolarSystemID }].
+// Read from the structure table at most once every two minutes per alliance
+// (corporation markets phase 3, Luna 2026-12-07: every pilot routes through
+// its alliance's Ansiblex network).
+const BRIDGE_CACHE_MS = 2 * 60_000;
+const bridgeCache = new Map();
+const bridgeRefused = new Map(); // characterID -> until (a ship the bridges refuse)
+function allianceOfCorporation(corporationID) {
+  try {
+    return normalizePositiveID((require("../corporation/corporationState").getCorporationRecord(normalizePositiveID(corporationID)) || {}).allianceID);
+  } catch (_) { return 0; }
+}
+function allianceBridgeEdges(allianceID) {
+  const alliance = normalizePositiveID(allianceID);
+  if (!alliance) return null;
+  const cached = bridgeCache.get(alliance);
+  if (cached && Date.now() - cached.at < BRIDGE_CACHE_MS) return cached.edges;
+  let edges = null;
+  try {
+    const links = require("../structure/structureJumpBridgeLinks");
+    const structures = require("../structure/structureState").listStructures({ includeDestroyed: false, refresh: false }) || [];
+    for (const source of structures) {
+      if (!links.isAnsiblexStructure(source)) continue;
+      const owner = normalizePositiveID(source.allianceID) || allianceOfCorporation(source.ownerCorpID || source.ownerID);
+      if (owner !== alliance) continue;
+      const destination = links.getActiveJumpBridgeDestination(source, structures);
+      if (!destination) continue;
+      const systemID = normalizePositiveID(source.solarSystemID);
+      edges ||= new Map();
+      if (!edges.has(systemID)) edges.set(systemID, []);
+      edges.get(systemID).push({
+        ansiblex: true,
+        itemID: normalizePositiveID(source.structureID),
+        destinationID: normalizePositiveID(destination.structureID),
+        destinationSolarSystemID: normalizePositiveID(destination.solarSystemID),
+      });
+    }
+  } catch (_) { edges = null; }
+  // A changed network drops the alliance's cached routes.
+  const signature = edges ? [...edges.values()].flat().map((edge) => `${edge.itemID}>${edge.destinationID}`).sort().join(",") : "";
+  if (cached && cached.signature !== signature) {
+    for (const key of [...stargateRouteCache.keys()]) if (key.startsWith(`a${alliance}:`)) stargateRouteCache.delete(key);
+  }
+  if (bridgeCache.size > 500) bridgeCache.clear();
+  bridgeCache.set(alliance, { at: Date.now(), edges, signature });
+  return edges;
+}
+// Route options for a pilot: its alliance's bridges, unless its ship was
+// refused by one lately (capitals and some hulls may not use them).
+function routeOptionsFor(bot, corporationID = 0) {
+  const id = normalizePositiveID(bot && bot.characterID);
+  if (id && (bridgeRefused.get(id) || 0) > Date.now()) return {};
+  const alliance = allianceOfCorporation(corporationID || (bot && bot.corporationID));
+  return alliance ? { allianceID: alliance } : {};
+}
+
+function findStargateRoute(fromSystemID, toSystemID, options = {}) {
   const startID = normalizePositiveID(fromSystemID);
   const destinationID = normalizePositiveID(toSystemID);
   if (!startID || !destinationID || !worldData.getSolarSystemByID(startID) ||
       !worldData.getSolarSystemByID(destinationID)) {
     return { success: false, message: "The source or destination system does not exist." };
   }
-  const cacheKey = `${startID}:${destinationID}`;
+  const bridges = options && options.allianceID ? allianceBridgeEdges(options.allianceID) : null;
+  const prefix = bridges ? `a${normalizePositiveID(options.allianceID)}:` : "";
+  const cacheKey = `${prefix}${startID}:${destinationID}`;
   const cached = readCachedStargateRoute(cacheKey);
   if (cached) return cached;
   if (startID === destinationID) {
@@ -1519,7 +1578,7 @@ function findStargateRoute(fromSystemID, toSystemID) {
     const currentFrontier = routeFrontiersBySystem.get(current.systemID) || [];
     if (!currentFrontier.some((candidate) => candidate.sequence === current.sequence)) continue;
     if (current.systemID === destinationID) {
-      const destSelfKey = `${destinationID}:${destinationID}`;
+      const destSelfKey = `${prefix}${destinationID}:${destinationID}`;
       if (!stargateRouteCache.has(destSelfKey)) {
         const selfSystemIDs = [destinationID];
         rememberStargateRoute(destSelfKey, {
@@ -1534,7 +1593,7 @@ function findStargateRoute(fromSystemID, toSystemID) {
         for (let i = 1; i < current.systemIDs.length - 1; i += 1) {
           const hopSystemID = current.systemIDs[i];
           suffixCost -= routeSystemCost(hopSystemID);
-          const suffixKey = `${hopSystemID}:${destinationID}`;
+          const suffixKey = `${prefix}${hopSystemID}:${destinationID}`;
           if (!stargateRouteCache.has(suffixKey)) {
             const suffixSystemIDs = current.systemIDs.slice(i);
             rememberStargateRoute(suffixKey, {
@@ -1557,9 +1616,12 @@ function findStargateRoute(fromSystemID, toSystemID) {
     }
     if (current.gates.length >= MAX_STARGATE_ROUTE_HOPS) continue;
     // worldData builds the per-system adjacency lists in itemID order once.
-    const gates = worldData.getStargatesForSystem(current.systemID);
+    // The alliance's Ansiblex bridges are links too.
+    const gates = bridges && bridges.has(current.systemID)
+      ? [...worldData.getStargatesForSystem(current.systemID), ...bridges.get(current.systemID)]
+      : worldData.getStargatesForSystem(current.systemID);
     for (const gate of gates) {
-      const destinationGate = worldData.getStargateByID(gate.destinationID);
+      const destinationGate = gate.ansiblex ? null : worldData.getStargateByID(gate.destinationID);
       const nextSystemID = normalizePositiveID(gate.destinationSolarSystemID) ||
         normalizePositiveID(destinationGate && destinationGate.solarSystemID);
       if (!nextSystemID) continue;
@@ -1595,7 +1657,7 @@ function previewSystemRoute(bot, destinationSystemID) {
   const character = readCharacterRecord(bot && bot.characterID) || {};
   const session = getActorSession(bot);
   const currentSystemID = normalizePositiveID(session.solarsystemid || character.solarSystemID);
-  const route = findStargateRoute(currentSystemID, destinationID);
+  const route = findStargateRoute(currentSystemID, destinationID, routeOptionsFor(bot, character.corporationID));
   return route.success
     ? {
       success: true,
@@ -1646,9 +1708,10 @@ function advanceSystemRoute(bot, destinationSystemID) {
     };
   }
 
-  const route = findStargateRoute(currentSystemID, destinationID);
+  const route = findStargateRoute(currentSystemID, destinationID, routeOptionsFor(bot, attached.session.corporationID || attached.session.corpid));
   if (!route.success) return route;
   const sourceGate = route.gates[0];
+  if (sourceGate && sourceGate.ansiblex) return jumpAnsiblex(bot, attached, sourceGate, route, currentSystemID, destinationID);
   const destinationGate = worldData.getStargateByID(sourceGate && sourceGate.destinationID);
   const sourceEntity = sourceGate && attached.scene.getEntityByID(sourceGate.itemID);
   if (!sourceGate || !destinationGate) {
@@ -1791,6 +1854,47 @@ function advanceSystemRoute(bot, destinationSystemID) {
     };
   } catch (error) {
     return { success: false, message: `Could not jump ${bot.characterName}: ${describeError(error)}.` };
+  }
+}
+
+// One hop through an Ansiblex: warp to it, approach, jump. A refusal (a hull
+// the bridge does not take, no access, no charge) keeps this pilot on
+// stargates for an hour.
+const ANSIBLEX_RANGE_METERS = 2_000;
+function jumpAnsiblex(bot, attached, bridge, route, currentSystemID, destinationID) {
+  const progress = { stage: "ansiblex", currentSystemID, destinationSystemID: destinationID,
+    nextSystemID: bridge.destinationSolarSystemID, gateID: bridge.itemID, remainingHops: route.gates.length };
+  const entity = attached.scene.getEntityByID(bridge.itemID);
+  const refuse = (why) => {
+    bridgeRefused.set(normalizePositiveID(bot.characterID), Date.now() + 60 * 60_000);
+    if (bridgeRefused.size > 20_000) bridgeRefused.clear();
+    return { success: true, deferred: true, delayMs: 2_000, message: `${bot.characterName} cannot use the Ansiblex (${why}); taking the stargates.`, progress };
+  };
+  if (!entity) return refuse("not on the overview");
+  if (attached.entity.mode === "WARP" || attached.session._transitionState) {
+    return { success: true, deferred: true, delayMs: 5000, message: `${bot.characterName} is finishing its current movement.`, progress };
+  }
+  const distance = getSurfaceDistanceBetweenEntities(attached.entity, entity);
+  if (distance > MIN_WARP_DISTANCE_METERS) {
+    const result = warp(bot, bridge.itemID);
+    return result.success ? { success: true, deferred: true, delayMs: 5000, message: result.message, progress } : refuse(result.message);
+  }
+  if (distance > ANSIBLEX_RANGE_METERS) {
+    const result = approach(bot, bridge.itemID);
+    return result.success ? { success: true, deferred: true, delayMs: 5000, message: `${bot.characterName} is approaching the Ansiblex.`, progress } : refuse(result.message);
+  }
+  try {
+    const Bridges = require("../structure/structureJumpBridgeMgrService");
+    // The jump settles asynchronously; a refusal there keeps the pilot on
+    // stargates, and the next step sees where it ended up.
+    Promise.resolve(new Bridges().Handle_CmdJumpThroughStructureStargate([bridge.itemID], attached.session)).catch((error) => {
+      bridgeRefused.set(normalizePositiveID(bot.characterID), Date.now() + 60 * 60_000);
+      log.info(`[PlayerBots] Ansiblex jump refused char=${bot.characterID} bridge=${bridge.itemID}: ${describeError(error)}.`);
+    });
+    log.info(`[PlayerBots] Actor Ansiblex jump char=${bot.characterID} from=${bridge.itemID} to=${bridge.destinationID} destinationSystem=${bridge.destinationSolarSystemID}.`);
+    return { success: true, deferred: true, delayMs: 5_000, message: `${bot.characterName} is jumping through the Ansiblex to system ${bridge.destinationSolarSystemID}.`, progress };
+  } catch (error) {
+    return refuse(describeError(error));
   }
 }
 
@@ -2477,6 +2581,8 @@ function releaseActor(characterID) {
 }
 
 module.exports = {
+  routeOptionsFor,
+  allianceBridgeEdges,
   listedLocalPilots,
   dockedDataGuests,
   makeReal,

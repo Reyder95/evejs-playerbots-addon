@@ -56,6 +56,17 @@ the Windows launcher package adds a fourth number for its own releases.
   and lists it at the hub price plus 5% and half a percent a jump (15% at
   most). Its pilots buy upgrades and industry materials there before flying
   to a hub. `EVEJS_PLAYER_BOTS_CORP_MARKETS=0` turns it off.
+- **Ansiblex networks (phase 3).** A bot alliance holding sovereignty links
+  its hub systems with Ansiblex Jump Bridges, a pair at a time: two systems
+  within 5 light years that are at least 3 gate jumps apart, the pair that
+  saves the most jumps first, one bridge per system, paid for by the
+  corporation holding the system. Every pilot of the alliance routes through
+  its bridges, live and on paper; a hull a bridge refuses takes the gates.
+  `EVEJS_PLAYER_BOTS_ANSIBLEX=0` turns it off.
+- **Jump freighters and black ops jump to cynos (phase 3).** Out of sight, a
+  pilot in a jump freighter (10 ly) or a black ops ship (8 ly) jumps straight
+  to a corpmate in the destination system (its cyno, a covert cyno for black
+  ops) instead of taking the gates.
 - **Corporation markets (phase 2): restocking and buy orders.** Every six
   hours a trader checks the shelves; goods down to a third of their stock are
   bought at the trader's hub with the corporation's money, flown home and

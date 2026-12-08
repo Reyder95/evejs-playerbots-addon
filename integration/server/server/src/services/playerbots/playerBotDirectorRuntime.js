@@ -2516,6 +2516,18 @@ async function runDirectorInternal(bots = [], options = {}) {
         : territory.reconcileClaims(allRosterBots);
       if (claimPass.claimed) summary.territoryClaimsMade = claimPass.claimed;
       if (claimPass.dropped) summary.territoryClaimsDropped = claimPass.dropped;
+      // Sovereignty alliances link their systems with Ansiblex bridges
+      // (once every 30 minutes; playerBotAnsiblexRuntime).
+      try {
+        const corps = require("../corporation/corporationState");
+        const alliances = new Set();
+        for (const corporationID of new Set(allRosterBots.map((entry) => Number(entry.corporationID) || 0))) {
+          if (!corporationID) continue;
+          const allianceID = Number((corps.getCorporationRecord(corporationID) || {}).allianceID) || 0;
+          if (allianceID) alliances.add(allianceID);
+        }
+        await require("./playerBotAnsiblexRuntime").tick([...alliances]);
+      } catch (_) { /* next pass */ }
       // The optional corporation stimulus (off unless an amount is set).
       try { await require("./playerBotCorpStimulusRuntime").tick(); } catch (_) { /* paid next pass */ }
       // Bought and built Sovereignty Hubs go to a corporation freighter.

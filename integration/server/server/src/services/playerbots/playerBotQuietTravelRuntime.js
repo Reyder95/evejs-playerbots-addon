@@ -141,6 +141,51 @@ function planQuietTrip(path, { watched, corporationID, nowMs = Date.now() }) {
   return null;
 }
 
+// Jump drives on paper (corporation markets phase 3; Luna, 2026-12-07): a
+// jump freighter or a black ops ship out of sight jumps to a corporation
+// cyno instead of taking the gates. The cyno is a corpmate already in the
+// destination system (its cyno alt; a covert cyno for black ops). One jump
+// within the hull's range; the spool-up and the jump take JUMP_TRIP_MS.
+const JUMP_HULLS = Object.freeze({ 902: 10, 898: 8 }); // groupID -> light years
+const JUMP_TRIP_MS = 3 * 60_000;
+const cynoCache = new Map();
+function hasCynoIn(systemID, corporationID, characterID) {
+  const key = `${systemID}:${corporationID}`;
+  const cached = cynoCache.get(key);
+  if (cached && Date.now() - cached.at < 5 * 60_000) return cached.yes;
+  let yes = false;
+  try {
+    const characters = require("../character/characterState");
+    const reader = characters.peekCharacterRecord || characters.getCharacterRecord;
+    for (const other of require("./playerBotRuntime").listBots() || []) {
+      if (positiveID(other.corporationID) !== corporationID || positiveID(other.characterID) === characterID) continue;
+      const record = reader(positiveID(other.characterID)) || {};
+      if (positiveID(record.solarSystemID) === systemID) { yes = true; break; }
+    }
+  } catch (_) { yes = false; }
+  if (cynoCache.size > 5_000) cynoCache.clear();
+  cynoCache.set(key, { at: Date.now(), yes });
+  return yes;
+}
+function planJumpTrip(session, currentID, destinationID, corporationID, characterID, watched, nowMs) {
+  if (watched.has(destinationID) || watched.has(currentID)) return null;
+  let range = 0;
+  try {
+    const type = require("../inventory/itemTypeRegistry").resolveItemByTypeID(positiveID(session.shipTypeID)) || {};
+    range = JUMP_HULLS[positiveID(type.groupID)] || 0;
+  } catch (_) { range = 0; }
+  if (!range || !corporationID) return null;
+  let ly = Infinity;
+  try {
+    const distance = require("../structure/structureJumpBridgeCapacitor").getClientLightYearDistance(currentID, destinationID);
+    ly = distance === null || distance === undefined ? Infinity : Number(distance);
+  } catch (_) { ly = Infinity; }
+  if (!(ly <= range)) return null;
+  const dockableID = dockableIn(destinationID, corporationID);
+  if (!dockableID || !hasCynoIn(destinationID, corporationID, characterID)) return null;
+  return { systemID: destinationID, dockableID, hops: 1, jump: true, arriveAtMs: nowMs + JUMP_TRIP_MS, path: [currentID, destinationID] };
+}
+
 // One navigation step. Returns null to let the live route handle it, or a
 // result in advanceSystemRoute's shape (always deferred: the live route
 // undocks the bot at the end and completes the task itself).
@@ -193,10 +238,13 @@ function step(bot, task, deps = {}) {
     }
     return null;
   }
-  const route = space.findStargateRoute(currentID, destinationID);
-  if (!route || !route.success) return null;
   const corporationID = positiveID(session.corporationID || session.corpid || bot.corporationID);
-  const trip = planQuietTrip(route.systemIDs, { watched, corporationID, nowMs });
+  // The alliance's Ansiblex bridges shorten the trip on paper too.
+  const routeOptions = typeof space.routeOptionsFor === "function" ? space.routeOptionsFor(bot, corporationID) : {};
+  const route = space.findStargateRoute(currentID, destinationID, routeOptions);
+  if (!route || !route.success) return null;
+  const trip = (docked && planJumpTrip(session, currentID, destinationID, corporationID, positiveID(bot.characterID), watched, nowMs)) ||
+    planQuietTrip(route.systemIDs, { watched, corporationID, nowMs });
   if (!trip) return null;
   // A ship already in space where no player can see it leaves space at once
   // (docked in its current system, unseen) and makes the trip on paper, so
@@ -212,7 +260,9 @@ function step(bot, task, deps = {}) {
   }
   return { success: true, deferred: true, delayMs: Math.min(DEFAULTS.recheckMs, trip.arriveAtMs - nowMs),
     progress: { quiet: trip, stage: "quiet-transit" },
-    message: `${bot.characterName} is travelling to system ${trip.systemID} (${trip.hops} jumps, no players on the route)${docked ? "" : "; left space out of sight"}.` };
+    message: trip.jump
+      ? `${bot.characterName} is jumping to a corporation cyno in system ${trip.systemID} (out of sight).`
+      : `${bot.characterName} is travelling to system ${trip.systemID} (${trip.hops} jumps, no players on the route)${docked ? "" : "; left space out of sight"}.` };
 }
 
 function dronesOut(bot, space) {
