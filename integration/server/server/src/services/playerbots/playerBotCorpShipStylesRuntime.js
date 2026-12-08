@@ -204,7 +204,9 @@ function switchDue(characterID, now = Date.now()) {
   const id = positive(characterID);
   let hash = 2166136261;
   for (const char of String(id)) { hash ^= char.charCodeAt(0); hash = Math.imul(hash, 16777619) >>> 0; }
-  return now - rolloutStart() >= (hash % 1000) / 1000 * SWITCH_SPREAD_MS;
+  let spread = SWITCH_SPREAD_MS;
+  try { spread = 60 * 60_000 * Number(require("./playerBotConfigurationRuntime").setting("makerSwitchSpreadHours", 24)); } catch (_) { spread = SWITCH_SPREAD_MS; }
+  return now - rolloutStart() >= (hash % 1000) / 1000 * spread;
 }
 
 // Who set a job's style: "user", "brain", "race" (the interim default) or "".

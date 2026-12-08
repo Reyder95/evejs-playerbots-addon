@@ -4,6 +4,7 @@
 
 import { getJSON } from "./api.js";
 import { $, esc, icon, num, pageHead, emptyState, stat } from "./ui.js";
+import { barChart } from "./charts.js";
 
 const panel = (iconName, title, text, body) =>
   `<div class="panel"><div class="panel-head"><h2>${icon(iconName)}${esc(title)}</h2><p>${esc(text)}</p></div>${body}</div>`;
@@ -23,6 +24,14 @@ export async function render(ctx) {
       ${stat("Capital fuel", num(today.fuelUnits || 0), isk(today.fuelIsk), "", "bolt")}
       ${stat("Replacements", isk(today.replacementIsk), `${isk(today.issuedIsk)} doctrine issues`, "", "briefcase")}
     </div>
+    <div class="chart-grid">
+      ${barChart((data.days || []).slice().reverse().map((d) => ({ label: d.day, lost: (Number(d.iskLost) || 0) / 1e6, destroyed: (Number(d.iskDestroyed) || 0) / 1e6 })),
+        [{ key: "lost", label: "ISK lost (M)", color: "--bad" }, { key: "destroyed", label: "ISK destroyed (M)", color: "--good" }],
+        { title: "ISK lost and destroyed, by day", sub: "Bot corporations' losses against what they killed.", fmt: (v) => num(Math.round(v)) })}
+      ${barChart((data.days || []).slice().reverse().map((d) => ({ label: d.day, lost: Number(d.shipsLost) || 0, kills: Number(d.kills) || 0 })),
+        [{ key: "lost", label: "Ships lost", color: "--bad" }, { key: "kills", label: "Kills", color: "--good" }],
+        { title: "Ships lost and kills, by day", sub: "" })}
+    </div>
     ${panel("history", "By day", "The last two weeks.", (data.days || []).length ? table(["Day", "Lost", "ISK lost", "Kills", "ISK destroyed", "Ammo ISK", "Fuel ISK", "Replaced", "Issued"],
       data.days.map((d) => `<tr><td>${esc(d.day)}</td><td>${num(d.shipsLost)}</td><td>${isk(d.iskLost)}</td><td>${num(d.kills)}</td><td>${isk(d.iskDestroyed)}</td><td>${isk(d.ammoIsk)}</td><td>${isk(d.fuelIsk)}</td><td>${isk(d.replacementIsk)}</td><td>${isk(d.issuedIsk)}</td></tr>`))
       : emptyState("history", "No fights yet", "Numbers appear once bots fight."))}
@@ -33,9 +42,9 @@ export async function render(ctx) {
       survival.map(([key, row]) => `<tr><td>${esc(key)}</td><td>${num(row.fights)}</td><td>${num(row.survived)}</td><td>${Math.round(100 * row.survived / Math.max(1, row.fights))}%</td></tr>`))
       : emptyState("shield", "No gang fights yet", ""))}
     ${panel("fleet", "Gangs in the field", "Corp gangs now: purpose, roles, primary and state.", (data.gangs || []).length ? table(["Gang", "Corp", "Purpose", "System", "Members", "Primary", "Tank", "State"],
-      data.gangs.map((g) => `<tr><td>${g.id}</td><td>${g.corporationID}</td><td>${esc(g.purpose)}</td><td>${g.system}</td><td>${esc(g.members.join(", "))}</td><td>${esc(g.primary || "")}</td><td>${num(g.tank ?? 100)}%</td><td>${g.retreating ? "leaving" : "fighting/patrolling"}</td></tr>`))
+      data.gangs.map((g) => `<tr><td>${g.id}</td><td>${esc(g.corporationName || g.corporationID)}</td><td>${esc(g.purpose)}</td><td>${esc(g.systemName || g.system)}</td><td>${esc(g.members.join(", "))}</td><td>${esc(g.primary || "")}</td><td>${num(g.tank ?? 100)}%</td><td>${g.retreating ? "leaving" : "fighting/patrolling"}</td></tr>`))
       : emptyState("fleet", "No gangs out", "Gangs form for patrols, defense, hunts and war targets."))}
     ${panel("target", "Capitals", "Capital ships owned by bot corporations.", (data.capitals || []).length ? table(["Corp", "Kind", "Pilot", "State"],
-      data.capitals.map((c) => `<tr><td>${c.corporationID}</td><td>${esc(c.kind)}</td><td>${c.pilotID}</td><td>${c.lost ? "lost" : c.cautious ? "corp cautious" : "ready"}</td></tr>`))
+      data.capitals.map((c) => `<tr><td>${esc(c.corporationName || c.corporationID)}</td><td>${esc(c.kind)}</td><td>${esc(c.pilotName || c.pilotID)}</td><td>${c.lost ? "lost" : c.cautious ? "corp cautious" : "ready"}</td></tr>`))
       : emptyState("target", "No capitals yet", "Rich corporations buy them once their wallet holds 3x the price above a 20% reserve."))}`;
 }

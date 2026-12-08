@@ -381,7 +381,7 @@ function plainTech(typeID) {
 // plain module of the same kind (Tech II where there is one, else Tech I):
 // "Pithum A-Type Medium Shield Booster" -> "Medium Shield Booster II". A
 // module with no plain match of the same group stays as it is. Used for the
-// CONCORD ship style (Indra, 2026-12-05): plain fits a corporation can
+// CONCORD ship style (Luna, 2026-12-05): plain fits a corporation can
 // replace, with fewer skills.
 const plainTypeCache = new Map();
 function plainTypeOf(typeID) {
@@ -681,7 +681,7 @@ function hullAllowed(bot, role, typeID) {
 // The corporation-style fit for a pilot: options.tier keeps one tier,
 // options.accept and options.canUse filter (price, skills). Pilots of a
 // corporation spread over the style's hulls by their ID.
-// A style's doctrine mix (Indra, 2026-12-05): which share of a corporation's
+// A style's doctrine mix (Luna, 2026-12-05): which share of a corporation's
 // fighters flies which hull. CONCORD: half in Marshals, 35% in Enforcers,
 // 15% in Pacifiers. Each pilot's share is fixed by its ID.
 const STYLE_MIX = Object.freeze({ concord: [["Marshal", 50], ["Enforcer", 35], ["Pacifier", 15]] });
@@ -726,7 +726,7 @@ function pickFrom(list, bot, options) {
     for (let offset = 0; offset < row.length; offset += 1) {
       const original = row[(start + offset) % row.length];
       // As it is when the pilot can take it; otherwise the same fit with
-      // plain modules (Indra, 2026-12-05: plain fits unless the bot can fit
+      // plain modules (Luna, 2026-12-05: plain fits unless the bot can fit
       // the original, so every bot can shoot and fight).
       for (const rung of [original, plainOf(original, original.doctrine || "security")]) {
         if (!rung) continue;

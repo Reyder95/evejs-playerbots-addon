@@ -37,7 +37,15 @@ function beat() {
   if (state.ticks % 15 === 0) {
     try { require("./playerBotStructureDefenseRuntime").tickTimers(now); } catch (error) { state.lastError = `timers: ${error.message}`; }
   }
+  // Salvage calls after cleared anomalies get a salvager.
+  try { require("./playerBotSalvageRuntime").dispatch(now); } catch (error) { state.lastError = `salvage: ${error.message}`; }
+  // Combat modules off for pilots whose fight is over.
+  try { require("./playerBotModuleUseRuntime").sweep(now); } catch (error) { state.lastError = `modules: ${error.message}`; }
   try { require("./playerBotBrainBridge").pollKillmails(now); } catch (error) { state.lastError = `killmails: ${error.message}`; }
+  // One-time refund of the 2026-12-08 overnight paper losses (playerBotLossRefundRuntime).
+  if (state.ticks % 15 === 11) {
+    require("./playerBotLossRefundRuntime").maybeRun(now).catch((error) => { state.lastError = `refund: ${error.message}`; });
+  }
   if (state.ticks % 15 === 0) {
     try { require("./playerBotGangRuntime").maintain(now); } catch (error) { state.lastError = `gangs: ${error.message}`; }
   }
@@ -46,6 +54,8 @@ function beat() {
       const bots = require("./playerBotRuntime");
       const roster = typeof bots.getPlanningRoster === "function" ? bots.getPlanningRoster() : bots.listBots();
       require("./playerBotCapitalRuntime").buyCapitals(roster, now);
+      // Idle carriers and supercarriers rat around home.
+      require("./playerBotCapitalRuntime").ratCapitals(now);
       // Structure fights bring capitals (dreadnoughts siege structures).
       const operations = require("./playerBotOperationRuntime");
       const active = typeof operations.listActiveOperationRecords === "function" ? operations.listActiveOperationRecords() : [];
@@ -69,6 +79,8 @@ function install() {
     } catch (_) {}
     state.running = true;
     try { require("./playerBotDirectorProcessRuntime").start(); } catch (error) { state.lastError = `director: ${error.message}`; }
+    // The coordinator (projects); off unless EVEJS_PLAYER_BOTS_COORDINATOR=1.
+    try { require("./playerBotCoordinatorProcessRuntime").start(); } catch (error) { state.lastError = `coordinator: ${error.message}`; }
     state.timer = setInterval(() => { if (!require("./playerBotOverrideRuntime").isOn()) beat(); }, BEAT_MS);
     if (state.timer.unref) state.timer.unref();
     beat();
@@ -85,6 +97,7 @@ function stop() {
   }
   state.running = false;
   try { require("./playerBotDirectorProcessRuntime").stop?.(); } catch (_) {}
+  try { require("./playerBotCoordinatorProcessRuntime").stop?.(); } catch (_) {}
 }
 
 function status() {

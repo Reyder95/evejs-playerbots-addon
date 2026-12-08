@@ -1,6 +1,6 @@
 "use strict";
 
-// Which pilots are real and which are data (decided with Indra, 2026-12-05).
+// Which pilots are real and which are data (decided with Luna, 2026-12-05).
 //
 // A pilot is real (a registered session, a ship in space) only where a
 // player could see it fly:
@@ -61,11 +61,18 @@ function playerArea(now = Date.now()) {
       if (systemID) own.add(systemID);
     }
   } catch (_) { /* nobody */ }
+  // Settings > Sight: systems within this many jumps of a player are live.
   const near = new Set(own);
-  for (const systemID of own) {
-    let next = [];
-    try { next = deps.quiet()._testing ? deps.quiet()._testing.neighbours(systemID) : []; } catch (_) { next = []; }
-    for (const id of next) near.add(positive(id));
+  let frontier = [...own];
+  const jumps = Math.max(0, Math.min(3, Number(cfgSetting("sightJumps", 1))));
+  for (let hop = 0; hop < jumps && frontier.length; hop += 1) {
+    const next = [];
+    for (const systemID of frontier) {
+      let around = [];
+      try { around = deps.quiet()._testing ? deps.quiet()._testing.neighbours(systemID) : []; } catch (_) { around = []; }
+      for (const id of around) { const sid = positive(id); if (sid && !near.has(sid)) { near.add(sid); next.push(sid); } }
+    }
+    frontier = next;
   }
   playersCache = { at: now, own, near };
   return playersCache;
@@ -73,10 +80,14 @@ function playerArea(now = Date.now()) {
 
 // Pilots a player talked to in private or traded with: real for PIN_MS.
 const pins = new Map(); // characterID -> until (ms)
-function pin(characterID, ms = PIN_MS, now = Date.now()) {
+function cfgSetting(key, fallback) {
+  try { return require("./playerBotConfigurationRuntime").setting(key, fallback); } catch (_) { return fallback; }
+}
+function pinMs() { return 60_000 * Number(cfgSetting("sightPinMinutes", 30)); }
+function pin(characterID, ms = pinMs(), now = Date.now()) {
   const id = positive(characterID);
   if (!id) return false;
-  pins.set(id, now + Math.max(1_000, Number(ms) || PIN_MS));
+  pins.set(id, now + Math.max(1_000, Number(ms) || pinMs()));
   if (pins.size > 10_000) pins.delete(pins.keys().next().value);
   return true;
 }
@@ -162,7 +173,7 @@ function dataStepMs() {
 // A pilot working on paper in space (out of sight): a mining trip, a
 // security patrol, a mission site, a gathering run, a PI pickup or a sov
 // capture. Its record still says docked, but it is out at its work site:
-// station guest lists leave it out (Indra, 2026-12-06: working means
+// station guest lists leave it out (Luna, 2026-12-06: working means
 // undocked for the trades that work in space). Local still lists it.
 const PAPER_STAGES = new Set(["sim-mining", "sim-patrol", "paper-collect", "paper-scoring"]);
 // An explorer scanning, hacking or walking a wormhole chain is in space.

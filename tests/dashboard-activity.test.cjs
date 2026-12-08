@@ -262,5 +262,7 @@ test("dashboard: online and in space count pilots working on paper, as players s
   const source = require("node:fs").readFileSync(require("node:path").join(__dirname, "../integration/server/server/src/services/playerbots/playerBotDashboardRuntime.js"), "utf8");
   assert.match(source, /online: onlineBotIDs\.size \+ onPaperOnline,/);
   assert.match(source, /const actorsInSpace = inSpaceBotIDs\.size \+ onPaperInSpace;/);
-  assert.match(source, /if \(operation && sight\.onPaperInSpace\(operation\)\) onPaperInSpace \+= 1;/);
+  assert.match(source, /if \(\(operation && sight\.onPaperInSpace\(operation\)\) \|\| routing\.has\(Number\(characterID\)\)\) onPaperInSpace \+= 1;/);
+  // A pilot flying a route on paper counts as in space.
+  assert.match(source, /\/route\/i\.test\(String\(task\.kind/);
 });

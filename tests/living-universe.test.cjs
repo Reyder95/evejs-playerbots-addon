@@ -330,6 +330,87 @@ test("an absorption whose hangars cannot move leaves the corporation open and te
   d.itemStore = items;
 });
 
+test("absorbing is queued and moves pilots a few at a time, only with no player online, then closes the corporation", async () => {
+  const story = pb("playerBotStoryRuntime.js");
+  const d = story._testing.deps;
+  const saved = { ...d };
+  d.repo = () => memoryRepo();
+  story._testing.reset();
+  d.brain = () => ({ noteEvent() {} });
+  d.mail = () => ({ send() {} });
+  d.styles = () => ({ isBotCorporation: () => true });
+  const warnings = [];
+  d.logger = () => ({ info() {}, warn: (line) => warnings.push(line) });
+  const corps = { 10: { corporationName: "Old", ceoID: 1 }, 20: { corporationName: "Big", ceoID: 5 } };
+  const members = { 10: [1, 2, 3, 4], 20: [5, 6, 7] };
+  d.corporations = () => ({ getCorporationRecord: (id) => corps[id] || null, getCharacterIDsInCorporation: (id) => members[id] || [], getAllianceCorporationIDs: () => [] });
+  d.grievance = () => ({ hostilesOf: () => [] });
+  d.corpWallet = () => ({ getCorporationWalletBalance: (id) => (id === 20 ? 1e9 : 0), adjustCorporationWalletDivisionBalance: () => ({ success: true }) });
+  const roster = [1, 2, 3, 4, 5].map((characterID) => ({ characterID, characterName: `P${characterID}` }));
+  const joined = [];
+  d.bots = () => ({
+    getBotByCharacterID: (id) => roster.find((b) => b.characterID === id) || null,
+    createBotSession: (bot) => ({ characterID: bot.characterID }),
+    acceptBotCorporationInvitation: (reg, session, bot, to) => {
+      members[10] = members[10].filter((id) => id !== bot.characterID); members[to].push(bot.characterID); joined.push(bot.characterID); return { success: true };
+    },
+  });
+  d.registry = () => ({ Handle_ResignFromCEO: () => { corps[10].deleted = 1; members[10] = []; return Promise.resolve(null); } });
+  d.corpRuntime = () => ({ getCorporationOffices: () => [] });
+  d.itemStore = () => ({ listContainerItems: () => [], transferItemToOwnerLocationIdempotent: () => ({ success: true }) });
+  d.structures = () => ({ listOwnedStructures: () => [] });
+
+  // A budget of 0 moves one pilot and leaves the rest for later.
+  const step = story._testing.absorb(10, { into: 20, budgetMs: 0 });
+  assert.deepEqual(step, { into: 20, moved: 1, closed: false, pending: true });
+  assert.deepEqual(joined, [2]);
+
+  // politics queues; nothing moves until a step runs in a quiet window.
+  story._testing.absorbQueue().push({ fromID: 10, into: 20, at: 0, idle: 0 });
+  let players = 1;
+  d.sessions = () => ({ getSessions: () => Array.from({ length: players }, (_, i) => ({ characterID: 900 + i })) });
+  d.lag = () => 0;
+  d.uptimeMs = () => 60 * 60_000;
+  let now = 1_800_000_000_000;
+  assert.equal(story._testing.continueAbsorbing(now), null);
+  assert.match(story._testing.stats.absorbWaiting, /1 player\(s\) online/);
+  assert.deepEqual(joined, [2], "nobody moves while a player is online");
+  players = 0;
+  assert.equal(story._testing.continueAbsorbing(now + 1_000), null, "steps are spaced out");
+  now += 20_000;
+  const out = story._testing.continueAbsorbing(now);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(out.closed, true);
+  assert.deepEqual(joined.sort(), [1, 2, 3, 4], "the rest move, the old CEO last");
+  assert.equal(story._testing.absorbQueue().length, 0, "a finished absorption leaves the queue");
+  assert.deepEqual(warnings, []);
+  Object.assign(d, saved);
+});
+
+test("absorbing waits after a restart and drops an absorption whose absorber is gone", () => {
+  const story = pb("playerBotStoryRuntime.js");
+  const d = story._testing.deps;
+  const saved = { ...d };
+  d.repo = () => memoryRepo();
+  story._testing.reset();
+  d.styles = () => ({ isBotCorporation: () => true });
+  const warnings = [];
+  d.logger = () => ({ info() {}, warn: (line) => warnings.push(line) });
+  d.sessions = () => ({ getSessions: () => [] });
+  d.lag = () => 0;
+  d.corporations = () => ({ getCorporationRecord: (id) => (id === 10 ? { ceoID: 1 } : id === 20 ? { deleted: 1 } : null), getCharacterIDsInCorporation: (id) => (id === 10 ? [1, 2] : []) });
+  story._testing.absorbQueue().push({ fromID: 10, into: 20, at: 0, idle: 0 });
+  d.uptimeMs = () => 60_000;
+  assert.equal(story._testing.continueAbsorbing(1_000), null);
+  assert.match(story._testing.stats.absorbWaiting, /still starting/);
+  d.uptimeMs = () => 60 * 60_000;
+  const out = story._testing.continueAbsorbing(1_000 + 20_000);
+  assert.equal(out.dropped, true);
+  assert.equal(story._testing.absorbQueue().length, 0);
+  assert.match(warnings[0], /absorber is gone/);
+  Object.assign(d, saved);
+});
+
 test("news reach: the daily mail goes to each player account's first character; bulletins only when the CEO opts in; Local mentions 5 to 40 minutes apart", () => {
   const story = pb("playerBotStoryRuntime.js");
   const d = story._testing.deps;
@@ -364,7 +445,7 @@ test("news reach: the daily mail goes to each player account's first character; 
   story.setBulletins(98000001, false);
   assert.equal(story.bulletinsOn(98000001), false);
   const source = require("node:fs").readFileSync(path.join(root, "playerBotStoryRuntime.js"), "utf8");
-  assert.match(source, /MENTION_MIN_MS = 5 \* 60_000/);
-  assert.match(source, /MENTION_MAX_MS = 40 \* 60_000/);
-  assert.match(source, /all\.nextMentionAt = now \+ MENTION_MIN_MS \+ Math\.random\(\) \* \(MENTION_MAX_MS - MENTION_MIN_MS\)/);
+  assert.match(source, /setting\("newsMentionMinMinutes", 5\)/);
+  assert.match(source, /setting\("newsMentionMaxMinutes", 40\)/);
+  assert.match(source, /all\.nextMentionAt = now \+ mentionWindow\(\)\.min \+ Math\.random\(\) \* \(mentionWindow\(\)\.max - mentionWindow\(\)\.min\)/);
 });

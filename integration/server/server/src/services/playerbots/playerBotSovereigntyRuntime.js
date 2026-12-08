@@ -300,7 +300,7 @@ function getSovereigntyThreatReason(state) {
 }
 
 
-// Paper sov work (Indra, 2026-12-06: capture on paper out of sight). Where
+// Paper sov work (Luna, 2026-12-06: capture on paper out of sight). Where
 // no player is within a jump, a sovereignty pilot in the target system runs
 // its Entosis capture through the game's own capture authorities, without a
 // loaded system: the same warm-up, scoring and completion rules, one

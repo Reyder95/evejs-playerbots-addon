@@ -5,7 +5,18 @@ import { $, esc, num, isk, when, pager, showDialog, coalesce, replaceKeepingFocu
 import { openPilot } from "./drawer.js";
 import { downloadCSV, fetchAll, stamp } from "./csv.js";
 
-const state = { page: 0, pageSize: 50, status: "", kind: "", search: "", data: null };
+const state = { page: 0, pageSize: 50, status: "", kind: "", search: "", sort: "updated", dir: "desc", data: null };
+
+// Click a column to sort by it; click again to reverse (kroryan#52).
+const COLUMNS = [
+  ["updated", "Updated"], ["pilot", "Pilot"], ["operation", "Operation"], ["status", "Status"],
+  ["where", "Where"], ["step", "Last step"], ["isk", "ISK", "num"],
+];
+function headerCell([key, label, cls]) {
+  const active = state.sort === key;
+  const ariaSort = active ? (state.dir === "asc" ? "ascending" : "descending") : "none";
+  return `<th${cls ? ` class="${cls}"` : ""} aria-sort="${ariaSort}"><button type="button" class="th-sort${active ? " active" : ""}" data-sort="${key}" title="Sort by ${esc(label.toLowerCase())}">${esc(label)}<span class="th-arrow" aria-hidden="true">${active ? (state.dir === "asc" ? "▲" : "▼") : ""}</span></button></th>`;
+}
 
 function statusClass(status) {
   const s = String(status).toLowerCase();
@@ -22,6 +33,8 @@ const draw = coalesce(async () => {
     if (state.status) query.set("status", state.status);
     if (state.kind) query.set("kind", state.kind);
     if (state.search) query.set("search", state.search);
+    query.set("sort", state.sort);
+    query.set("dir", state.dir);
     const data = await getJSON(`/api/operations?${query}`);
     if (!$("hist-table")) return;
     state.data = data;
@@ -34,7 +47,7 @@ const draw = coalesce(async () => {
       <select class="field" data-h="kind" aria-label="Operation type"><option value="">All operation types</option>${kinds.map(([value, count]) => `<option value="${esc(value)}"${value === state.kind ? " selected" : ""}>${esc(kindLabels[value] || value)} (${num(count)})</option>`).join("")}</select>`);
     const rows = data.rows || [];
     $("hist-table").innerHTML = `<div class="table-wrap"><table>
-      <thead><tr><th>Updated</th><th>Pilot</th><th>Operation</th><th>Status</th><th>Where</th><th>Last step</th><th class="num">ISK</th><th></th></tr></thead>
+      <thead><tr>${COLUMNS.map(headerCell).join("")}<th></th></tr></thead>
       <tbody>${rows.map((op) => {
         const spent = Number(op.spent) || 0;
         const proceeds = Number(op.proceeds) || 0;
@@ -91,7 +104,7 @@ async function showOperation(operationID) {
 
 export async function render(ctx) {
   if (ctx.fresh || !$("hist-table")) {
-    $("view").innerHTML = `${pageHead("history", "History", "Every operation, live and archived, newest first.", `<button class="btn" type="button" id="hist-export" title="Download every operation matching these filters">${icon("download")}<span>Export CSV</span></button>`)}
+    $("view").innerHTML = `${pageHead("history", "History", "Every operation, live and archived, newest first. Click a column to sort by it.", `<button class="btn" type="button" id="hist-export" title="Download every operation matching these filters">${icon("download")}<span>Export CSV</span></button>`)}
       <div class="panel"><div class="panel-body pt-14"><div class="toolbar" id="hist-filters"></div></div><div id="hist-table">${skeleton(1)}</div></div>`;
     $("hist-export").addEventListener("click", async (event) => {
       const button = event.currentTarget;
@@ -135,6 +148,15 @@ export async function render(ctx) {
       if (key === "status" || key === "kind") { state[key] = event.target.value; state.page = 0; void draw(); }
     });
     $("hist-table").addEventListener("click", (event) => {
+      const sorter = event.target.closest("[data-sort]");
+      if (sorter) {
+        const key = sorter.dataset.sort;
+        // Dates and ISK start biggest first; text starts at A.
+        if (state.sort === key) state.dir = state.dir === "asc" ? "desc" : "asc";
+        else { state.sort = key; state.dir = key === "updated" || key === "isk" ? "desc" : "asc"; }
+        state.page = 0;
+        return void draw();
+      }
       const op = event.target.closest("[data-op]");
       if (op) return void showOperation(op.dataset.op);
       const pilot = event.target.closest("[data-pilot]");

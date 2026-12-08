@@ -5,6 +5,7 @@
 import { getJSON, postJSON } from "./api.js";
 import { $, esc, icon, num, pageHead, emptyState, notice, stat, rel, verdict, devBlock, devToggle } from "./ui.js";
 import { prefs } from "./prefs.js";
+import { setupPanel, wireSetup } from "./brain-setup.js";
 
 const panel = (iconName, title, text, body) =>
   `<div class="panel"><div class="panel-head"><h2>${icon(iconName)}${esc(title)}</h2><p>${esc(text)}</p></div>${body}</div>`;
@@ -109,6 +110,8 @@ function settingsPanel(cfg) {
       <label>Use this model<select class="field" name="pinnedModel" id="brain-pinned"><option value="">Fastest (automatic)</option>${modelOptions(cfg.pinnedModel || "")}</select><small>Pick a model by hand to override "fastest first"; it stays until you set this back to automatic. Only models that can use the bots' game tools are listed (Test connection fills the list).</small></label>
       <label>Line timeout (ms)<input class="field" name="lineTimeoutMs" type="number" min="1000" max="120000" step="500" value="${esc(cfg.lineTimeoutMs)}"><small>A line later than this falls back to a built-in one.</small></label>
       <label>Lines at once<input class="field" name="concurrency" type="number" min="1" max="16" step="1" value="${esc(cfg.concurrency)}"></label>
+      <label>Think in bursts of (min)<input class="field" name="burstMinutes" type="number" min="0" max="60" step="1" value="${esc(Math.round((Number(cfg.burstMs) || 0) / 60_000))}"><small>Background thinking (pilots' lives, news, corporation reviews, job picks) runs this long…</small></label>
+      <label>Every (min)<input class="field" name="burstEveryMinutes" type="number" min="0" max="1440" step="1" value="${esc(Math.round((Number(cfg.burstEveryMs) || 0) / 60_000))}"><small>…out of every this many minutes, so the GPU rests in between. 0 thinks all the time. Chat is always answered.</small></label>
       <label>Keep loaded for<input class="field" name="keepAlive" type="text" value="${esc(cfg.keepAlive)}"><small>Ollama keep-alive, e.g. 10m.</small></label>
       <label>Go quiet when loaded<input class="field" name="pauseWhenLoaded" type="text" value="${esc(cfg.pauseWhenLoaded)}"><small>Comma list of models that own a shared GPU.</small></label>
     </div>
@@ -121,10 +124,14 @@ function settingsPanel(cfg) {
 function readServerForm(form) {
   const data = Object.fromEntries(new FormData(form).entries());
   for (const key of ["lineTimeoutMs", "concurrency"]) data[key] = Number(data[key]);
+  if (data.burstMinutes !== undefined) data.burstMs = Math.round(Number(data.burstMinutes) * 60_000);
+  if (data.burstEveryMinutes !== undefined) data.burstEveryMs = Math.round(Number(data.burstEveryMinutes) * 60_000);
+  delete data.burstMinutes;
+  delete data.burstEveryMinutes;
   return data;
 }
 
-function wireServerForm(ctx) {
+function wireServerForm(ctx, onSaved = null) {
   const form = document.getElementById("brain-server");
   if (!form) return;
   const status = document.getElementById("brain-server-status");
@@ -163,7 +170,7 @@ function wireServerForm(ctx) {
       serverSettings = result;
       cached = null;
       status.textContent = "Saved. The brain is checking the model on the new server.";
-      setTimeout(() => render({ ...ctx, fresh: true }), 1500);
+      setTimeout(() => (onSaved ? onSaved() : render({ ...ctx, fresh: true })), 1500);
     } catch (error) { status.textContent = `Not saved: ${error.message}`; }
   });
 }
@@ -213,6 +220,7 @@ export async function render(ctx) {
     </div></div>`);
   $("view").innerHTML = `${pageHead("brain", "Brain", "The language model that writes bot chat, suggests work for bots near players, and keeps their memories.", `<span class="head-actions">${action}${devToggle(prefs().developer)}</span>`)}
     ${verdict(kind, label, detail)}
+    ${label === "Online" ? `<details class="advanced panel"><summary>${icon("sparkle", { size: 16 })}Set up the brain again</summary>${setupPanel()}</details>` : setupPanel({ open: true })}
     ${how}
     ${ready ? `<div class="stats">
       ${stat("Lines written", num(data.served), "chat lines from the model", "", "brain")}
@@ -222,18 +230,17 @@ export async function render(ctx) {
       ${stat("Remembered", `${num(memory.bots)} bots`, `${num(memory.players)} pilots · ${num(memory.corps)} corps`, "", "users")}
     </div>
     ${failureNotice(data)}
-    ${settingsPanel(serverSettings)}
+    ${notice(`The model server, models, timeouts and thinking bursts are set on <a href="#settings/brain">Settings → News and brain</a>.`, "info")}
     <h2 class="section-title">${icon("list", { size: 18 })}Logs</h2>
     ${panel("brain", "Recent chat", "The last lines the brain wrote, newest first.", linesTable(data.recentLines))}
     ${panel("target", "Recent decisions", "Work it picked for bots near players, and corporation priorities.", decisionsTable(data.recentDecisions))}
     ${panel("shield", "Grudges", "Pilots bots remember attacking or killing them. Bots are rude to them and their corporations hunt the killers.", grudgesTable(data.grudges))}
     ${panel("brain", "Corporation guides", "Lessons the brain learned for each corporation: how its pilots talk and how they handle danger. They grow on their own.", guidesTable(data.guides))}` : ""}
     ${prefs().developer ? devBlock("Raw brain overview", data) + (cfg ? devBlock("Model server settings (key hidden)", cfg) : "") : ""}`;
-  if (!ready || !document.getElementById("brain-server")) {
-    const host = document.getElementById("view");
-    if (serverSettings && serverSettings.configured !== false && !document.getElementById("brain-server")) host.insertAdjacentHTML("beforeend", settingsPanel(serverSettings));
+  if (!ready && serverSettings && serverSettings.configured !== false) {
+    document.getElementById("view").insertAdjacentHTML("beforeend", notice(`Set up the model server on <a href="#settings/brain">Settings → News and brain</a>.`, "info"));
   }
-  wireServerForm(ctx);
+  wireSetup(document.getElementById("view"), () => { cached = null; render({ ...ctx, fresh: true }); });
   const button = document.getElementById("brain-pause");
   if (button) {
     button.addEventListener("click", async () => {
@@ -243,4 +250,17 @@ export async function render(ctx) {
       render({ ...ctx, fresh: true });
     });
   }
+}
+
+// The model server form, drawn into the Settings page's News and brain section.
+export async function renderBrainSettings(host) {
+  if (!host) return;
+  let cfg = null;
+  try { cfg = await getJSON("/api/brain-settings"); } catch (error) {
+    host.innerHTML = panel("settings", "Model server", "Where the brain's words come from.", notice(`The brain did not answer: ${esc(error.message)}.`));
+    return;
+  }
+  serverSettings = cfg;
+  host.innerHTML = settingsPanel(cfg) || panel("settings", "Model server", "Where the brain's words come from.", notice("The brain is not set up in this installation.", "info"));
+  wireServerForm({}, () => renderBrainSettings(host));
 }

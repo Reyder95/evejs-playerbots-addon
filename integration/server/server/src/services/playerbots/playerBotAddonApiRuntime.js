@@ -336,11 +336,71 @@ function createPlayerBotAddonApiRuntime(options = {}) {
       let capitals = [];
       try { gangs = require("./playerBotGangRuntime").status(); } catch (_) { gangs = []; }
       try { capitals = require("./playerBotCapitalRuntime").status(); } catch (_) { capitals = []; }
+      // Names, not IDs, for the dashboard.
+      const nameOf = (kind, id) => {
+        try {
+          if (kind === "corp") { const record = require("../corporation/corporationState").getCorporationRecord(Number(id)) || {}; return String(record.corporationName || record.name || ""); }
+          if (kind === "pilot") { const record = require("../character/characterState").getCharacterRecord(Number(id)) || {}; return String(record.characterName || record.name || ""); }
+          if (kind === "system") { const record = require("../../space/worldData").getSolarSystemByID(Number(id)) || {}; return String(record.solarSystemName || record.name || ""); }
+        } catch (_) { /* unnamed */ }
+        return "";
+      };
+      gangs = (gangs || []).map((gang) => ({ ...gang, corporationName: nameOf("corp", gang.corporationID), systemName: nameOf("system", gang.system) }));
+      capitals = (capitals || []).map((capital) => ({ ...capital, corporationName: nameOf("corp", capital.corporationID), pilotName: nameOf("pilot", capital.pilotID) }));
       sendJson(response, 200, { ...economy, gangs, capitals });
+      return;
+    }
+    // The last 24 hours, one sample a minute (playerBotHistoryRuntime).
+    if (request.method === "GET" && url.pathname === "/v1/dashboard/history") {
+      sendJson(response, 200, require("./playerBotHistoryRuntime").history(url.searchParams.get("since")));
+      return;
+    }
+    // Goods on the move: pilots carrying cargo on a job, and convoys.
+    if (request.method === "GET" && url.pathname === "/v1/dashboard/freight") {
+      sendJson(response, 200, require("./playerBotCargoViewRuntime").freight());
+      return;
+    }
+    // A corporation's office hangars, by division, and its deliveries.
+    if (request.method === "GET" && url.pathname === "/v1/dashboard/corp-hangars") {
+      sendJson(response, 200, require("./playerBotCargoViewRuntime").corpHangars(url.searchParams.get("corporationID")));
+      return;
+    }
+    // A corporation's own ship fits by role, and any brain suggestion waiting.
+    if (request.method === "GET" && url.pathname === "/v1/dashboard/ship-fits") {
+      sendJson(response, 200, require("./playerBotCorpDoctrineRuntime").describe(url.searchParams.get("corporationID")));
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/v1/dashboard/ship-fits") {
+      const body = await readBody(request);
+      const result = require("./playerBotCorpDoctrineRuntime").command(body || {});
+      logger.info(`[PlayerBotsAddon] Dashboard ship fits ${String(body && body.action).slice(0, 12)} corp=${Number(body && body.corporationID) || 0} role=${String(body && body.role).slice(0, 16)}: ${String(result.message || "").slice(0, 160)}`);
+      sendJson(response, result.success ? 200 : 400, result);
       return;
     }
     if (request.method === "GET" && url.pathname === "/v1/dashboard/processes") {
       sendJson(response, 200, await require("./playerBotProcessTreeRuntime").build());
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/v1/dashboard/projects") {
+      const coordinator = require("./playerBotCoordinatorProcessRuntime").status();
+      let projects = [];
+      try { projects = require("./playerBotProjectStore").list(); } catch (_) { projects = []; }
+      // Names, not IDs; every project is shown to Luna, private ones marked.
+      const corpName = (id) => {
+        try { const record = require("../corporation/corporationState").getCorporationRecord(Number(id)) || {}; return String(record.corporationName || record.name || ""); } catch (_) { return ""; }
+      };
+      const allianceName = (id) => {
+        try {
+          const corporations = require("../corporation/corporationState");
+          const record = typeof corporations.getAllianceRecord === "function" ? corporations.getAllianceRecord(Number(id)) || {} : {};
+          return String(record.allianceName || record.name || "");
+        } catch (_) { return ""; }
+      };
+      const rows = projects.slice(0, 500).map((project) => ({
+        ...project,
+        ownerName: project.level === "alliance" ? allianceName(project.allianceID) : project.level === "corporation" ? corpName(project.ownerCorporationID) : `Fleet ${project.fleetID}`,
+      }));
+      sendJson(response, 200, { coordinator, caps: require("./playerBotCoordinatorPlanner").DEFAULT_CAPS, projects: rows });
       return;
     }
     if (request.method === "GET" && url.pathname === "/v1/dashboard/director") {
@@ -491,6 +551,8 @@ function createPlayerBotAddonApiRuntime(options = {}) {
         status: url.searchParams.get("status"),
         kind: url.searchParams.get("kind"),
         search: url.searchParams.get("search"),
+        sort: url.searchParams.get("sort"),
+        dir: url.searchParams.get("dir"),
       };
       const payload = typeof dashboard.getOperationHistoryPage === "function"
         ? dashboard.getOperationHistoryPage(query)

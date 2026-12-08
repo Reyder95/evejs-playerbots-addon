@@ -118,9 +118,18 @@ function draw(data) {
   if (stamp) stamp.textContent = `Updated ${rel(data.at)}`;
 }
 
+// One request at a time: a slow server (answers taking 20 s and more) piled
+// a new request every 3 seconds on top of the last until the browser's
+// connections to the dashboard were all waiting and no other page loaded.
+let inFlight = false;
 async function refresh() {
   if (!$("ptree-host")) { clearInterval(timer); timer = null; return; }
-  if (document.hidden) return;
+  if (document.hidden || inFlight) return;
+  inFlight = true;
+  try { await refreshOnce(); } finally { inFlight = false; }
+}
+
+async function refreshOnce() {
   try { draw(await getJSON("/api/processes")); } catch (error) {
     const host = $("ptree-host");
     if (host && !last) host.innerHTML = notice(`Could not load the process view: ${esc(error.message)}`, "");

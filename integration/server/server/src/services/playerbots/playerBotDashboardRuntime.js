@@ -533,18 +533,25 @@ function createPlayerBotDashboardRuntime(options = {}) {
     // Pilots working out of every player's sight run as data, not sessions
     // (playerBotSightRuntime). They count as players see them: online when
     // the online list shows them (working, or in their play hours), and in
-    // space when their job has them undocked on paper (Indra, 2026-12-06).
+    // space when their job has them undocked on paper (Luna, 2026-12-06).
     let onPaperOnline = 0;
     let onPaperInSpace = 0;
     try {
       const sight = require("./playerBotSightRuntime");
       const operations = require("./playerBotOperationRuntime");
+      // A pilot flying a route on paper (a route task queued or under way)
+      // is in space between stations, as players would see it. From the last
+      // task summary, so this pass builds no second task list.
+      const routing = new Set();
+      for (const [key, list] of Object.entries((taskSummaryCache && taskSummaryCache.byCharacter) || {})) {
+        if ((list || []).some((task) => /route/i.test(String(task.kind || "")))) routing.add(Number(key));
+      }
       for (const characterID of botIDs) {
         if (onlineBotIDs.has(characterID)) continue;
         if (typeof space.isShownOnline === "function" && space.isShownOnline(characterID)) onPaperOnline += 1;
         let operation = null;
         try { operation = operations.peekOperation(characterID); } catch (_) { operation = null; }
-        if (operation && sight.onPaperInSpace(operation)) onPaperInSpace += 1;
+        if ((operation && sight.onPaperInSpace(operation)) || routing.has(Number(characterID))) onPaperInSpace += 1;
       }
     } catch (_) { /* sessions only */ }
     const actorsInSpace = inSpaceBotIDs.size + onPaperInSpace;

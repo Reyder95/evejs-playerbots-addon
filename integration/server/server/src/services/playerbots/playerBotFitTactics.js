@@ -13,7 +13,15 @@
 //   - Carrier Fighter Squadron tube loading, launch, orbit, attack, and recall
 //   - Armor-tank readiness and incoming-DPS Time-To-Die (TTD) retreat
 
-const WEAPON_EFFECTS = Object.freeze(["useMissiles", "projectileFired", "targetAttack"]);
+const WEAPON_EFFECTS = Object.freeze(["useMissiles", "projectileFired", "targetAttack", "targetDisintegratorAttack"]);
+// Other turrets (vorton projectors) fire with their own activation effect.
+function turretActivationEffect(fitting, typeID) {
+  if (!fitting.typeHasEffectName(typeID, "turretFitted") && !fitting.typeHasEffectName(typeID, "launcherFitted")) return "";
+  try {
+    const record = require("../../space/runtime/moduleActivationEffectRecord").resolveDefaultActivationEffect(typeID);
+    return String(record && record.name || "");
+  } catch (_) { return ""; }
+}
 const PROP_EFFECTS = Object.freeze(["moduleBonusMicrowarpdrive", "moduleBonusAfterburner"]);
 const SHIELD_REP_EFFECTS = Object.freeze(["shieldBoosting", "fueledShieldBoosting"]);
 const ARMOR_REP_EFFECTS = Object.freeze(["armorRepair", "fueledArmorRepair"]);
@@ -177,7 +185,7 @@ function getShipCapabilities(characterID, shipID) {
     const moduleID = Number(mod.itemID) || 0;
     if (!typeID || !moduleID) continue;
 
-    const weaponEffect = WEAPON_EFFECTS.find((name) => fitting.typeHasEffectName(typeID, name));
+    const weaponEffect = WEAPON_EFFECTS.find((name) => fitting.typeHasEffectName(typeID, name)) || turretActivationEffect(fitting, typeID);
     if (weaponEffect) {
       const charge = fitting.getLoadedChargeByFlag(characterID, shipID, mod.flagID) || null;
       const family = dogma.resolveWeaponFamily(mod, charge);
@@ -918,6 +926,9 @@ function engageTactical(bot, context = {}) {
   const scrambled = Number(entity.warpScrambleStatus) > 0;
 
   manageActiveDefense(session, entity, cap);
+  // EWAR, boosts, capacitor, siege and bastion, smartbombs and the rest
+  // (playerBotModuleUseRuntime; throttled when the combat step ran it).
+  try { require("./playerBotModuleUseRuntime").useModules(bot, { scene, entity, session }, { target, mode }); } catch (_) { /* modules */ }
 
   if (cap.isCarrier) {
     return engageCarrierFighters(bot, context, cap);

@@ -2,7 +2,7 @@
 
 // Freight convoys: public courier contracts for corporation hauling, taken by
 // the corporation's freighter pilots, tracked by leaks and sightings
-// (Indra, 2026-12-06).
+// (Luna, 2026-12-06).
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
@@ -88,7 +88,7 @@ test("a failed courier is a lost convoy: news for wreck hunters", async () => {
 
 test("escorts grow with the cargo value; cheap runs fly alone; the map gets trade routes", () => {
   const fleet = fs.readFileSync(path.join(dir, "playerBotFleetCommandRuntime.js"), "utf8");
-  assert.match(fleet, /value < 300_000_000 \? 0 : value < 1_000_000_000 \? 2 : value < 3_000_000_000 \? 4/);
+  assert.match(fleet, /value < set\("escortSmallMillions", 300\) \* m \? 0 : value < set\("escortMediumMillions", 1_000\) \* m \? 2 : value < set\("escortLargeMillions", 3_000\) \* m \? 4/);
   const map = fs.readFileSync(path.join(dir, "playerBotMapApiRuntime.js"), "utf8");
   assert.match(map, /tradeRoutes:/);
   const logistics = fs.readFileSync(path.join(dir, "playerBotAllianceLogisticsRuntime.js"), "utf8");

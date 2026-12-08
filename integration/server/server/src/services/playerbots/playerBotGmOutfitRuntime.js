@@ -141,11 +141,45 @@ function costOf(rung) {
   return Math.round(total * 100) / 100;
 }
 
+// Server-wide pace (2026-12-08, d79): each outfit grants skills (which makes
+// the server rebuild other pilots' cached skill maps), items and a boarding.
+// After d78, hundreds of broke combat pilots were outfitted in the first
+// minutes after a restart and the game loop fell over (heap +0.5 GB a minute).
+// At most EVEJS_PLAYER_BOTS_GM_OUTFITS_PER_MINUTE outfits start a minute
+// (default 4; 0 lifts the limit), GM assistance and free combat ships
+// together; the rest wait their turn.
+const PACE_WINDOW_MS = 60_000;
+const DEFAULT_PER_MINUTE = 4;
+const pace = { windowAt: 0, used: 0, held: 0 };
+function perMinute() {
+  const raw = typeof process !== "undefined" && process.env ? process.env.EVEJS_PLAYER_BOTS_GM_OUTFITS_PER_MINUTE : undefined;
+  if (raw === undefined || String(raw).trim() === "") return DEFAULT_PER_MINUTE;
+  const value = Math.trunc(Number(raw));
+  return Number.isFinite(value) && value >= 0 ? value : DEFAULT_PER_MINUTE;
+}
+function haveSlot(now = Date.now()) {
+  if (now - pace.windowAt >= PACE_WINDOW_MS) { pace.windowAt = now; pace.used = 0; }
+  const limit = perMinute();
+  if (limit > 0 && pace.used >= limit) { pace.held += 1; return false; }
+  return true;
+}
+function takeSlot(now = Date.now()) {
+  if (!haveSlot(now)) return false;
+  pace.used += 1;
+  return true;
+}
+
 // Should this pilot be outfitted now? Returns { role, rung } or null.
 // options.lastResort: the director found no other job for this pilot, so it
 // is outfitted for its own job even where a player can see it.
 function plan(bot, options = {}) {
-  if (!enabled() || !bot) return null;
+  if (!enabled() || !bot || !haveSlot()) return null;
+  const planned = planFor(bot, options);
+  if (planned) takeSlot();
+  return planned;
+}
+
+function planFor(bot, options = {}) {
   const id = positive(bot.characterID);
   if (Date.now() - Number(tried.get(id) || 0) < RETRY_MS) return null;
   const character = readCharacter(id);
@@ -235,7 +269,11 @@ async function charge(bot, amount, reason) {
           : typeof corpWallet.adjustCorporationWalletDivisionBalance === "function"
             ? corpWallet.adjustCorporationWalletDivisionBalance(corporationID, 1000, -take, { description: reason.slice(0, 100) })
             : null;
-        if (debit && debit.success !== false) paid += take;
+        if (debit && debit.success !== false) {
+          paid += take;
+          // The pilot repays the corporation from its job profit.
+          try { require("./playerBotCorpEconomyRuntime").addPilotDebt(corporationID, id, take, reason); } catch (_) { /* tracking */ }
+        }
       }
     } catch (_) { /* the corp could not pay the rest; the ship still comes */ }
   }
@@ -280,15 +318,20 @@ async function outfit(bot, planned) {
     return { success: false, message: `GM outfitting could not place a ${rung.name} (${result && result.errorMsg || "grant refused"}).` };
   }
   const cost = planned.restock ? [...parts].reduce((total, [typeID, quantity]) => total + priceOf(typeID) * quantity, 0) : costOf(rung);
-  const paid = await charge(bot, cost, `GM outfitting: ${rung.name}`);
+  // planned.free: a combat pilot nobody can pay a ship for, out of sight
+  // (playerBotDirectorRuntime freeCombatShip, Luna 2026-12-08): no charge.
+  const paid = planned.free === true ? 0 : await charge(bot, cost, `GM outfitting: ${rung.name}`);
   const started = deps.operations().startSeededShipUpgrade(bot.characterName, role === "mining-command" ? "mining-command" : role, rung, stationID,
     { replenishOnly: planned.restock === true });
   if (!started || !started.success) return started || { success: false, message: "The upgrade could not start." };
   if (planned.catalog) {
     try { deps.catalog().remember(bot, role, rung); } catch (_) { /* next plan retries */ }
   }
+  if (planned.free === true) {
+    try { require("./playerBotFeatureLog").note("free-ship", "given", `${bot.characterName || id}: ${rung.name} at ${stationID}`); } catch (_) { /* log is a bonus */ }
+  }
   return { success: true, operation: started.operation,
-    message: `GM outfitting: ${rung.name} with ${skills.length} skill(s) at ${stationID}; charged ${paid.toLocaleString("en-US")} of ${cost.toLocaleString("en-US")} ISK.` };
+    message: `${planned.free === true ? "Free combat ship" : "GM outfitting"}: ${rung.name} with ${skills.length} skill(s) at ${stationID}; charged ${paid.toLocaleString("en-US")} of ${cost.toLocaleString("en-US")} ISK.` };
 }
 
 module.exports = {
@@ -298,5 +341,7 @@ module.exports = {
   gmAssist,
   outfit,
   plan,
-  _testing: { costOf, roleFor, skillsFor, targetRung, tried, deps },
+  haveSlot,
+  takeSlot,
+  _testing: { costOf, roleFor, skillsFor, targetRung, tried, deps, pace, perMinute },
 };

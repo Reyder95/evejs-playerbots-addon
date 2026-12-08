@@ -409,6 +409,33 @@ function fieldFor(bot, systemID) {
   return null;
 }
 
+// The corporation's (or alliance's) live moon field with ore left that is
+// nearest a system, within maxJumps: { ...fieldFor(), solarSystemID, jumps }
+// or null. A work order mines here before any belt.
+function nearestField(bot, systemID, maxJumps = 3) {
+  if (!enabled() || !bot || !positive(systemID)) return null;
+  let best = null;
+  const seen = new Set();
+  for (const field of liveFields()) {
+    const fieldSystemID = positive(field.solarSystemID);
+    if (seen.has(fieldSystemID)) continue;
+    seen.add(fieldSystemID);
+    const usable = fieldFor(bot, fieldSystemID);
+    if (!usable) continue;
+    let hops = Infinity;
+    if (fieldSystemID === positive(systemID)) hops = 0;
+    else {
+      try {
+        const route = require("./playerBotSpaceRuntime").findStargateRoute(positive(systemID), fieldSystemID);
+        hops = route && route.success ? Math.max(0, route.systemIDs.length - 1) : Infinity;
+      } catch (_) { hops = Infinity; }
+    }
+    if (hops > maxJumps) continue;
+    if (!best || hops < best.jumps) best = { ...usable, solarSystemID: fieldSystemID, jumps: hops };
+  }
+  return best;
+}
+
 // A rock of the field that is still in space (present(id) tells), or 0.
 function nextRock(extractionID, present) {
   const field = liveFields().find((entry) => positive(entry.extractionID) === positive(extractionID));
@@ -438,7 +465,7 @@ function stop() {
 }
 
 module.exports = {
-  corpHasMoon, deploymentStep, enabled, fieldFor, freePoints, isRefinery, nextRock, notePaperTrip, pass, seedSpot, start, stop, tend,
+  corpHasMoon, deploymentStep, enabled, fieldFor, nearestField, freePoints, isRefinery, nextRock, notePaperTrip, pass, seedSpot, start, stop, tend,
   status: () => ({ enabled: enabled(), ...stats, refineries: refineries().length, bound: refineries().filter(bindingOf).length, fields: liveFields().length }),
   _testing: { deps, stats, paperTaken, spotAround, reset() { refineryCache = { at: 0, rows: [] }; fieldCache = { at: 0, rows: [] }; pulls = null; repo = null; cursor = 0; paperTaken.clear(); noted.clear(); } },
 };

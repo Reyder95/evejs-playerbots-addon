@@ -166,6 +166,17 @@ services:
       EVEJS_PLAYER_BOTS_ADDON_BOT_DELAY_MS: ${EVEJS_PLAYER_BOTS_ADDON_BOT_DELAY_MS:-0}
       EVEJS_PLAYER_BOTS_ADDON_REQUEST_TIMEOUT_MS: ${EVEJS_PLAYER_BOTS_ADDON_REQUEST_TIMEOUT_MS:-120000}
       NODE_OPTIONS: --max-old-space-size=384
+      # The Brain page's setup writes COMPOSE_PROFILES (the local Ollama
+      # container) into the project's .env; nothing else in it is changed.
+      EVEJS_PLAYER_BOTS_HOST_ENV_FILE: /app/host-env/.env
+    volumes:
+      # The installer always creates .env; the mount never creates it (a
+      # missing file would otherwise appear as a directory).
+      - type: bind
+        source: ./.env
+        target: /app/host-env/.env
+        bind:
+          create_host_path: false
     networks:
       - default
     ports:

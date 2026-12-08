@@ -2,7 +2,7 @@
 // with its HQ, orders, priorities, roster and command log.
 
 import { getJSON, postJSON, corpCommand, botCommand } from "./api.js";
-import { $, esc, num, stateBar, stateTag, when, toast, confirmDialog, coalesce, replaceKeepingFocus, corpLogo, corporationLogos, hasCorporationLogo, setCorporationLogos, pageHead, icon, emptyState, notice, skeleton, STATE_ORDER, STATE_LABELS } from "./ui.js";
+import { $, esc, num, stateBar, stateTag, when, toast, confirmDialog, coalesce, replaceKeepingFocus, corpLogo, corporationLogos, hasCorporationLogo, setCorporationLogos, pageHead, icon, emptyState, notice, skeleton, isk, STATE_ORDER, STATE_LABELS } from "./ui.js";
 import { remember } from "./prefs.js";
 import { createRoster, loadRoster, rosterHtml, bindRoster } from "./roster.js";
 
@@ -13,8 +13,6 @@ let roster = null;
 let priorityDraft = null;
 let priorityDirty = false;
 let hqDraft = "";
-let shipsJob = "security";
-let shipsDraft = "";
 let voiceDraft = null;
 let workMode = "auto";
 let workTrips = 1;
@@ -140,24 +138,13 @@ function hqHtml() {
   </div>`;
 }
 
-// What kind of ships the corporation flies, per job (real community fits).
+// What kind of ships the corporation flies. Edited in Settings > Ship fits.
 function shipsHtml() {
   const info = detail.shipStyles;
-  if (!info) return `<div class="panel-head"><div><h2>${icon("ship")}Ship style</h2></div></div><div class="panel-body"><p class="muted">Not available on this server.</p></div>`;
-  const jobLabel = { all: "Every job", combat: "Combat (security, piracy, sovereignty)", security: "Security", piracy: "Piracy", mining: "Mining", hauling: "Hauling" };
-  const choices = [...info.makers.map((m) => [m.id, `${m.label} ships`]), ...info.weapons.map((w) => [w.id, `with ${w.label}`])];
-  return `<div class="panel-head"><div><h2>${icon("ship")}Ship style</h2><p>What kind of ships its pilots fly. They get real community fits on those hulls and train the skills those fits need.</p></div></div>
-  <div class="panel-body">
-    ${info.current.length ? info.current.map((row) => `<div class="strip order-row"><strong>${esc(row.text)}</strong>${row.source === "race" ? "" : `<button class="btn small ghost" type="button" data-ships="clear" data-job="${esc(row.job)}" aria-label="Clear ${esc(row.job)}" title="${row.source === "brain" ? "Let the corporation choose again" : "Back to the usual doctrine"}">${icon("close", { size: 16 })}</button>`}</div>`).join("")
-      : `<p class="muted mb-8">The usual doctrine: pilots fly what their race, skills and wallet suggest.</p>`}
-    <div class="subform">
-      <select class="field" data-ships="job" aria-label="Job">${info.jobs.map((job) => `<option value="${esc(job)}"${job === shipsJob ? " selected" : ""}>${esc(jobLabel[job] || job)}</option>`).join("")}</select>
-      <input class="field minw-280" type="text" list="ship-style-choices" data-ships="styles" placeholder="e.g. concord, or caldari missiles" value="${esc(shipsDraft)}" aria-label="Ship styles">
-      <datalist id="ship-style-choices">${choices.map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join("")}</datalist>
-      <button class="btn primary" type="button" data-ships="set">${icon("check")}<span>Set</span></button>
-    </div>
-    <p class="muted small mt-4">Makers: ${esc(info.makers.map((m) => m.id).join(", "))}. Weapons: ${esc(info.weapons.map((w) => w.id).join(", "))}. Combine a maker and a weapon, e.g. <code>gallente drones</code>. Security and piracy pilots fly only the named makers' hulls: in another maker's ship they go home and switch. Pilots switch at their next refit. Bot corporations without a setting choose their own (their race until then); yours is never changed.</p>
-  </div>`;
+  const rows = info && info.current.length ? info.current.map((row) => `<div class="strip order-row"><strong>${esc(row.text)}</strong></div>`).join("")
+    : `<p class="muted mb-8">The usual doctrine: pilots fly what their race, skills and wallet suggest.</p>`;
+  return `<div class="panel-head"><div><h2>${icon("ship")}Ships</h2><p>Ship style, faction and the corporation's own fits by role.</p></div></div>
+  <div class="panel-body">${rows}<a class="btn mt-10" href="#settings/fits" data-ships="edit">${icon("settings")}<span>Ship fits and style</span></a></div>`;
 }
 
 // The corporation's brain guide: what its leadership wrote, and what the brain learned.
@@ -411,7 +398,7 @@ function logHtml() {
 function drawTabs() {
   if (!$("corp-tabs") || !detail) return;
   const c = detail.corporation;
-  const tabs = [["overview", "Overview", "corporations", ""], ["pilots", "Pilots", "users", num(c.botCount)], ["skins", "Ship SKINs", "ship", detail.skins ? num(detail.skins.hulls.filter((hull) => hull.selected).length) : ""], ["logo", "Logo", "image", ""], ["log", "Command log", "list", num((detail.log || []).length)]];
+  const tabs = [["overview", "Overview", "corporations", ""], ["pilots", "Pilots", "users", num(c.botCount)], ["skins", "Ship SKINs", "ship", detail.skins ? num(detail.skins.hulls.filter((hull) => hull.selected).length) : ""], ["hangars", "Hangars", "cargo", ""], ["logo", "Logo", "image", ""], ["log", "Command log", "list", num((detail.log || []).length)]];
   $("corp-tabs").innerHTML = tabs.map(([id, label, iconName, count]) => `<button type="button" data-tab="${id}" class="${id === detailTab ? "active" : ""}" aria-pressed="${id === detailTab}">${icon(iconName, { size: 18 })}${label}${count ? `<span class="tab-count">${count}</span>` : ""}</button>`).join("");
 }
 
@@ -450,7 +437,31 @@ const drawDetail = coalesce(async (reloadRoster) => {
   if ($("corp-hiring") && !$("corp-hiring").contains(document.activeElement)) $("corp-hiring").innerHTML = hiringHtml();
   replaceKeepingFocus($("corp-roster"), rosterHtml(roster, { specialties: [...new Set([...(summary.roster?.specialties || []), ...(c.specialties || [])])].sort(), selectionActions: selectionActions() }));
   $("corp-log").innerHTML = logHtml();
+  if (detailTab === "hangars") void drawHangars();
 });
+
+// The corporation's office hangars by division, and deliveries: what it
+// owns at each station, with values at the Jita reference price.
+async function drawHangars() {
+  const id = Number(ctxRef.param);
+  const box = $("corp-hangars");
+  if (!box) return;
+  let data;
+  try { data = await getJSON(`/api/corp-hangars?corporationID=${id}`); } catch (error) {
+    box.innerHTML = `<div class="panel-head"><div><h2>${icon("cargo")}Hangars</h2></div></div>${emptyState("alert", "Could not read the hangars", error.message)}`;
+    return;
+  }
+  if (!$("corp-hangars") || Number(ctxRef.param) !== id) return;
+  const offices = data.offices || [];
+  const items = (list) => `<div class="cargo-list">${list.slice(0, 40).map((item) => `<span class="pill" title="${esc(`${num(item.volume)} m³ · ${isk(item.value)}`)}">${num(item.quantity)} × ${esc(item.name)}</span>`).join("")}${list.length > 40 ? `<span class="pill">+${num(list.length - 40)} more</span>` : ""}</div>`;
+  box.innerHTML = `<div class="panel-head"><div><h2>${icon("cargo")}Hangars</h2><p>What the corporation keeps in its offices, by division, and its deliveries. Values at the Jita reference price.</p></div></div>
+    ${offices.length ? offices.map((office) => `<div class="panel-body">
+      <h3>${esc(office.stationName || `Station ${office.stationID}`)} <span class="muted">${esc(office.systemName)} · ${isk(office.value)} · ${num(Math.round(office.volume))} m³</span></h3>
+      ${office.divisions.filter((division) => division.items.length).map((division) => `<div class="hangar-division"><h4>${esc(division.name)}<span>${num(division.items.length)} types · ${isk(division.value)}</span></h4>${items(division.items)}</div>`).join("") || `<p class="muted">The office hangars are empty.</p>`}
+      ${office.deliveries.items.length ? `<div class="hangar-division"><h4>Deliveries<span>${num(office.deliveries.items.length)} types · ${isk(office.deliveries.value)}</span></h4>${items(office.deliveries.items)}</div>` : ""}
+    </div>`).join("") : emptyState("cargo", "No offices", "The corporation has no office yet. Bots rent one at the HQ when they first need it.")}
+    ${data.moreOffices ? `<p class="sub">${num(data.moreOffices)} more offices not shown.</p>` : ""}`;
+}
 
 async function runCorp(action, args, confirmText) {
   if (confirmText && !(await confirmDialog("Confirm order", confirmText, "Send order"))) return;
@@ -510,6 +521,7 @@ async function renderDetail(fresh) {
         <div class="tab-skins"><div id="corp-skins" class="panel"></div></div>
         <div class="tab-pilots"><div id="corp-roster" class="panel"></div></div>
         <div class="tab-logo"><div id="corp-logo" class="panel"></div></div>
+        <div class="tab-hangars"><div id="corp-hangars" class="panel"></div></div>
         <div class="tab-log"><div id="corp-log" class="panel"></div></div>
       </div>`;
     $("corp-tabs").addEventListener("click", (event) => {
@@ -518,6 +530,7 @@ async function renderDetail(fresh) {
       detailTab = tab.dataset.tab;
       $("corp-sections").dataset.active = detailTab;
       drawTabs();
+      if (detailTab === "hangars") void drawHangars();
     });
     bindRoster($("corp-roster"), roster, (reload) => drawDetail(reload));
     if (logoDraft && logoDraft.corporationID !== id) logoDraft = null;
@@ -567,19 +580,8 @@ async function renderDetail(fresh) {
       if (event.target.dataset.corpArg === "trips") workTrips = Math.max(1, Math.min(20, Number(event.target.value) || 1));
     });
     $("corp-ships").addEventListener("click", (event) => {
-      const button = event.target.closest("[data-ships]");
-      if (!button || button.tagName !== "BUTTON") return;
-      if (button.dataset.ships === "clear") return void runCorp("ships-clear", { job: button.dataset.job }, null);
-      const styles = shipsDraft.split(/[\s,]+/).filter(Boolean);
-      if (!styles.length) return toast("Name at least one ship style, e.g. concord.", "bad");
-      shipsDraft = "";
-      void runCorp("ships-set", { job: shipsJob, styles }, null);
-    });
-    $("corp-ships").addEventListener("input", (event) => {
-      if (event.target.dataset.ships === "styles") shipsDraft = event.target.value;
-    });
-    $("corp-ships").addEventListener("change", (event) => {
-      if (event.target.dataset.ships === "job") shipsJob = event.target.value;
+      if (!event.target.closest('[data-ships="edit"]')) return;
+      try { sessionStorage.setItem("shipFitsCorp", String(detail.corporation.corporationID || "")); } catch { /* first corporation */ }
     });
     $("corp-voice").addEventListener("input", (event) => {
       if (event.target.dataset.voice === "text") voiceDraft = event.target.value;

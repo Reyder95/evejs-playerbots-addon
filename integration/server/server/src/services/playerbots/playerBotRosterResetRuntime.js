@@ -6,9 +6,14 @@
 // escrow), its operation and industry cycle closed, its actor session taken
 // off line, its roster record removed, and its character deleted through the
 // normal EveJS character deletion, which hands its assets to its player
-// corporation. Bot-run corporations left without members keep their record
-// and assets, but stop being reused, so new bots found new corporations.
-// Human characters and human-led corporations are not touched.
+// corporation. A bot CEO goes last in its corporation: once it is the only
+// member left it resigns, and the game liquidates the corporation (closed,
+// offices and alliance cleared) before the CEO is deleted. EveJS refuses to
+// delete a corporation's CEO, and that refusal used to go unnoticed, leaving
+// "ghost" corporations with a CEO that was no longer a bot (kroryan#51).
+// Bot-run corporations left without members stop being reused, so new bots
+// found new corporations. Human characters and human-led corporations are not
+// touched.
 //
 // Work runs in small batches between server ticks. Progress is stored in the
 // playerBots table, and a reset interrupted by a restart resumes when asked
@@ -139,6 +144,7 @@ const CONFIRMATION = "DELETE ALL BOTS";
 const BATCH_SIZE = 5;
 const BATCH_DELAY_MS = 250;
 const MAX_ATTEMPTS = 5;
+const MAX_WAITS = 200;
 
 let running = false;
 
@@ -158,6 +164,7 @@ function defaultDeps() {
     deletion: () => require("../character/characterDeletionRuntime"),
     corporations: () => require("../corporation/corporationState"),
     corporationRuntime: () => require("../corporation/corporationRuntimeState"),
+    registry: () => new (require("../corporation/corpRegistryRuntime"))(),
     log: () => require("../../utils/logger"),
     schedule: (callback, delayMs) => {
       const timer = setTimeout(callback, delayMs);
@@ -228,8 +235,11 @@ function startReset(options = {}) {
   } catch (_) {
     // The roster reset does not depend on it.
   }
-  const bots = deps.playerBots().listBots();
-  const corporationIDs = [...new Set(bots.map((bot) => Number(bot.corporationID)).filter(Boolean))];
+  const listed = deps.playerBots().listBots();
+  const corporationIDs = [...new Set(listed.map((bot) => Number(bot.corporationID)).filter(Boolean))];
+  // CEOs last: each closes its corporation once its members are gone.
+  const ceoIDs = new Set(corporationIDs.map((id) => Number((deps.corporations().getCorporationRecord(id) || {}).ceoID) || 0).filter(Boolean));
+  const bots = [...listed.filter((bot) => !ceoIDs.has(Number(bot.characterID))), ...listed.filter((bot) => ceoIDs.has(Number(bot.characterID)))];
   const state = writeState({
     status: "running",
     startedAt: new Date(deps.now()).toISOString(),
@@ -279,6 +289,12 @@ async function runBatch() {
       state.removed += 1;
       continue;
     }
+    // A CEO waiting for its members is not a failed attempt.
+    if (outcome.wait) {
+      entry.waits = (Number(entry.waits) || 0) + 1;
+      entry.message = outcome.message;
+      if (entry.waits <= MAX_WAITS) { state.pending.push(entry); continue; }
+    }
     entry.attempts += 1;
     entry.message = outcome.message;
     if (entry.attempts >= MAX_ATTEMPTS) state.failures.push(entry);
@@ -309,7 +325,12 @@ async function removePilot(characterID) {
   const bot = (typeof bots.getBotByCharacterID === "function" ? bots.getBotByCharacterID(characterID) : null) ||
     { characterID, characterName: `Bot ${characterID}` };
   const space = deps.space();
-  const character = deps.characters().getCharacterRecord(characterID);
+  let character = deps.characters().getCharacterRecord(characterID);
+  if (character && !character.isDeleted) {
+    const closing = await closeOwnCorporation(bot, character);
+    if (closing) return closing;
+    character = deps.characters().getCharacterRecord(characterID) || character;
+  }
   if (character && !character.isDeleted) {
     // Cancel orders while the pilot still has a session to act with.
     const orders = deps.economy().listOpenOrdersForOwner(characterID);
@@ -344,12 +365,48 @@ async function removePilot(characterID) {
   }));
   if (!update || update.success === false) return { success: false, message: "Could not queue the character for deletion." };
   try {
-    deps.deletion().deleteCharacter(characterID, Number(character.accountId) || 0);
+    const deleted = deps.deletion().deleteCharacter(characterID, Number(character.accountId) || 0);
+    // EveJS answers a refusal (CanNotDeleteCEO) instead of throwing it.
+    if (deleted && deleted.success === false) return { success: false, message: String(deleted.errorMsg || "The character could not be deleted.").slice(0, 180) };
   } catch (error) {
     return { success: false, message: String(error && error.message || error).slice(0, 180) };
   }
   return { success: true };
 }
+
+// The pilot is the CEO of a player corporation: hand it to a human member if
+// there is one, else close it once the pilot is its last member. Returns null
+// when the pilot may be deleted now, or an outcome to retry later.
+async function closeOwnCorporation(bot, character) {
+  const corporationID = Number(character.corporationID) || 0;
+  const corporations = deps.corporations();
+  const corporation = corporationID ? corporations.getCorporationRecord(corporationID) : null;
+  if (!corporation || corporation.isNPC === true || corporation.deleted || Number(corporation.ceoID) !== Number(bot.characterID)) return null;
+  const bots = deps.playerBots();
+  const others = (corporations.getCharacterIDsInCorporation(corporationID) || []).map(Number)
+    .filter((id) => id && id !== Number(bot.characterID))
+    .filter((id) => { const record = deps.characters().getCharacterRecord(id); return record && !record.isDeleted && !record.deletedAt; });
+  const humans = others.filter((id) => !(typeof bots.hasBotProfile === "function" && bots.hasBotProfile(id)));
+  if (others.length > humans.length) return { success: false, wait: true, message: `CEO of ${corporation.corporationName || corporationID}: waiting for its ${others.length - humans.length} bot member(s) to be removed.` };
+  // A liquidation already asked for settles on its own: wait, never ask twice.
+  if (liquidating.has(corporationID)) return { success: false, wait: true, message: `${corporation.corporationName || corporationID}: its liquidation is still settling.` };
+  let session;
+  try { session = bots.createBotSession(bot, character); } catch (error) { return { success: false, message: `No session to resign as CEO: ${String(error && error.message || error).slice(0, 120)}` }; }
+  try {
+    if (!humans.length) liquidating.add(corporationID);
+    await Promise.resolve(deps.registry().Handle_ResignFromCEO(humans.length ? [humans[0]] : [], session));
+  } catch (error) {
+    liquidating.delete(corporationID);
+    return { success: false, message: `Could not resign as CEO of ${corporation.corporationName || corporationID}: ${String(error && error.message || error).slice(0, 120)}` };
+  }
+  const after = corporations.getCorporationRecord(corporationID) || {};
+  const stillCeo = Number(after.ceoID) === Number(bot.characterID) && !after.deleted &&
+    Number((deps.characters().getCharacterRecord(bot.characterID) || {}).corporationID) === corporationID;
+  if (stillCeo) return { success: false, wait: liquidating.has(corporationID), message: `${corporation.corporationName || corporationID} is not closed yet; its liquidation is still pending.` };
+  liquidating.delete(corporationID);
+  return null;
+}
+const liquidating = new Set(); // corporationIDs whose bot CEO resigned to close them
 
 // A bot-run corporation with no members left stops being found by its
 // founding marker, so the next seeding run founds a new one instead of
@@ -383,5 +440,5 @@ module.exports = {
   configure,
   getStatus,
   startReset,
-  _testing: { removePilot, releaseEmptyCorporations, runBatch, readState },
+  _testing: { removePilot, releaseEmptyCorporations, runBatch, readState, closeOwnCorporation },
 };

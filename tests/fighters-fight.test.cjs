@@ -69,7 +69,7 @@ test("with none in the hangar: GM assistance supplies one when on", () => {
 });
 
 test("GM off: the corporation helps buy the doctrine ship; with nothing to pay, the pilot waits", () => {
-  const rung = { name: "Caracal", minBalance: 30_000_000 };
+  const rung = { name: "Caracal", minBalance: 30_000_000, doctrine: true };
   const base = {
     require: () => ({ enabled: () => false }),
     readSharedCharacterRecord: () => ({ stationID: 60002222 }),
@@ -84,7 +84,7 @@ test("GM off: the corporation helps buy the doctrine ship; with nothing to pay, 
   const reasons = new Map();
   const broke = { ...funded, corpShipAllowance: () => 0 };
   assert.equal(loadRearm(base).chooseRearmAssignment(bot, "security", broke, { skipReasons: reasons }), null);
-  assert.equal(reasons.get(9), "waiting at headquarters for a combat ship");
+  assert.equal(reasons.get(9), "waiting at headquarters for a combat ship (10,000,000 of 30,000,000 ISK for a Caracal)");
 });
 
 test("downtime: security patrols the belts where corp miners work, else camps a gate; pirates rotate camp, roam and rat", () => {

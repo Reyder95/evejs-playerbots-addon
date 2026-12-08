@@ -3,8 +3,323 @@
 Newest first. The Docker add-on keeps the upstream version number (0.2.152);
 the Windows launcher package adds a fourth number for its own releases.
 
+## Unreleased: combat pilots back at work
+
+Only about 10 of some 1,700 security and piracy pilots were out fighting. The
+rest sat docked, short of ISK or skills for their next ship. These changes
+cover security and piracy pilots only.
+
+- **Pilots fly the ship they are sitting in.** A pilot in a fully fitted
+  combat ship that it lacked the skills for counted as having no ship, and
+  waited for ISK it didn't have to buy another one. It now buys skill
+  injectors for the ship it is in (its corporation pays first, then the pilot,
+  and anything nobody can pay for is granted free) and goes to work.
+- **The corporation pays for losses to NPCs.** When a security or piracy
+  pilot loses a ship to rats, its corporation repays it, like a doctrine
+  ship, without dipping into its 20% reserve.
+- **A pilot always keeps 5M ISK.** A lost ship never takes a security or
+  piracy pilot's wallet below 5M ISK, so it can still buy ammunition, fuel and
+  repairs. Setting: `EVEJS_PLAYER_BOTS_LOSS_FLOOR_ISK`.
+- **A free ship when nobody can pay, out of sight only.** A pilot with no
+  ship, whose corporation can't help either, gets a free ship from its ladder
+  when no player is nearby. Near you it buys its ship like anyone else, or
+  waits. GM assistance follows the same rule for these pilots. Setting:
+  `EVEJS_PLAYER_BOTS_FREE_COMBAT_SHIP`.
+- **Fixed:** a broke pilot whose corporation's style ship isn't a doctrine
+  ship kept trying (and failing) to buy it with corporation help it couldn't
+  get. It now gets the free ship out of sight instead.
+- **Ships and injectors come a few at a time.** At most 4 GM-assisted or free
+  ships and 6 skill-injector purchases start each minute, server-wide. Right
+  after a restart, hundreds of pilots were outfitted at once and the game
+  slowed to a crawl. A fit that can't be made to fit its CPU or powergrid
+  isn't retried for a day. Settings: `EVEJS_PLAYER_BOTS_GM_OUTFITS_PER_MINUTE`,
+  `EVEJS_PLAYER_BOTS_READINESS_PER_MINUTE`.
+- **Last night's losses are paid back.** The pilots who paid for ships lost to
+  the NPC bug on 2026-12-08 get that ISK back, once, about 10 minutes after
+  the server starts. Look for `[Feature:refund]` lines in the logs. Setting:
+  `EVEJS_PLAYER_BOTS_OVERNIGHT_REFUND`.
+
+After a restart, give it about an hour before the combat pilots look busy.
+
+- **Groundwork for projects (off by default).** Fleets, corporations and
+  alliances will soon work toward goals (supply chains, structures, holding
+  systems, wars) step by step. This update adds only the groundwork: projects
+  are stored and survive restarts, their clocks pause while the server is down
+  and for the first hour after a start, and a separate coordinator process
+  keeps the caps without slowing the game. A new **Projects** page shows its
+  state. Nothing changes in game yet. Setting: `EVEJS_PLAYER_BOTS_COORDINATOR`.
+
+## Unreleased: fewer NPC deaths, a lighter server overnight
+
+- **Bots stop dying to NPCs every few minutes.** Out of sight, a patrol's
+  chance of losing its ship is learned from the same patrol flown live near
+  you. One unlucky live run used to count as "always lost", and in null-sec
+  about one piracy patrol in three ended in a lost ship (about 100 ships
+  overnight, mostly Punishers in 9ES-SI and Guristas space). One loss now only
+  nudges the odds from the starting guess, the learned odds can never go far
+  above it (at most three times the guess, and never above 15%), and live runs
+  that were timed over hours are ignored. Odds learned the old way are cleaned
+  up when the server starts. Mining fleets fly with a guard now, so null-sec
+  and low-sec miners lose far fewer barges.
+- **Live patrols are timed properly.** A patrol near you is timed from undock
+  until it turns for home or loses its ship, not until it docks hours later.
+- **Pilots no longer get stuck in space with nobody around.** A working pilot
+  still in space 45 minutes after you left its area docks at a station in its
+  system, so empty systems stop being simulated for nobody. Overnight these
+  piled up and slowed the whole server down. Setting:
+  `EVEJS_PLAYER_BOTS_STALE_SPACE_MINUTES`.
+- **Bot steps are not run twice when the server is busy.** A step now holds
+  its place for two minutes instead of 30 seconds, so a slow moment doesn't
+  hand the same step out again. Setting: `EVEJS_SCHEDULER_LEASE_MS`.
+- **Much less garbage for the server to clean up.** Checking whether a pilot
+  can fly a ship used to rebuild its whole skill list every time anyone in New
+  Eden finished a skill, and pilots without a combat ship swapped through the
+  ships in their hangar on every check. Overnight that left the game thread
+  spending half its time cleaning up memory. A "yes" is now remembered, a
+  "no" is checked again after ten minutes, and a hangar that had no suitable
+  ship is only tried again when its ships change.
+- **Idle pilots say what they are waiting for.** Instead of "No work in any
+  of its corporation's priorities", a combat pilot without a ship now says how
+  much ISK it has toward which ship.
+- **Fixed:** a ship upgrade asked for a second copy of a module that an
+  earlier try had already fitted in another slot.
+- **Lighter saves.** A change to one pilot's agent missions saves that pilot,
+  not every mission pilot.
+- **Memory relief backs off.** When dropping caches doesn't bring memory down,
+  the server waits longer before trying again instead of rebuilding them every
+  ten minutes.
+- **Fixed:** corporation markets couldn't work out what to stock ("getUpgradePackageNeeds
+  is not a function"); ship upgrades held on "Saved module is not fitted in
+  slot 11" when a module had moved to another free slot; agent mission pilots
+  held on a corporation share bigger than their wallet.
+- **Clearer diagnostics.** A slow space tick now says where the time went, the
+  30-minute feature summary counts systems and bot sessions, the alliances
+  page shows each member's application and when it joins (alliance membership
+  takes the game's usual 24 hours), and PlayerbotsLogs.bat also saves a day of
+  feature lines and server health lines.
+- Settle time is unchanged: about an hour after a restart before bots look
+  busy, and up to a day for a large roster.
+- For the love of the Emperor, please open an issue on the linked github if
+  something is not working as intended, rather than reporting it in discord.
+
 ## Unreleased: combat pilots stick to their job
 
+- **Corporations claim their neighbourhood and bring their own hubs.** Every
+  bot corporation, and every player corporation in an alliance with bot
+  members, claims each capturable null-sec system one jump from what it holds
+  or has a station in, with no cap. These claims get no free hub: a
+  sovereignty pilot with nothing to capture buys a Sovereignty Hub (the
+  corporation pays first) or puts one on the corporation's build queue, a
+  corporation freighter flies it to the system and launches it at the sun,
+  and the sovereignty pilots capture it by Entosis. Claims you make on the
+  map still get a hub at once. `EVEJS_PLAYER_BOTS_SOV_HUBS=0` turns the hub
+  work off.
+- **Fixed: pilots got their starting ISK and skills one at a time**
+  (kroryan#50). A counter lost in a merge stopped every provisioning pass after
+  its first pilot; the whole roster is provisioned again.
+- **Fixed: Delete all bots left "ghost" corporations** (kroryan#51). EveJS won't
+  delete a corporation's CEO, and that refusal went unnoticed. Each bot CEO now
+  goes last, resigns once alone so the game closes its corporation, and is then
+  deleted. New bots found new corporations and can be recruited again.
+- **History lists the latest update first, and every column sorts** (kroryan#52).
+  Click a heading to sort, click again to reverse.
+- **Pilots fly the ships picked for them.** Ships are now picked by money
+  and job, not by the skills a pilot happens to have. Before anything is
+  bought, a pilot missing skills gets them as skill injectors at the market
+  price (paid by its corporation first, then by itself, and granted free when
+  nobody can pay): what the fit needs, plus the core fitting skills at V. If
+  CPU or powergrid is still short it gets fitting implants the same way, and
+  if the fit still won't work it gets the best ship for its job it can fly.
+  Capital ships stay behind their gates. What the corporation pays is the
+  pilot's debt: the corporation takes 70% of its job profit until it's repaid.
+- **Sovereignty pilots run entosis only.** They keep their Entosis Tristan
+  and are never sent to combat jobs.
+- **Fixed: miners waiting at headquarters for good.** A miner with ore left at
+  another station now goes to fetch it instead of waiting docked.
+- **Fixed: brain fits with names like "Porpoise (Industrial Command Ship)"**
+  were marked unknown. The group in brackets is dropped, and the brain is told
+  to write plain names from its list only. An item the brain makes up (such as
+  "Medium Moon Ore Compressor I", which doesn't exist) is left out of the fit
+  and listed beside it, so the fit can still be added; only a made-up hull
+  makes a fit unusable.
+- **Bots no longer post web links** (EVE Who and the like), and a rat
+  shooting a miner is called a rat, not the corporation's enemy.
+- **Fixed: market reads froze the server.** Every market read by a bot copied
+  the whole structure table to check market access, even for NPC stations.
+  Only structures are checked now, which takes most of the lag off the game
+  thread when many bots trade.
+- **Corporation markets (phase 1).** A bot corporation whose headquarters is
+  in low or null-sec, or more than 8 jumps from its empire's trade hub, opens
+  a market at its headquarters station: one of its traders flies home, takes
+  a one-time stock (its ladder ships, modules, drones and ammo, and minerals)
+  and lists it at the hub price plus 5% and half a percent a jump (15% at
+  most). Its pilots buy upgrades and industry materials there before flying
+  to a hub. `EVEJS_PLAYER_BOTS_CORP_MARKETS=0` turns it off.
+- **Cynos and bridges in plain view.** A jump freighter or black ops ship in
+  space where a player can see it asks its corporation for a cyno (a corp
+  cyno pilot lights one in the destination) and jumps to it with the jump
+  drive; a covert hull warps to a corporation black ops ship in space, which
+  opens its jump portal, and jumps through. A refusal, or a cyno that does
+  not come within 5 minutes, falls back to docking and jumping unseen.
+- **Feature log for overnight reviews.** Every feature from today writes one
+  tagged line per event (`[PlayerBots] [Feature:<name>] <event>: ...`, at
+  most 30 a minute per feature) and a summary of all counts every 30 minutes
+  (`[PlayerBots] [FeatureSummary] {...}`).
+- **Black ops bridges and jumps in view.** A pilot in a covert-capable hull
+  (stealth bomber, covert ops, force recon, black ops, strategic cruiser,
+  blockade runner) is bridged up to 8 ly to a corpmate's covert cyno when a
+  corporation black ops ship is in its system, so piracy gangs bridge in. A
+  jump freighter or black ops ship in space where players can see it docks
+  in plain view, then jumps; a jump under way is not cancelled when players
+  show up, since it is made docked at both ends.
+- **Fixed: a planetary collection ship outside its colony's system held for
+  good.** It flies back to the colony's system first.
+- **Corporation markets, the rest.** A restock now takes what the
+  corporation's builders made from its office at the market station first,
+  puts ships and modules still short on the builders' queue (once a day per
+  item), and buys only the rest at a hub. The market also buys the 15 tier-1
+  planetary goods, so planetary pilots sell at home. Corporation structures
+  that can hold one get a market hub fitted once their other services are
+  fueled. Jump freighters and black ops docked at both ends jump to their
+  cyno even where players are, since a docked jump is never seen.
+- **Market structures and alliance markets (phase 4).** A far-off bot
+  corporation of 150 pilots or more puts up a Fortizar in its headquarters
+  system for a market hub (an Astrahus cannot hold one). Once its market
+  service is online, the corporation's market moves there and the next
+  restock fills it. A corporation without an open market of its own uses its
+  alliance's nearest one within 10 jumps. Structures under attack are
+  defended as before (playerBotStructureDefenseRuntime).
+- **Ansiblex networks (phase 3).** A bot alliance holding sovereignty links
+  its hub systems with Ansiblex Jump Bridges, a pair at a time: two systems
+  within 5 light years that are at least 3 gate jumps apart, the pair that
+  saves the most jumps first, one bridge per system, paid for by the
+  corporation holding the system. Every pilot of the alliance routes through
+  its bridges, live and on paper; a hull a bridge refuses takes the gates.
+  `EVEJS_PLAYER_BOTS_ANSIBLEX=0` turns it off.
+- **Jump freighters and black ops jump to cynos (phase 3).** Out of sight, a
+  pilot in a jump freighter (10 ly) or a black ops ship (8 ly) jumps straight
+  to a corpmate in the destination system (its cyno, a covert cyno for black
+  ops) instead of taking the gates.
+- **Corporation markets (phase 2): restocking and buy orders.** Every six
+  hours a trader checks the shelves; goods down to a third of their stock are
+  bought at the trader's hub with the corporation's money, flown home and
+  listed again. The market also posts buy orders for ore and ice at 95% of the
+  hub price (up to 5% of the corporation's wallet a run), and pilots with goods
+  it buys sell them at home instead of flying to a hub.
+- **Fixed: every idle sovereignty pilot set off to buy a Sovereignty Hub**
+  (69 at once in one corporation). Two pilots per corporation buy hubs, each
+  for a different system; the rest stand down.
+- **Mining missions out of sight are mined on paper.** They used to sit at
+  the site with nothing to mine until they gave up; now the ore is mined in
+  the site's time and handed in to the agent as usual.
+- **Miners stop firing lasers that can't mine the rock.** A module that
+  can't mine a rock type (an ice harvester on ore, for example) is skipped,
+  the other lasers still run, and a rock nothing on the ship can mine is left
+  for another.
+- **Population counts pilots on the road.** A pilot flying a route out of
+  sight now counts as in space on the dashboard, as players would see it.
+- **Pilots get past fitting snags.** A module that has no free slot on the
+  hull is left in the hangar, a saved slot that is taken uses another free
+  slot, and an extra module of a kind that can only be online so many times
+  stays offline. Each used to hold the pilot's upgrade for good. A Tech II or
+  faction module nobody sells is swapped for its Tech I version.
+- **Courier missions** look for the package in the agent's own station when
+  it isn't at the pickup station.
+- **News coalitions are real alliances.** A coalition that corporations form
+  in the news becomes an in-game alliance under the same name, shown on the
+  Alliances page. Its richest member founds it. Members already in other
+  alliances leave them to join, one corporation every ten minutes, and then
+  wait the usual 24 hours to be accepted. An executor that leaves hands its
+  old alliance to the largest corporation left; an alliance left empty
+  closes. A corporation the news drops from the coalition leaves the
+  alliance too. Only alliances run entirely by bots are touched; player
+  corporations and their alliances never are. Settings > Home > Corporations
+  per news coalition caps its size (12 by default, up to 40). Pilots near a
+  player know their alliance and its member corporations, and the brain
+  knows each corporation's alliance.
+- **Corporation stimulus (optional, off by default).** Settings >
+  Corporations: pay a set amount to any bot corporation whose wallet is below
+  a floor, at most once per interval (for example 2,000M ISK below 500M ISK,
+  once a day).
+- **More varied news and corporation playbooks.** Each broadcast takes a
+  different voice and avoids the openings of recent reports, and each
+  corporation's playbook is written in its own culture.
+- **Conversations in Local.** Bots near a player talk one line at a time,
+  each pilot reading the line before it, and any pilot in Local can join;
+  a player who speaks is answered in the conversation. A conversation ends
+  when it has run its course, after 8 lines, or when it goes quiet, and
+  everyone in it remembers what was said. Pilots out of sight no longer hold
+  off-duty corp-chat exchanges. What a pilot says draws on its ship, fit,
+  hold, job, money, wars and grid, and names in its line (systems, pilots,
+  corporations, ships, items) become in-game showinfo links.
+- **Corporation ship fits by role.** Each corporation can set its own fits
+  for a role: typed in, imported (EFT or ship DNA) or suggested by the brain
+  from real fits and items. **Add** merges them into the usual ladder,
+  **Replace** replaces it. New roles: mining command, ore hauler and salvage.
+- **Capital gates.** Every capital needs a big enough corporation and the
+  right space (Rorqual, carriers, dreads and FAX in low or null; supers and
+  titans in null-sec held by the alliance), up to the corporation's capital
+  limit (Settings > Ship fits, 10 by default). Carriers and supercarriers rat
+  around home.
+- **Mining fleets with a command ship.** An Orca or Rorqual runs its mining
+  bursts, industrial core and compressors, compresses the fleet's ore, mines
+  with drones and sends combat drones at rats. Miners compress before
+  unloading; an ore hauler (a Miasmos) ferries the fleet hangar home. The
+  fleet stays until the belt or moon field is empty. The build plan stocks
+  every ladder hull and its modules.
+- **Every module gets used.** Painters, neutralizers, nosferatu, ewar,
+  boosters, cap boosters, damage controls, smartbombs, bastion and siege,
+  micro jump drives, remote repairers and command bursts run when the fight
+  calls for them, and switch off 45 seconds after it ends. Against players in
+  null-sec, bubbles go up, and modules overheat when the tank or the chase
+  needs it.
+- **Tractor units and salvage.** A ratter drops a mobile tractor unit after
+  clearing an anomaly, scoops the loot and the unit, and calls a corpmate in
+  a salvage ship to salvage the wrecks. `EVEJS_PLAYER_BOTS_SALVAGE=0`,
+  `_OVERHEAT=0` and `_BUBBLES=0` turn those off (also in Settings > Work).
+- **Fixed: the server froze for minutes when a corporation was absorbed.**
+  A failing bot corporation used to hand over all its pilots at once, and
+  each move rewrites the whole corporation table, so a big corporation could
+  hold the game for many minutes (and again after every restart). Absorptions
+  are now queued: pilots move one at a time, only while no player is online
+  and the server is calm, and nothing starts in the first 15 minutes after a
+  restart. A wallet that can't be read no longer counts as broke.
+- **One-click brain setup.** The Brain page has Set up automatically (finds
+  the local Ollama container or Ollama on this PC, keeps the fastest model
+  that can use the bots' tools, or has the brain download one), and guided
+  setups for this PC, another PC or an API key. With no Ollama anywhere it
+  adds the local Ollama profile (CPU or NVIDIA GPU) to `COMPOSE_PROFILES` in
+  `.env`; rebuild once. The dashboard container now mounts `.env` (never
+  creating it) for this.
+- **Online is real; nobody idles in play hours.** A pilot shows online only
+  with a session or a job; every pilot inside its play hours is covered by
+  the living floor, so the director gives each one work. More settings:
+  director pace (batch size, stuck-job limit, lag halving), sight (jumps
+  around a player that are live, how long a pilot you talked to stays real),
+  story events (kill reports, incursions, market shocks, absorptions, convoy
+  leaks), and corporation stock and hiring.
+- **Every setting on one Settings page, in sections**: Work, Population,
+  Jobs, Freight, Corporations, News and brain, Advanced, Names and world,
+  Reset (`#settings/<section>` opens one). New settings: floor fill time,
+  no-job retry, bots kept working while you play, idle pilots sent
+  exploring, exploration range, PI wider search and its retry, corporation
+  ship re-issue wait, work-order moon range, convoys on/off, convoys per
+  region, courier reward and its limits, escort cargo values, news
+  mentions in Local, chat reply wait, and the brain's thinking bursts. The
+  brain's model server and the director process switch moved here from the
+  Brain and Director pages.
+- **Dashboard graphs and cargo.** The server keeps 24 hours of one-minute
+  samples (population against the living floor, jobs mix, lag, memory,
+  sessions, director results) and the pages graph them. A new Freight page
+  shows what every pilot on a job is carrying and the convoys; each
+  corporation has a Hangars tab. A new page clears at once instead of
+  showing the last page's content under its title; Processes polls one
+  request at a time.
+- **Null-sec work orders mine at home.** `/bots corp work` for a corporation
+  whose HQ is in low or null security no longer sends its miners to the
+  nearest high-sec belts. They mine in the corporation's own space: a live
+  moon field of the corporation or its alliance within 3 jumps of the HQ
+  first, then the territory's mining base, then the HQ's own belts.
 - **Dashboard counts on-paper pilots.** Online and In space now count
   pilots working out of sight as players see them: online when the online
   list shows them, in space when their job has them undocked on paper. The
@@ -171,7 +486,7 @@ the Windows launcher package adds a fourth number for its own releases.
   autoscale's floor replaces Director cap floor while the autoscale is on.
   `EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR` and `EVEJS_PLAYER_BOTS_MIN_WORKING`
   still set fixed numbers. The perf record shows how many were called in.
-- **Review round (Indra's answers, 2026-12-06).**
+- **Review round (Luna's answers, 2026-12-06).**
   - *A late brain:* when the brain misses a player's wait (a PM, an
     @mention, corp or fleet chat aimed at a bot), the bot says in character
     that its comms are lagging, the server log and the dashboard (brain
@@ -226,7 +541,7 @@ the Windows launcher package adds a fourth number for its own releases.
     while docked, so the fleet window, fleet chat orders and warps could
     miss them). A bot that accepts a player's invitation is registered at
     once; such bots are never cut by the autoscale.
-- **CONCORD corporations fly Marshals** (Indra, 2026-12-05). Their pilots
+- **CONCORD corporations fly Marshals** (Luna, 2026-12-05). Their pilots
   had never got one: a Marshal needs Black Ops (itself on a Battleship V),
   the catalog's Marshal fits carry officer and deadspace modules over the
   GM budget, and CONCORD hulls are not on the market.

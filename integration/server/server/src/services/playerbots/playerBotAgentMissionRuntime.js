@@ -416,6 +416,50 @@ async function simulateSecuritySite(operation, bot, kit, native, wallet) {
   return await setStageDurable(operation, kit, "turn-in", `Mission site done on paper: ${Number(trip.isk).toLocaleString("en-US")} ISK in bounties.`);
 }
 
+// Out of sight a mining mission is mined on paper (Luna, 2026-12-07: they
+// sat at the site with nothing to mine and gave up): the pilot spends the
+// site's time, the mission ore is put in its hangar at the hand-in station
+// and the objective is marked done, so the agent hand-in (reward and
+// standings) is the real one.
+async function simulateMiningSite(operation, bot, kit, native, record) {
+  if (!["site", "objective"].includes(operation.stage) || operation.simLiveOnly) return null;
+  let simulate = false;
+  try { simulate = require("./playerBotFidelityRuntime").shouldSimulate(operation.missionSystemID, { characterID: bot.characterID }); } catch (_) { simulate = false; }
+  if (!simulate) {
+    if (operation.simSite) { delete operation.simSite; await saveMissionKit(kit, operation); }
+    return null;
+  }
+  const now = Date.now();
+  if (!operation.simSite) {
+    const durationMs = (8 + Math.floor(Math.random() * 10)) * 60_000;
+    operation.simSite = { startedAt: now, endsAt: now + durationMs, durationMs };
+    kit.record(operation, `Out of sight: the mission ore in system ${operation.missionSystemID} is mined on paper (${Math.round(durationMs / 60_000)} min).`);
+    await saveMissionKit(kit, operation);
+    return { delayMs: Math.min(durationMs, 60_000) };
+  }
+  if (now < Number(operation.simSite.endsAt)) return { delayMs: Math.min(Number(operation.simSite.endsAt) - now, 60_000) };
+  delete operation.simSite;
+  const typeID = Number(record && record.cargo && record.cargo.typeID) || 0;
+  const needed = Math.max(0, Number(record && record.cargo && record.cargo.quantity) - kit.inventory.countHangar(bot, operation.dropoffID, typeID));
+  if (typeID && needed > 0) {
+    let granted = null;
+    try {
+      const itemStore = require("../inventory/itemStore");
+      granted = itemStore.grantItemsToOwnerLocation(Number(bot.characterID), Number(operation.dropoffID), itemStore.ITEM_FLAGS.HANGAR, [{ itemType: typeID, quantity: needed }]);
+    } catch (error) { granted = { success: false, errorMsg: String(error && error.message || error) }; }
+    if (!granted || granted.success === false) {
+      kit.record(operation, `The paper mining could not store the ore (${granted && granted.errorMsg || "refused"}); mining it live.`);
+      operation.simLiveOnly = true;
+      await saveMissionKit(kit, operation);
+      return null;
+    }
+  }
+  try { native.markMissionObjectiveComplete(Number(bot.characterID), { agentID: operation.agentID }); } catch (_) { /* the ore is in the hangar */ }
+  operation.deliveredOre = kit.inventory.countHangar(bot, operation.dropoffID, typeID);
+  require("./playerBotFeatureLog").note("missions", "paper-mining", `${bot.characterName}: ${needed} unit(s) of ${typeID}`);
+  return await setStageDurable(operation, kit, "turn-in", `Mission ore mined on paper and stored at ${operation.dropoffID}.`);
+}
+
 function missionJobKind(operation) {
   return `mission-security-l${Math.max(1, Math.min(MAX_AGENT_LEVEL, Number(operation.agentLevel) || 1))}`;
 }
@@ -455,8 +499,22 @@ async function advance(operation, bot, kit) {
   }
 
   if (operation.stage === "share") {
-    const share = await kit.payCorpShare(bot, operation.proceeds, `Agent mission ${operation.missionTitle}`,
-      `agent-mission:${operation.agentID}:${operation.sequence}`);
+    let share = 0;
+    try {
+      share = await kit.payCorpShare(bot, operation.proceeds, `Agent mission ${operation.missionTitle}`,
+        `agent-mission:${operation.agentID}:${operation.sequence}`);
+    } catch (error) {
+      // The corporation's cut is not worth holding the pilot for: a few
+      // retries (a busy wallet authority times out), then the mission ends
+      // without it.
+      operation.shareAttempts = (Number(operation.shareAttempts) || 0) + 1;
+      if (operation.shareAttempts < 3) {
+        try { await saveMissionKit(kit, operation); } catch (_) { /* counted again next time */ }
+        throw error;
+      }
+      try { require("./playerBotFeatureLog").note("corp-share", "skipped", `pilot ${bot.characterID}: ${String(error && error.message || error).slice(0, 160)}`, "warn"); } catch (_) { /* log is a bonus */ }
+      share = 0;
+    }
     operation.corpShare = share;
     return await finishMissionKit(operation ? kit : kit, operation, `${operation.missionTitle} turned in. Native net wallet reward ${operation.proceeds.toFixed(2)} ISK; corporation contribution ${Number(share || 0).toFixed(2)} ISK.`);
   }
@@ -539,7 +597,15 @@ async function advance(operation, bot, kit) {
   if (operation.stage === "pickup") {
     const typeID = Number(record.cargo.typeID), quantity = Number(record.cargo.quantity);
     if (inventory.countCargo(bot, typeID) >= quantity) return await setStageDurable(operation, kit, "turn-in", "The courier cargo is aboard.");
-    const pickup = Number(record.pickupLocation.locationID);
+    // The package waits at the pickup station; some agents hand it over in
+    // their own station instead, so both are looked at before giving up.
+    let pickup = Number(record.pickupLocation.locationID);
+    const agentStationID = Number(agent.stationID) || 0;
+    if (!inventory.listHangar(bot, pickup, typeID)[0] && agentStationID && agentStationID !== pickup &&
+        inventory.listHangar(bot, agentStationID, typeID)[0]) {
+      pickup = agentStationID;
+      require("./playerBotFeatureLog").note("missions", "courier-at-agent", `${bot.characterName} picks up at ${agentStationID}`);
+    }
     const travel = await kit.travelToStation(operation, bot, pickup);
     if (travel) return travel;
     const remaining = quantity - inventory.countCargo(bot, typeID);
@@ -598,6 +664,10 @@ async function advance(operation, bot, kit) {
   const state = space.getSpaceState(bot);
   if (state.docked && operation.missionKind === "security") {
     const simulated = await simulateSecuritySite(operation, bot, kit, native, wallet);
+    if (simulated) return simulated;
+  }
+  if (state.docked && operation.missionKind === "mining") {
+    const simulated = await simulateMiningSite(operation, bot, kit, native, record);
     if (simulated) return simulated;
   }
   if (state.docked) {

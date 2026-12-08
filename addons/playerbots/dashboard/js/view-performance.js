@@ -7,6 +7,7 @@
 import { getJSON } from "./api.js";
 import { $, esc, num, ms, stat, emptyRow, pageHead, icon, notice, sparkline, verdict, meter, devBlock, devToggle } from "./ui.js";
 import { prefs } from "./prefs.js";
+import { loadHistory, lineChart } from "./charts.js";
 
 // Recent readings while this page is open, for the trend lines.
 const history = { p95: [], cpu: [], heap: [], steps: [] };
@@ -40,7 +41,16 @@ function processMetric(processes, id, label) {
   return metric ? Number(metric.value) : null;
 }
 
-function html(data, processes) {
+// The server's health over the last 24 hours.
+function healthCharts(samples) {
+  return `<div class="chart-grid">
+    ${lineChart(samples, [{ key: "lagP95", label: "Tick lag p95", color: "--bad", area: true }], { title: "Lag, last 24 hours", sub: "How late the event loop runs (p95). Under 500 ms feels smooth.", fmt: (v) => ms(v) })}
+    ${lineChart(samples, [{ key: "heapMb", label: "Heap", color: "--violet", area: true }], { title: "Memory, last 24 hours", sub: "JavaScript heap in use. Flat is healthy; a steady climb is a leak.", fmt: (v) => `${num(Math.round(v))} MB` })}
+    ${lineChart(samples, [{ key: "sessions", label: "Bot sessions", color: "--st-travelling" }, { key: "humans", label: "Players", color: "--good" }], { title: "Live sessions, last 24 hours", sub: "Bots running as real game sessions, and players online." })}
+  </div>`;
+}
+
+function html(data, processes, samples = []) {
   const loop = data.eventLoop || {};
   const current = loop.current || {};
   const cpu = data.cpu || {};
@@ -112,13 +122,13 @@ function html(data, processes) {
   </div>`;
 
   return `${pageHead("performance", "Performance", "Is the server keeping up, and where does its time go?", devToggle(prefs().developer))}
-    ${head}${cards}${where}${space}${developer}`;
+    ${head}${cards}${healthCharts(samples)}${where}${space}${developer}`;
 }
 
 export async function render() {
   try {
-    const [data, processes] = await Promise.all([getJSON("/api/telemetry"), getJSON("/api/processes").catch(() => null)]);
-    $("view").innerHTML = html(data || {}, processes);
+    const [data, processes, samples] = await Promise.all([getJSON("/api/telemetry"), getJSON("/api/processes").catch(() => null), loadHistory()]);
+    $("view").innerHTML = html(data || {}, processes, samples);
   } catch (error) {
     $("view").innerHTML = `${pageHead("performance", "Performance")}${notice(`Telemetry is unavailable: ${esc(error.message)}`, "error")}`;
   }

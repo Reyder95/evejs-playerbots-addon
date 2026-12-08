@@ -86,7 +86,7 @@ function recordLoss(victimCharacterID, shipTypeID, killerCharacterID, totalValue
   add(corporationID, "iskLost", lost);
   const killerCorp = corpOf(killerCharacterID);
   if (killerCorp) { add(killerCorp, "kills", 1); add(killerCorp, "iskDestroyed", lost); }
-  replaceLoss(victimCharacterID, corporationID, shipTypeID, value, refundCap);
+  replaceLoss(victimCharacterID, corporationID, shipTypeID, value, refundCap, { npcLoss: npcKiller(killerCharacterID) });
   lifeEvents(victimCharacterID, killerCharacterID, lost);
   // Every loss goes into the six-hourly kill report (no ISK figures).
   try { require("./playerBotStoryRuntime").noteKill({ victimCharacterID, killerCharacterID, shipTypeID }); } catch (_) { /* the news is a bonus */ }
@@ -114,18 +114,38 @@ function recordKill(killerCharacterID, shipTypeID) {
   try { if (require("./playerBotRuntime").getBotByCharacterID(positive(killerCharacterID))) require("./playerBotLifeRuntime").onWin(positive(killerCharacterID)); } catch (_) { /* life is a bonus */ }
 }
 
-// `refundCap`: what a simulated loss actually charged the pilot (never
-// refund more than it paid); null for a real loss.
-function replaceLoss(victimCharacterID, corporationID, shipTypeID, value, refundCap = null) {
-  if (!corporationID || !(value > 0)) return 0;
-  let doctrine = false;
+// No pilot landed the final blow: rats or other NPCs (NPC character IDs are
+// below 90,000,000; pilots and bots are above).
+function npcKiller(killerCharacterID) {
+  const id = positive(killerCharacterID);
+  return !id || id < 90_000_000;
+}
+
+// The corporation also repays its security and piracy pilots' losses to NPCs
+// like doctrine losses, within its reserve (Luna, 2026-12-08).
+function npcLossCovered(victimCharacterID) {
+  try {
+    const bot = require("./playerBotRuntime").getBotByCharacterID(positive(victimCharacterID));
+    return Boolean(bot && ["security", "piracy"].includes(bot.specialty));
+  } catch (_) { return false; }
+}
+
+// A doctrine or capital hull: the corporation always replaces those.
+function doctrineOrCapital(victimCharacterID, shipTypeID) {
   try {
     const entry = require("./playerBotFitCatalogRuntime").assignment({ characterID: victimCharacterID }, positive(shipTypeID));
-    doctrine = Boolean(entry && entry.doctrine && positive(entry.hullTypeID) === positive(shipTypeID));
-  } catch (_) { doctrine = false; }
-  let capital = false;
-  try { capital = require("./playerBotCapitalRuntime").isCapitalType(shipTypeID); } catch (_) { capital = false; }
-  if (!doctrine && !capital) return 0; // work ships: the pilot pays
+    if (entry && entry.doctrine && positive(entry.hullTypeID) === positive(shipTypeID)) return true;
+  } catch (_) { /* not a doctrine */ }
+  try { return require("./playerBotCapitalRuntime").isCapitalType(shipTypeID) === true; } catch (_) { return false; }
+}
+
+// `refundCap`: what a simulated loss actually charged the pilot (never
+// refund more than it paid); null for a real loss.
+// `options.npcLoss`: no pilot killed it (see npcLossCovered).
+function replaceLoss(victimCharacterID, corporationID, shipTypeID, value, refundCap = null, options = {}) {
+  if (!corporationID || !(value > 0)) return 0;
+  // Work ships: the pilot pays, except a security or piracy pilot's loss to NPCs.
+  if (!doctrineOrCapital(victimCharacterID, shipTypeID) && !(options && options.npcLoss === true && npcLossCovered(victimCharacterID))) return 0;
   const corp = require("../corporation/corpWalletState");
   const balance = Number(corp.getCorporationWalletBalance(corporationID, 1000)) || 0;
   let amount = Math.min(Math.ceil(value * 1.05), Math.floor(balance * (1 - RESERVE)));
@@ -212,5 +232,5 @@ function corpTotals(corporationID, days = 3) {
   return { lost, kills };
 }
 
-module.exports = { corpTotals, overview, recordAmmo, recordFight, recordFuel, recordIssue, recordKill, recordLoss, replaceLoss,
+module.exports = { corpTotals, overview, recordAmmo, recordFight, recordFuel, recordIssue, recordKill, recordLoss, replaceLoss, npcKiller, npcLossCovered, doctrineOrCapital,
   _testing: { load, reset() { data = { days: {} }; }, blank } };

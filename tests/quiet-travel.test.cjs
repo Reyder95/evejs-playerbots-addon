@@ -24,6 +24,7 @@ function load(env = {}) {
     require: (id) => {
       if (id === "../../space/worldData") return worldData;
       if (id === "../structure/structureState") return { peekStructuresForSystem: () => [] };
+      if (id === "./playerBotFeatureLog") return { note() {} };
       throw new Error(`unexpected require ${id}`);
     },
   };
@@ -105,4 +106,40 @@ test("a bot already docked in the destination system out of sight completes with
   const done = quiet.step(bot, task, { space: here, watched: new Set(), nowMs: 1_000 });
   assert.equal(done.completed, true);
   assert.equal(quiet.step(bot, task, { space: here, watched: new Set([5]), nowMs: 1_000 }), null);
+});
+
+test("a docked jump freighter jumps to a corpmate's cyno even where players are; a bomber is bridged by a corp black ops", () => {
+  const groupOf = { 28848: 902, 12038: 834, 22430: 898, 587: 25 };
+  const records = { 8: { solarSystemID: 5 }, 9: { solarSystemID: 1, shipTypeID: 22430 } };
+  const loadWith = () => {
+    const module = { exports: {} };
+    const context = {
+      module, exports: module.exports, Date, Math, Number, String, Set, Array, Object, Map,
+      process: { env: {} },
+      require: (id) => {
+        if (id === "../../space/worldData") return worldData;
+        if (id === "../structure/structureState") return { peekStructuresForSystem: () => [] };
+        if (id === "./playerBotFeatureLog") return { note() {} };
+      if (id === "./playerBotFeatureLog") return { note() {} };
+        if (id === "../inventory/itemTypeRegistry") return { resolveItemByTypeID: (typeID) => ({ groupID: groupOf[typeID] || 0 }) };
+        if (id === "../structure/structureJumpBridgeCapacitor") return { getClientLightYearDistance: () => 6 };
+        if (id === "../character/characterState") return { getCharacterRecord: (cid) => records[cid] || {} };
+        if (id === "./playerBotRuntime") return { listBots: () => [{ characterID: 8, corporationID: 98000001 }, { characterID: 9, corporationID: 98000001 }] };
+        throw new Error(`unexpected require ${id}`);
+      },
+    };
+    vm.runInNewContext(fs.readFileSync(file, "utf8"), context);
+    return module.exports;
+  };
+  let quiet = loadWith();
+  const jf = quiet.step(bot, task, { space: space({ stationid: 60000001, solarsystemid2: 1, shipTypeID: 28848 }), watched: new Set([1, 2]), nowMs: 1_000 });
+  assert.equal(jf.progress.quiet.jump, true);
+  assert.equal(jf.progress.quiet.systemID, 5);
+  assert.match(jf.message, /jumping to a corporation cyno/);
+  quiet = loadWith();
+  const bomber = quiet.step(bot, task, { space: space({ stationid: 60000001, solarsystemid2: 1, shipTypeID: 12038 }), watched: new Set(), nowMs: 1_000 });
+  assert.equal(bomber.progress.quiet.bridged, true);
+  quiet = loadWith();
+  const cruiser = quiet.step(bot, task, { space: space({ stationid: 60000001, solarsystemid2: 1, shipTypeID: 587 }), watched: new Set(), nowMs: 1_000 });
+  assert.notEqual(cruiser.progress.quiet.jump, true, "a plain hull takes the gates");
 });

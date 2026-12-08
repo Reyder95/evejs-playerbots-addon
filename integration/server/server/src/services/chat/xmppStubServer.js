@@ -1592,7 +1592,10 @@ function broadcastPlayerBotLocalPresence(roomName, characterID, available) {
 // A line said by a playerbot in a room it is present in (playerbot add-on).
 function broadcastPlayerBotLocalMessage(roomName, characterID, message) {
   const normalizedCharacterID = Number(characterID) || 0;
-  const text = String(message || "").slice(0, 200);
+  // Links count by their label: a line with showinfo links may be longer
+  // in markup, never cut through a link.
+  const raw = String(message || "");
+  const text = raw.slice(0, /<url=showinfo:/.test(raw) ? 1200 : 200);
   if (!roomName || !normalizedCharacterID || !text) return 0;
   const roomJid = buildConferenceRoomJid(roomName);
   const members = [...(roomMembers.get(roomJid) || [])]

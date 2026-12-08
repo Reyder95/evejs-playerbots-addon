@@ -1,6 +1,35 @@
 "use strict";
 
 const fs = require("node:fs");
+
+// COMPOSE_PROFILES in the project's .env (mounted at EVEJS_PLAYER_BOTS_HOST_ENV_FILE):
+// the local Ollama profile replaces any other local-brain profile; other
+// profiles and every other line are kept, with the file's own line endings.
+function writeBrainProfile(profile, file = process.env.EVEJS_PLAYER_BOTS_HOST_ENV_FILE) {
+  if (!file) return { ok: false, error: "This installation does not let the dashboard edit .env. Add the line yourself: COMPOSE_PROFILES=" + profile };
+  let text;
+  try {
+    if (!fs.statSync(file).isFile()) throw new Error("not a file");
+    text = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    return { ok: false, error: `Could not read .env (${error.message}). Add the line yourself: COMPOSE_PROFILES=${profile}` };
+  }
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/);
+  const index = lines.findIndex((line) => /^\s*COMPOSE_PROFILES\s*=/.test(line));
+  const current = index >= 0 ? lines[index].replace(/^\s*COMPOSE_PROFILES\s*=\s*/, "").replace(/^["']|["']$/g, "") : "";
+  const kept = current.split(",").map((entry) => entry.trim()).filter((entry) => entry && !/^local-brain(-gpu)?$/.test(entry));
+  const value = [...kept, profile].join(",");
+  if (index >= 0) lines[index] = `COMPOSE_PROFILES=${value}`;
+  else {
+    if (lines.length && lines[lines.length - 1] === "") lines.splice(lines.length - 1, 0, `COMPOSE_PROFILES=${value}`);
+    else lines.push(`COMPOSE_PROFILES=${value}`);
+  }
+  try { fs.writeFileSync(file, lines.join(eol), "utf8"); } catch (error) {
+    return { ok: false, error: `Could not write .env (${error.message}). Add the line yourself: COMPOSE_PROFILES=${profile}` };
+  }
+  return { ok: true, profile, line: `COMPOSE_PROFILES=${value}` };
+}
 const http = require("node:http");
 const path = require("node:path");
 
@@ -456,7 +485,7 @@ function createDashboardServer(options = {}) {
       const offset = positiveInteger(url.searchParams.get("offset"), 0, 10_000_000);
       const limit = positiveInteger(url.searchParams.get("limit"), 50, 100) || 50;
       const query = new URLSearchParams({ offset: String(offset), limit: String(limit) });
-      for (const key of ["status", "kind", "search"]) {
+      for (const key of ["status", "kind", "search", "sort", "dir"]) {
         const value = String(url.searchParams.get(key) || "").trim().slice(0, 80);
         if (value) query.set(key, value);
       }
@@ -703,12 +732,47 @@ function createDashboardServer(options = {}) {
       }
       return proxyApi(response, "/v1/dashboard/industry-catalog");
     }
+    if (url.pathname === "/api/projects") {
+      if (request.method !== "GET") {
+        send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: "GET" });
+        return;
+      }
+      return proxyApi(response, "/v1/dashboard/projects");
+    }
     if (url.pathname === "/api/war-economy") {
       if (request.method !== "GET") {
         send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: "GET" });
         return;
       }
       return proxyApi(response, "/v1/dashboard/war-economy");
+    }
+    // The Brain page's setup: turn on the local Ollama container (CPU or
+    // NVIDIA GPU) by adding its profile to COMPOSE_PROFILES in the project's
+    // .env. Takes effect at the next rebuild. Other lines are kept as they are.
+    if (url.pathname === "/api/brain-profile") {
+      if (request.method !== "POST") {
+        send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: "POST" });
+        return;
+      }
+      if (!isSameOriginRequest(request)) {
+        send(response, 403, "application/json; charset=utf-8", JSON.stringify({ error: "Cross-origin dashboard updates are blocked." }));
+        return;
+      }
+      const body = await readJsonBody(request);
+      const profile = body && body.gpu === true ? "local-brain-gpu" : "local-brain";
+      const result = writeBrainProfile(profile);
+      send(response, result.ok ? 200 : 409, "application/json; charset=utf-8", JSON.stringify(result));
+      return;
+    }
+    if (url.pathname === "/api/history" || url.pathname === "/api/freight" || url.pathname === "/api/corp-hangars") {
+      if (request.method !== "GET") {
+        send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: "GET" });
+        return;
+      }
+      const upstream = { "/api/history": "/v1/dashboard/history", "/api/freight": "/v1/dashboard/freight", "/api/corp-hangars": "/v1/dashboard/corp-hangars" }[url.pathname];
+      const query = new URLSearchParams();
+      for (const key of ["since", "corporationID"]) if (url.searchParams.has(key)) query.set(key, String(url.searchParams.get(key)).replace(/[^0-9]/g, "").slice(0, 16));
+      return proxyApi(response, upstream, query.toString() ? `?${query}` : "");
     }
     if (url.pathname === "/api/processes") {
       if (request.method !== "GET") {
@@ -765,6 +829,21 @@ function createDashboardServer(options = {}) {
         targetCorporationID: Number(body.targetCorporationID) || 0,
         action: String(body.action || "").slice(0, 12),
       });
+    }
+    if (url.pathname === "/api/ship-fits") {
+      if (request.method === "GET") {
+        const corporationID = String(url.searchParams.get("corporationID") || "").replace(/[^0-9]/g, "").slice(0, 16);
+        return proxyApi(response, "/v1/dashboard/ship-fits", corporationID ? `?corporationID=${corporationID}` : "");
+      }
+      if (request.method !== "POST") {
+        send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: "GET, POST" });
+        return;
+      }
+      if (!isSameOriginRequest(request)) {
+        send(response, 403, "application/json; charset=utf-8", JSON.stringify({ error: "Cross-origin dashboard commands are blocked." }));
+        return;
+      }
+      return proxyMutation(response, "/v1/dashboard/ship-fits", "POST", await readJsonBody(request));
     }
     if (url.pathname === "/api/corp-command" || url.pathname === "/api/bot-command") {
       if (request.method !== "POST") {
@@ -838,4 +917,4 @@ function createDashboardServer(options = {}) {
   });
 }
 
-module.exports = { createDashboardServer };
+module.exports = { createDashboardServer, writeBrainProfile };
