@@ -28,6 +28,12 @@ cover security and piracy pilots only.
 - **Fixed:** a broke pilot whose corporation's style ship isn't a doctrine
   ship kept trying (and failing) to buy it with corporation help it couldn't
   get. It now gets the free ship out of sight instead.
+- **Ships and injectors come a few at a time.** At most 4 GM-assisted or free
+  ships and 6 skill-injector purchases start each minute, server-wide. Right
+  after a restart, hundreds of pilots were outfitted at once and the game
+  slowed to a crawl. A fit that can't be made to fit its CPU or powergrid
+  isn't retried for a day. Settings: `EVEJS_PLAYER_BOTS_GM_OUTFITS_PER_MINUTE`,
+  `EVEJS_PLAYER_BOTS_READINESS_PER_MINUTE`.
 - **Last night's losses are paid back.** The pilots who paid for ships lost to
   the NPC bug on 2026-12-08 get that ISK back, once, about 10 minutes after
   the server starts. Look for `[Feature:refund]` lines in the logs. Setting:

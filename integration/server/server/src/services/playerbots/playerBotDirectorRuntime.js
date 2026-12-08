@@ -1635,6 +1635,19 @@ const READY_SHIP_RETRY_MS = 30 * 60_000;
 const FREE_SHIP_RETRY_MS = 60 * 60_000;
 const readyShipTried = new Map(); // characterID -> ms of the last check
 const readyShipRunning = new Map(); // characterID -> reason while injectors are bought
+// Server-wide pace for injector purchases: each grants skills, which makes the
+// server rebuild other pilots' cached skill maps (d79). At most
+// EVEJS_PLAYER_BOTS_READINESS_PER_MINUTE a minute (default 6; 0 lifts it).
+const readyPace = { windowAt: 0, used: 0 };
+function readinessSlot(now = Date.now(), take = false) {
+  if (now - readyPace.windowAt >= 60_000) { readyPace.windowAt = now; readyPace.used = 0; }
+  const raw = typeof process !== "undefined" && process.env ? process.env.EVEJS_PLAYER_BOTS_READINESS_PER_MINUTE : undefined;
+  const parsed = raw === undefined || String(raw).trim() === "" ? 6 : Math.trunc(Number(raw));
+  const limit = Number.isFinite(parsed) && parsed >= 0 ? parsed : 6;
+  if (limit > 0 && readyPace.used >= limit) return false;
+  if (take) readyPace.used += 1;
+  return true;
+}
 const freeShipGiven = new Map(); // characterID -> ms
 
 function idleCombatRules(bot) {
@@ -1657,6 +1670,8 @@ function readyCurrentShip(bot, role, operationRuntime, now = Date.now()) {
   if (!id) return "";
   if (readyShipRunning.has(id)) return readyShipRunning.get(id);
   if (now - (Number(readyShipTried.get(id)) || 0) < READY_SHIP_RETRY_MS) return "";
+  // Over the pace: not checked this pass, tried again on a later one.
+  if (!readinessSlot(now)) return "";
   remember(readyShipTried, id, now);
   let readiness;
   try { readiness = require("./playerBotShipReadinessRuntime"); } catch (_) { return ""; }
@@ -1666,6 +1681,10 @@ function readyCurrentShip(bot, role, operationRuntime, now = Date.now()) {
   if (!rung) return "";
   const character = readSharedCharacterRecord(id) || {};
   const stationID = Number(character.stationID || character.structureID) || 0;
+  // A fit given up lately (its CPU or powergrid can't be made to fit) is not
+  // tried again until the readiness runtime lets it be picked.
+  try { if (typeof readiness.pickable === "function" && readiness.pickable(bot, rung) === false) return ""; } catch (_) { /* try it */ }
+  readinessSlot(now, true);
   const reason = `training for its ${rung.name || "ship"} (skill injectors)`;
   remember(readyShipRunning, id, reason);
   const log = (event, text) => { try { require("./playerBotFeatureLog").note("readiness", event, text); } catch (_) { /* log is a bonus */ } };
@@ -1695,6 +1714,11 @@ function freeCombatShip(bot, role, rung, stationID, character, now = Date.now())
     outOfSight = require("./playerBotFidelityRuntime").shouldSimulate(Number(character && character.solarSystemID) || 0, { characterID: id }) === true;
   } catch (_) { outOfSight = false; }
   if (!outOfSight) return null;
+  // Shares the GM outfits' server-wide pace (playerBotGmOutfitRuntime).
+  try {
+    const gm = require("./playerBotGmOutfitRuntime");
+    if (typeof gm.takeSlot === "function" && !gm.takeSlot(now)) return null;
+  } catch (_) { /* no pace */ }
   remember(freeShipGiven, id, now);
   return { kind: "gm-outfit", plan: { role, rung, stationID: Number(stationID), free: true } };
 }
@@ -3840,7 +3864,7 @@ module.exports = {
   takeFallbackStats,
   clearAssignmentCooldowns,
   forgetRemovedPilotDirectorState,
-  _testing: { chooseRearmAssignment, readyCurrentShip, freeCombatShip, readyShipTried, readyShipRunning, freeShipGiven, chooseDowntimeAssignment, fighterOnly, saveState, saveStateDurable, flushDirectorTableDurable, industryCoolingDown, marketOrderCapacityCoolingDown, emptySaleCoolingDown, upgradeCoolingDown, combatCoolingDown, countProductiveBots, onlineHumanCorporationIDs,
+  _testing: { chooseRearmAssignment, readyCurrentShip, freeCombatShip, readyShipTried, readyShipRunning, freeShipGiven, readyPace, readinessSlot, chooseDowntimeAssignment, fighterOnly, saveState, saveStateDurable, flushDirectorTableDurable, industryCoolingDown, marketOrderCapacityCoolingDown, emptySaleCoolingDown, upgradeCoolingDown, combatCoolingDown, countProductiveBots, onlineHumanCorporationIDs,
     chooseAssignment, chooseMiningAssignment, isFiniteDestinationWork, countBotRosterBySystem, applyRelocationReservations,
     chooseStructureMaintenanceAssignment,
     choosePostCapacityAssignment, findRelocationStation, selectWorkToPause, getCapacityWorkEntries,

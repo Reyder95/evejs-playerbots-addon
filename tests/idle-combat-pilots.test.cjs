@@ -34,11 +34,11 @@ function loadIsolated(filePath, mocks = {}) {
 // ------------------------------------------------------------- director
 
 function loadRearm(context) {
-  const names = ["idleCombatRules", "remember", "readyCurrentShip", "freeCombatShipEnabled", "freeCombatShip", "chooseRearmAssignment"];
+  const names = ["idleCombatRules", "remember", "readinessSlot", "readyCurrentShip", "freeCombatShipEnabled", "freeCombatShip", "chooseRearmAssignment"];
   const code = `const READY_SHIP_RETRY_MS = 30 * 60_000; const FREE_SHIP_RETRY_MS = 60 * 60_000;
-const readyShipTried = new Map(); const readyShipRunning = new Map(); const freeShipGiven = new Map();
+const readyShipTried = new Map(); const readyShipRunning = new Map(); const freeShipGiven = new Map(); const readyPace = { windowAt: 0, used: 0 };
 ${names.map((name) => sliceFrom(director, name)).join("\n")}
-({ chooseRearmAssignment, readyCurrentShip, freeCombatShip, readyShipTried, readyShipRunning, freeShipGiven })`;
+({ chooseRearmAssignment, readyCurrentShip, freeCombatShip, readyShipTried, readyShipRunning, freeShipGiven, readyPace, readinessSlot })`;
   return vm.runInNewContext(code, {
     Number, String, Boolean, Set, Map, Promise, process: { env: {} },
     upgradeCoolingDown: () => false,
@@ -358,4 +358,44 @@ test("the refund waits for the roster to load and can be turned off", async () =
 test("the reaction loop runs the refund on its beat", () => {
   const loop = fs.readFileSync(path.join(root, "playerBotReactionLoop.js"), "utf8");
   assert.match(loop, /require\("\.\/playerBotLossRefundRuntime"\)\.maybeRun\(now\)\.catch/);
+});
+
+// ------------------------------------------------------------- pace (d79)
+
+test("GM outfits and free ships share a server-wide pace of 4 a minute", () => {
+  const gm = loadIsolated(path.join(root, "playerBotGmOutfitRuntime.js"));
+  delete process.env.EVEJS_PLAYER_BOTS_GM_OUTFITS_PER_MINUTE;
+  const t0 = 5e12;
+  assert.equal([1, 2, 3, 4, 5].map(() => gm.takeSlot(t0)).join(), "true,true,true,true,false");
+  assert.equal(gm.haveSlot(t0 + 59_000), false);
+  assert.equal(gm.takeSlot(t0 + 60_000), true, "a new minute");
+  process.env.EVEJS_PLAYER_BOTS_GM_OUTFITS_PER_MINUTE = "0";
+  try { assert.equal(Array.from({ length: 50 }, () => gm.takeSlot(t0 + 60_000)).every(Boolean), true, "0 lifts the limit"); }
+  finally { delete process.env.EVEJS_PLAYER_BOTS_GM_OUTFITS_PER_MINUTE; }
+});
+
+test("a free ship waits when the minute's outfits are used up", () => {
+  let slots = 0;
+  const mods = modules({ simulate: true });
+  const base = mods.require;
+  const loaded = loadRearm({ require: (id) => (id === "./playerBotGmOutfitRuntime" ? { takeSlot: () => (slots -= 1) >= 0 } : base(id)),
+    readSharedCharacterRecord: () => ({}), corpHeadquartersStation: () => 0, getCharacterWallet: () => ({}) });
+  assert.equal(loaded.freeCombatShip(security, "security", enforcer, 60002222, { solarSystemID: 1 }, 1e12), null);
+  assert.equal(loaded.freeShipGiven.size, 0, "not marked: it gets its turn later");
+  slots = 1;
+  assert.equal(loaded.freeCombatShip(security, "security", enforcer, 60002222, { solarSystemID: 1 }, 1e12).kind, "gm-outfit");
+});
+
+test("injector purchases are paced at 6 a minute, and a fit given up lately is not retried", async () => {
+  const mods = modules();
+  const loaded = loadRearm({ require: mods.require, readSharedCharacterRecord: () => ({ stationID: 1 }), corpHeadquartersStation: () => 0, getCharacterWallet: () => ({}) });
+  const ops = { skillBlockedRung: () => enforcer };
+  const reasons = Array.from({ length: 8 }, (_, i) => loaded.readyCurrentShip({ ...security, characterID: 500 + i }, "security", ops, 7e12));
+  assert.equal(reasons.filter(Boolean).length, 6);
+  assert.equal(loaded.readyShipTried.size, 6, "the two over the pace are not marked tried");
+  const given = modules();
+  given.require("./playerBotShipReadinessRuntime").pickable = () => false;
+  const held = loadRearm({ require: given.require, readSharedCharacterRecord: () => ({}), corpHeadquartersStation: () => 0, getCharacterWallet: () => ({}) });
+  assert.equal(held.readyCurrentShip(security, "security", ops, 7e12), "");
+  assert.equal(given.calls.prepare.length, 0);
 });
