@@ -171,7 +171,8 @@ function planFor(bot) {
   if (specialty === "trade") return [...tradeGoals(bot && bot.raceID), ...CORE_GOALS];
   if (specialty === "exploration") {
     const exploration = explorationGoals();
-    return [...exploration.slice(0, 11), ...CORE_GOALS.slice(0, 12), ...exploration.slice(11), ...CORE_GOALS.slice(12)];
+    const starter = require("./playerBotExplorationFits").starterForRace(bot && bot.raceID);
+    return [...starter.requiredSkills, ...exploration.slice(0, 11), ...CORE_GOALS.slice(0, 12), ...exploration.slice(11), ...CORE_GOALS.slice(12)];
   }
   return [...MINING_GOALS, ...CORE_GOALS];
 }
