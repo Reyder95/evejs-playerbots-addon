@@ -128,8 +128,16 @@ the Windows launcher package adds a fourth number for its own releases.
   it isn't at the pickup station.
 - **News coalitions are real alliances.** A coalition that corporations form
   in the news becomes an in-game alliance under the same name, shown on the
-  Alliances page. Pilots near a player know their alliance and its member
-  corporations, and the brain knows each corporation's alliance.
+  Alliances page. Its richest member founds it. Members already in other
+  alliances leave them to join, one corporation every ten minutes, and then
+  wait the usual 24 hours to be accepted. An executor that leaves hands its
+  old alliance to the largest corporation left; an alliance left empty
+  closes. A corporation the news drops from the coalition leaves the
+  alliance too. Only alliances run entirely by bots are touched; player
+  corporations and their alliances never are. Settings > Home > Corporations
+  per news coalition caps its size (12 by default, up to 40). Pilots near a
+  player know their alliance and its member corporations, and the brain
+  knows each corporation's alliance.
 - **Corporation stimulus (optional, off by default).** Settings >
   Corporations: pay a set amount to any bot corporation whose wallet is below
   a floor, at most once per interval (for example 2,000M ISK below 500M ISK,

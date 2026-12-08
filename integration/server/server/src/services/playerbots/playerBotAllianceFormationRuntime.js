@@ -26,6 +26,10 @@ const ALLIANCE_FOUNDING_COST = 1_000_000_000;
 const EMPIRE_CONTROL = 3732;
 const APPLICATION_ACCEPTED = 2;
 const MAX_LOGO_BYTES = 300_000;
+const MASTER_DIVISION = 1000;
+// News coalitions move one corporation between alliances per pass, so the
+// game and the dashboard never churn.
+const COALITION_MOVES_PER_PASS = 1;
 
 // [name, ticker]: famous alliances, federations and coalitions of science
 // fiction. Names already taken in game are skipped.
@@ -75,6 +79,9 @@ const deps = {
   founding: lazy("../corporation/allianceFoundingState"),
   formation: lazy("../corporation/allianceFormationEligibility"),
   images: lazy("../corporation/allianceImageStore"),
+  corpWallet: lazy("../corporation/corpWalletState"),
+  departure: lazy("../corporation/allianceDepartureState"),
+  governance: lazy("../corporation/allianceGovernanceState"),
   store: () => {
     const repo = require("../../gameStore/tableRepository").createTableRepository("service:playerbots", { strict: true });
     return {
@@ -234,7 +241,7 @@ function populationGroups(corps) {
 }
 
 function designFor(corporationID) {
-  return load().designs.find((design) => design.status !== "done-failed" &&
+  return load().designs.find((design) => !["done-failed", "closed"].includes(design.status) &&
     (design.founderCorporationID === corporationID || design.memberCorporationIDs.includes(corporationID))) || null;
 }
 
@@ -292,23 +299,13 @@ function planAutomatic(corps) {
   const mode = allianceMode();
   if (mode === 0) return;
   planFirstAlliance(corps);
-  // Coalitions in the news are real alliances (Luna, 2026-12-07): each one
-  // the story holds becomes an alliance design under the coalition's own
-  // name, ahead of the automatic groups.
-  const newsGroups = [];
-  try {
-    const coalitions = deps.story().coalitionList();
-    for (const [coalitionName, members] of Object.entries(coalitions || {})) {
-      const group = (members || []).map(Number).filter((id) => corps.has(id));
-      if (group.length >= 2) newsGroups.push(Object.assign(group, { coalitionName }));
-    }
-  } catch (_) { /* no story */ }
-  const groups = [...newsGroups, ...(mode === 2 ? populationGroups(corps) : karmaCoalitions(corps))];
+  const groups = mode === 2 ? populationGroups(corps) : karmaCoalitions(corps);
   for (const group of groups) {
     const free = group.filter((id) => !designFor(id));
     const existing = group.map((id) => designFor(id)).find(Boolean) ||
       load().designs.find((design) => design.allianceID && group.some((id) => corps.get(id)?.allianceID === design.allianceID));
     if (existing) {
+      if (existing.source === "news") continue; // news coalitions follow the news only
       for (const id of free) {
         if (!corps.get(id).allianceID && existing.memberCorporationIDs.length + 1 < MAX_CORPS_PER_ALLIANCE &&
             !existing.memberCorporationIDs.includes(id) && existing.founderCorporationID !== id) {
@@ -321,14 +318,14 @@ function planAutomatic(corps) {
     const candidates = free.filter((id) => !corps.get(id).allianceID)
       .sort((left, right) => corps.get(right).members - corps.get(left).members || left - right);
     if (candidates.length < 2) continue;
-    const name = group.coalitionName ? { name: String(group.coalitionName).slice(0, 50), ticker: coalitionTicker(group.coalitionName) } : nextSciFiName();
+    const name = nextSciFiName();
     if (!name) return;
     load().designs.push({
       id: `auto-${Date.now().toString(36)}-${candidates[0]}`,
-      source: group.coalitionName ? "news" : mode === 2 ? "population" : "karma",
+      source: mode === 2 ? "population" : "karma",
       name: name.name,
       ticker: name.ticker,
-      description: group.coalitionName ? "Formed in the news by its member corporations." : mode === 2 ? "Founded by the corporations of one empire." : "Brought together by a common enemy.",
+      description: mode === 2 ? "Founded by the corporations of one empire." : "Brought together by a common enemy.",
       url: "",
       logo: "",
       founderCorporationID: candidates[0],
@@ -339,8 +336,223 @@ function planAutomatic(corps) {
       createdAt: new Date().toISOString(),
     });
     info(`${name.name} [${name.ticker}] planned for corporations ${candidates.join(", ")}.`);
-    require("./playerBotFeatureLog").note("alliances", group.coalitionName ? "news-coalition" : "planned", `${name.name} [${name.ticker}]: ${candidates.length} corporation(s)`);
+    require("./playerBotFeatureLog").note("alliances", "planned", `${name.name} [${name.ticker}]: ${candidates.length} corporation(s)`);
   }
+}
+
+// ------------------------------------------------------------ news coalitions
+//
+// A coalition in the news is a real alliance under its own name (Luna,
+// 2026-12-07). Its bot corporations leave their old alliances, one per pass,
+// and join it; the richest member founds it. An executor that leaves hands
+// its alliance to the largest corporation left; an alliance left empty
+// closes. A corporation the news drops from the coalition leaves the
+// alliance too. Only alliances run entirely by bots are touched: player
+// corporations and their alliances never are.
+
+function coalitionCap() {
+  try {
+    const cap = Math.trunc(Number(deps.settings().coalitionMaxCorps));
+    return cap >= 2 && cap <= 40 ? cap : 12;
+  } catch {
+    return 12;
+  }
+}
+
+function corpBalance(corporationID) {
+  try { return Number(deps.corpWallet().getCorporationWalletBalance(corporationID, MASTER_DIVISION)) || 0; } catch { return 0; }
+}
+
+function allianceMembers(allianceID) {
+  try { return (deps.corporations().getAllianceCorporationIDs(allianceID) || []).map(positive).filter(Boolean); } catch { return null; }
+}
+
+// Every member corporation has a bot CEO on the roster.
+function botOnlyAlliance(allianceID, corps) {
+  const members = allianceMembers(allianceID);
+  return Boolean(members && members.length && members.every((id) => corps.has(id)));
+}
+
+function newsCoalitions() {
+  try { return deps.story().coalitionList() || {}; } catch { return null; }
+}
+
+function newsDesign(coalitionName) {
+  return load().designs.find((design) => design.source === "news" && design.status !== "closed" &&
+    (design.coalitionName || design.name) === coalitionName) || null;
+}
+
+// Keep one design per coalition in step with the news. Returns the bot
+// corporations each coalition claims: corporationID -> design.
+function planCoalitions(corps, coalitions) {
+  const claimed = new Map();
+  const cap = coalitionCap();
+  for (const [coalitionName, members] of Object.entries(coalitions || {})) {
+    const listed = [...new Set((members || []).map(positive).filter(Boolean))];
+    let design = newsDesign(coalitionName);
+    const eligible = listed.filter((id) => {
+      const entry = corps.get(id);
+      if (!entry) return false;
+      return !entry.allianceID || (design && entry.allianceID === design.allianceID) || botOnlyAlliance(entry.allianceID, corps);
+    });
+    if (!design) {
+      if (eligible.length < 2) continue;
+      const ranked = eligible.slice().sort((left, right) => corpBalance(right) - corpBalance(left) ||
+        corps.get(right).members - corps.get(left).members || left - right).slice(0, cap);
+      design = {
+        id: `news-${Date.now().toString(36)}-${ranked[0]}`,
+        source: "news",
+        coalitionName,
+        name: String(coalitionName).slice(0, 50),
+        ticker: coalitionTicker(coalitionName),
+        description: "Formed in the news by its member corporations.",
+        url: "",
+        logo: "",
+        founderCorporationID: ranked[0],
+        memberCorporationIDs: ranked.slice(1),
+        allianceID: 0,
+        status: "founding",
+        note: "",
+        createdAt: new Date().toISOString(),
+      };
+      load().designs.push(design);
+      info(`${design.name} [${design.ticker}] from the news, founded by corporation ${ranked[0]}, with ${ranked.length} corporation(s).`);
+      require("./playerBotFeatureLog").note("alliances", "news-coalition", `${design.name} [${design.ticker}]: ${ranked.length} corporation(s)`);
+    } else {
+      const inNews = new Set(listed);
+      design.memberCorporationIDs = design.memberCorporationIDs.filter((id) => inNews.has(id) && id !== design.founderCorporationID);
+      if (!design.allianceID && !inNews.has(design.founderCorporationID) && design.memberCorporationIDs.length) {
+        // Not founded yet and the founder walked out: the richest member founds it.
+        design.memberCorporationIDs.sort((left, right) => corpBalance(right) - corpBalance(left) || left - right);
+        design.founderCorporationID = design.memberCorporationIDs.shift();
+      }
+      for (const id of eligible) {
+        if (design.memberCorporationIDs.length + 1 >= cap) break;
+        if (id !== design.founderCorporationID && !design.memberCorporationIDs.includes(id)) design.memberCorporationIDs.push(id);
+      }
+    }
+    for (const id of [design.founderCorporationID, ...design.memberCorporationIDs]) if (inNewsOrFounder(listed, id, design)) claimed.set(id, design);
+  }
+  // A claimed corporation is no longer recruited by any other plan.
+  for (const design of load().designs) {
+    if (design.source === "news") continue;
+    design.memberCorporationIDs = design.memberCorporationIDs.filter((id) => !claimed.has(id));
+  }
+  return claimed;
+}
+
+function inNewsOrFounder(listed, id, design) {
+  return listed.includes(id) || (!design.allianceID && id === design.founderCorporationID);
+}
+
+// The largest corporation left becomes executor: every member backs it.
+function handOver(allianceID, corps) {
+  const remaining = allianceMembers(allianceID) || [];
+  if (!remaining.length) {
+    info(`alliance ${allianceID} has no corporations left and closes.`);
+    require("./playerBotFeatureLog").note("alliances", "closed-empty", `alliance ${allianceID}`);
+    return;
+  }
+  const next = remaining.slice().sort((left, right) => ((corps.get(right) || {}).members || 0) - ((corps.get(left) || {}).members || 0) || left - right)[0];
+  let backed = 0;
+  for (const id of remaining) {
+    try {
+      const result = deps.governance().declareExecutorSupport(allianceID, id, next);
+      if (result && result.success) backed += 1;
+    } catch (_) { /* next member */ }
+  }
+  for (const design of load().designs) {
+    if (design.allianceID !== allianceID) continue;
+    design.founderCorporationID = next;
+    design.memberCorporationIDs = design.memberCorporationIDs.filter((id) => id !== next);
+  }
+  info(`corporation ${next} takes over alliance ${allianceID} (${backed}/${remaining.length} members back it).`);
+  require("./playerBotFeatureLog").note("alliances", "executor-handover", `alliance ${allianceID} -> corporation ${next} (${backed}/${remaining.length})`);
+}
+
+async function leaveAlliance(entry, corps, reason) {
+  const allianceID = entry.allianceID;
+  let executor = 0;
+  try { executor = positive((deps.corporations().getAllianceRecord(allianceID) || {}).executorCorporationID); } catch (_) { /* unknown */ }
+  const departure = deps.departure();
+  const prepared = departure.prepareAllianceDeparture({
+    allianceID,
+    corporationID: entry.corporationID,
+    actorCharacterID: positive(entry.ceo && entry.ceo.characterID) || undefined,
+    actorCorporationID: entry.corporationID,
+    mode: "self-leave",
+  });
+  if (!prepared || prepared.success !== true) {
+    require("./playerBotFeatureLog").note("alliances", "leave-refused", `corporation ${entry.corporationID} from ${allianceID}: ${prepared && prepared.errorMsg || "refused"}`, "warn");
+    return false;
+  }
+  const settled = await departure.settleAllianceDeparture(prepared.data.operationID);
+  if (!settled || settled.success !== true) {
+    require("./playerBotFeatureLog").note("alliances", "leave-refused", `corporation ${entry.corporationID} from ${allianceID}: ${settled && settled.errorMsg || "not settled"}`, "warn");
+    return false;
+  }
+  entry.allianceID = 0;
+  info(`corporation ${entry.corporationID} left alliance ${allianceID} ${reason}.`);
+  require("./playerBotFeatureLog").note("alliances", "coalition-move", `corporation ${entry.corporationID} left ${allianceID} ${reason}`);
+  if (executor === entry.corporationID) handOver(allianceID, corps);
+  return true;
+}
+
+function tellMove(corporationID, text) {
+  try {
+    deps.story().record({ kind: "alliance", importance: 1, corporationIDs: [corporationID], text });
+  } catch (_) { /* the news is a bonus */ }
+}
+
+function corpName(corporationID) {
+  return String((corporation(corporationID) || {}).corporationName || `Corporation ${corporationID}`);
+}
+
+function allianceName(allianceID) {
+  try { return String((deps.corporations().getAllianceRecord(allianceID) || {}).allianceName || `alliance ${allianceID}`); } catch { return `alliance ${allianceID}`; }
+}
+
+// One move per pass: first a corporation the news dropped, then founders,
+// then members (only once their coalition's alliance exists).
+async function moveCoalitionCorps(corps, coalitions, claimed) {
+  let moves = 0;
+  for (const design of load().designs) {
+    if (moves >= COALITION_MOVES_PER_PASS) return moves;
+    if (design.source !== "news" || !design.allianceID || design.status === "closed") continue;
+    const listed = new Set((coalitions[design.coalitionName || design.name] || []).map(positive));
+    for (const entry of corps.values()) {
+      if (entry.allianceID !== design.allianceID || listed.has(entry.corporationID)) continue;
+      if (!botOnlyAlliance(design.allianceID, corps)) break;
+      const old = allianceName(design.allianceID);
+      if (await leaveAlliance(entry, corps, `(no longer in ${design.name} in the news)`)) {
+        tellMove(entry.corporationID, `${corpName(entry.corporationID)} has walked out of ${old}.`);
+        moves += 1;
+      }
+      break;
+    }
+    const left = allianceMembers(design.allianceID);
+    if (left && left.length === 0 && !listed.size) {
+      design.status = "closed";
+      info(`${design.name} is gone from the news and its alliance is empty.`);
+    }
+  }
+  const order = [...claimed.entries()].sort(([leftID, left], [rightID, right]) =>
+    (left.founderCorporationID === leftID ? 0 : 1) - (right.founderCorporationID === rightID ? 0 : 1));
+  for (const [corporationID, design] of order) {
+    if (moves >= COALITION_MOVES_PER_PASS) break;
+    const entry = corps.get(corporationID);
+    if (!entry || !entry.allianceID || entry.allianceID === design.allianceID) continue;
+    if (corporationID !== design.founderCorporationID && !design.allianceID) continue;
+    if (!botOnlyAlliance(entry.allianceID, corps)) continue;
+    const old = allianceName(entry.allianceID);
+    if (await leaveAlliance(entry, corps, `to join ${design.name}`)) {
+      tellMove(corporationID, `${corpName(corporationID)} leaves ${old} to stand with ${design.name}.`);
+      moves += 1;
+    } else {
+      break; // try again next pass
+    }
+  }
+  return moves;
 }
 
 function hasSkill(characterID, typeID, level) {
@@ -453,10 +665,16 @@ async function maintain(bots = [], options = {}) {
   lastPassAtMs = now;
   try {
     const corps = botCorporations(Array.isArray(bots) ? bots : []);
+    const coalitions = allianceMode() === 0 ? null : newsCoalitions();
+    const claimed = coalitions ? planCoalitions(corps, coalitions) : new Map();
     planAutomatic(corps);
+    if (coalitions) await moveCoalitionCorps(corps, coalitions, claimed);
     for (const design of load().designs) {
+      if (design.status === "closed") continue;
       if (["done-failed", "formed"].includes(design.status) && design.logoAppliedTo === design.allianceID) continue;
       const founder = corps.get(design.founderCorporationID);
+      // A news coalition is founded fresh once its founder has left its old alliance.
+      if (design.source === "news" && !design.allianceID && founder && founder.allianceID) continue;
       if (!design.allianceID && founder && founder.allianceID) design.allianceID = founder.allianceID;
       if (!design.allianceID) {
         await found(design, corps);
@@ -582,6 +800,8 @@ module.exports = {
     karmaCoalitions,
     populationGroups,
     planAutomatic,
+    planCoalitions,
+    moveCoalitionCorps,
     planFirstAlliance,
     reset() { state = null; lastPassAtMs = 0; running = false; },
   },

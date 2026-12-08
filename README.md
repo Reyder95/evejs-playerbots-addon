@@ -455,6 +455,7 @@ and so on; see [Roster and population](GUIDE.md#roster-and-population)).
 | `STARTING_CAPITAL` | 1,000,000,000 | ISK each new pilot starts with |
 | `TRADER_CAPITAL` | 20,000,000,000 | A trader with less is topped up once to this, for its freighters; `0` turns it off |
 | `ALLIANCE_MODE` | 1 | 0 dashboard alliances only, 1 corporations sharing an enemy ally, 2 each empire bands together at start |
+| `COALITION_MAX_CORPS` | 12 | Most bot corporations a news coalition's alliance takes (2 to 40); members leave old bot alliances one per 10 minutes to join |
 | `RISK_TOLERANCE` | 2 | 0 keeps headquarters miners in high-sec, 1 lets them into low-sec, 2 into null-sec |
 | `BOT_FLEETS` / `MAX_BOT_FLEETS` / `BOT_FLEET_SIZE` | on / 20 / 5 | Bot-led fleets, how many at once, pilots in each |
 | `HOME_RANGE_JUMPS` | 5 | Pilots more jumps than this from their corporation HQ fly home between jobs; `0` turns it off |

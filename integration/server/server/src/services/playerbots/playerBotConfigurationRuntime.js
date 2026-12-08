@@ -106,6 +106,7 @@ function defaults() {
     homeRangeJumps: envInteger("EVEJS_PLAYER_BOTS_HOME_RANGE_JUMPS", 5, 0, 30),
     riskTolerance: envInteger("EVEJS_PLAYER_BOTS_RISK_TOLERANCE", 2, 0, 2),
     allianceMode: envInteger("EVEJS_PLAYER_BOTS_ALLIANCE_MODE", 1, 0, 2),
+    coalitionMaxCorps: envInteger("EVEJS_PLAYER_BOTS_COALITION_MAX_CORPS", 12, 2, 40),
     // Population
     // Below the living floor, the shortfall is filled within this many minutes.
     floorFillMinutes: envInteger("EVEJS_PLAYER_BOTS_FLOOR_FILL_MINUTES", 10, 1, 120),
@@ -206,6 +207,7 @@ const BOUNDS = Object.freeze({
   homeRangeJumps: [0, 30],
   riskTolerance: [0, 2],
   allianceMode: [0, 2],
+  coalitionMaxCorps: [2, 40],
   floorFillMinutes: [1, 120],
   noJobRetrySeconds: [15, 1800],
   humanCorpWorkingMin: [0, 300],

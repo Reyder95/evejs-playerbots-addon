@@ -8,7 +8,7 @@ import { getJSON, postJSON } from "./api.js";
 import { $, esc, toast, pageHead, emptyState, notice } from "./ui.js";
 
 const MODES = ["Off (dashboard plans only)", "Karma: shared enemies ally", "Population: each empire bands together"];
-const STATUS = { founding: ["warn", "Founding"], recruiting: ["warn", "Recruiting"], formed: ["good", "Formed"], "done-failed": ["bad", "Failed"] };
+const STATUS = { founding: ["warn", "Founding"], recruiting: ["warn", "Recruiting"], formed: ["good", "Formed"], "done-failed": ["bad", "Failed"], closed: ["", "Closed"] };
 let data = null;
 let logoDraft = "";
 let editing = "";
