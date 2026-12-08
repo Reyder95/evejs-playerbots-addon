@@ -1316,8 +1316,8 @@
     "server/src/services/playerbots/playerBotQuietTravelRuntime.js": {
       "baseSha256": null,
       "subsystem": "playerbots-core",
-      "sourceSha256": "23996f45fafa5553508f51058fd2b4121e0d933b2434b958f205cb72e59ff2b0",
-      "overlaySha256": "23996f45fafa5553508f51058fd2b4121e0d933b2434b958f205cb72e59ff2b0"
+      "sourceSha256": "2277886a74f7ee56d9256a5dccdcdb5879ba555faf552bc474ea687351ce8f8a",
+      "overlaySha256": "2277886a74f7ee56d9256a5dccdcdb5879ba555faf552bc474ea687351ce8f8a"
     },
     "server/src/services/playerbots/playerBotReactionLoop.js": {
       "baseSha256": null,

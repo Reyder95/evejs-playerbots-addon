@@ -167,13 +167,44 @@ function hasCynoIn(systemID, corporationID, characterID) {
   cynoCache.set(key, { at: Date.now(), yes });
   return yes;
 }
+// Black ops bridges: a pilot in a covert-capable hull is bridged by a
+// corpmate's black ops ship in the same system (8 ly, to a covert cyno).
+const BRIDGEABLE_GROUPS = new Set([834, 830, 833, 898, 963, 1202]); // bombers, covert ops, force recon, black ops, T3 cruisers, blockade runners
+const BRIDGE_RANGE_LY = 8;
+const blackOpsCache = new Map();
+function hasBlackOpsIn(systemID, corporationID, characterID) {
+  const key = `${systemID}:${corporationID}`;
+  const cached = blackOpsCache.get(key);
+  if (cached && Date.now() - cached.at < 5 * 60_000) return cached.yes;
+  let yes = false;
+  try {
+    const space = require("./playerBotSpaceRuntime");
+    const registry = require("../inventory/itemTypeRegistry");
+    for (const other of require("./playerBotRuntime").listBots() || []) {
+      if (positiveID(other.corporationID) !== corporationID || positiveID(other.characterID) === characterID) continue;
+      const session = space.getActorSession(other);
+      if (!session || positiveID(session.solarsystemid2 || session.solarsystemid) !== systemID) continue;
+      const type = registry.resolveItemByTypeID(positiveID(session.shipTypeID)) || {};
+      if (positiveID(type.groupID) === 898) { yes = true; break; }
+    }
+  } catch (_) { yes = false; }
+  if (blackOpsCache.size > 5_000) blackOpsCache.clear();
+  blackOpsCache.set(key, { at: Date.now(), yes });
+  return yes;
+}
+
 // Docked at both ends, a jump is never seen (the pilot leaves one station
 // and is docked at the other), so it is allowed where players are too.
 function planJumpTrip(session, currentID, destinationID, corporationID, characterID, watched, nowMs) {
   let range = 0;
+  let bridged = false;
   try {
     const type = require("../inventory/itemTypeRegistry").resolveItemByTypeID(positiveID(session.shipTypeID)) || {};
     range = JUMP_HULLS[positiveID(type.groupID)] || 0;
+    if (!range && BRIDGEABLE_GROUPS.has(positiveID(type.groupID)) && corporationID && hasBlackOpsIn(currentID, corporationID, characterID)) {
+      range = BRIDGE_RANGE_LY;
+      bridged = true;
+    }
   } catch (_) { range = 0; }
   if (!range || !corporationID) return null;
   let ly = Infinity;
@@ -184,7 +215,7 @@ function planJumpTrip(session, currentID, destinationID, corporationID, characte
   if (!(ly <= range)) return null;
   const dockableID = dockableIn(destinationID, corporationID);
   if (!dockableID || !hasCynoIn(destinationID, corporationID, characterID)) return null;
-  return { systemID: destinationID, dockableID, hops: 1, jump: true, arriveAtMs: nowMs + JUMP_TRIP_MS, path: [currentID, destinationID] };
+  return { systemID: destinationID, dockableID, hops: 1, jump: true, bridged, arriveAtMs: nowMs + JUMP_TRIP_MS, path: [currentID, destinationID] };
 }
 
 // One navigation step. Returns null to let the live route handle it, or a
@@ -201,7 +232,8 @@ function step(bot, task, deps = {}) {
   const nowMs = deps.nowMs || Date.now();
 
   if (quiet) {
-    const stillQuiet = docked && !(quiet.path || []).some((systemID) => watched.has(Number(systemID)));
+    // A jump is made docked at both ends, so players nearby do not cancel it.
+    const stillQuiet = docked && (quiet.jump === true || !(quiet.path || []).some((systemID) => watched.has(Number(systemID))));
     if (!stillQuiet) {
       return { success: true, deferred: true, delayMs: 1000, progress: { quiet: null, stage: "quiet-cancelled" },
         message: `${bot.characterName} will fly the rest of the route: a player is nearby.` };
@@ -244,6 +276,19 @@ function step(bot, task, deps = {}) {
   const routeOptions = typeof space.routeOptionsFor === "function" ? space.routeOptionsFor(bot, corporationID) : {};
   const route = space.findStargateRoute(currentID, destinationID, routeOptions);
   if (!route || !route.success) return null;
+  // A jump ship in space where players can see it docks in its system first
+  // (in plain view), then jumps docked.
+  if (!docked && watched.has(currentID)) {
+    const jumpPlan = planJumpTrip(session, currentID, destinationID, corporationID, positiveID(bot.characterID), watched, nowMs);
+    const hereID = jumpPlan ? dockableIn(currentID, corporationID) : 0;
+    if (hereID && !dronesOut(bot, space) && typeof space.dock === "function") {
+      const result = space.dock(bot, hereID);
+      if (result && result.success) {
+        return { success: true, deferred: true, delayMs: 10_000, progress: { stage: "docking-to-jump" },
+          message: `${bot.characterName} is docking to ${jumpPlan.bridged ? "take a black ops bridge" : "jump to a corporation cyno"}.` };
+      }
+    }
+  }
   const trip = (docked && planJumpTrip(session, currentID, destinationID, corporationID, positiveID(bot.characterID), watched, nowMs)) ||
     planQuietTrip(route.systemIDs, { watched, corporationID, nowMs });
   if (!trip) return null;
@@ -262,7 +307,9 @@ function step(bot, task, deps = {}) {
   return { success: true, deferred: true, delayMs: Math.min(DEFAULTS.recheckMs, trip.arriveAtMs - nowMs),
     progress: { quiet: trip, stage: "quiet-transit" },
     message: trip.jump
-      ? `${bot.characterName} is jumping to a corporation cyno in system ${trip.systemID} (out of sight).`
+      ? trip.bridged
+        ? `${bot.characterName} is bridged by a corporation black ops ship to a covert cyno in system ${trip.systemID}.`
+        : `${bot.characterName} is jumping to a corporation cyno in system ${trip.systemID}.`
       : `${bot.characterName} is travelling to system ${trip.systemID} (${trip.hops} jumps, no players on the route)${docked ? "" : "; left space out of sight"}.` };
 }
 
