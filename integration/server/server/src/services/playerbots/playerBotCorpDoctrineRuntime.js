@@ -136,6 +136,49 @@ function check(rung) {
   return { ok: Boolean(hullTypeID) && !unknown.length, unknown: [...new Set(unknown)] };
 }
 
+// A brain fit keeps its hull and every module, drone and charge that exists;
+// a name that is not in the game data ("Medium Moon Ore Compressor I": there
+// is no medium moon compressor) is left out and listed, so the fit can still
+// be used (Luna, 2026-12-07: no more unknowns on brain fits). A hull that
+// does not exist still makes the fit unusable.
+function leaveOutUnknown(rung) {
+  const leftOut = [];
+  const keep = (names, kind) => (names || []).filter((name) => {
+    if (typeID(name, kind)) return true;
+    leftOut.push(name);
+    return false;
+  });
+  const kept = { ...rung, modules: keep(rung.modules, "module"), drones: keep(rung.drones, "drone"), charges: keep(rung.charges, "charge") };
+  return { rung: kept, leftOut: [...new Set([...(rung.leftOut || []), ...leftOut])] };
+}
+
+// A brain fit checked: names left out, then the game data, a pilot's CPU and
+// powergrid and the style.
+function checkBrainFit(rung, pilot, styles) {
+  const { rung: kept, leftOut } = leaveOutUnknown(rung);
+  const checked = check(kept);
+  let fits = null;
+  if (checked.ok && pilot) {
+    try {
+      fits = deps.fitResources().fitsResources(pilot, { hullTypeID: typeID(kept.hull, "hull"), moduleTypeIDs: kept.modules.map((name) => typeID(name, "module")) }) === true;
+    } catch (_) { fits = null; }
+  }
+  return { ...kept, leftOut, unknown: checked.unknown, fitsCpuPg: fits, matchesStyle: checked.ok ? matchesStyle(styles || [], kept) : null };
+}
+
+// Suggestions stored before names were left out are brought up to date once.
+function refreshSuggestion(corporationID, role, suggestion) {
+  if (!suggestion || suggestion.status !== "ready" || !Array.isArray(suggestion.fits)) return suggestion;
+  if (!suggestion.fits.some((fit) => (fit.unknown || []).length)) return suggestion;
+  const pilot = pilotOf(corporationID, role);
+  suggestion.fits = suggestion.fits.map((fit) => {
+    const next = checkBrainFit(fit, pilot, suggestion.styles);
+    if (next.fitsCpuPg == null && fit.fitsCpuPg != null && !next.unknown.length) next.fitsCpuPg = fit.fitsCpuPg;
+    return next;
+  });
+  return suggestion;
+}
+
 function clean(rung, source) {
   const list = (value, kind) => (Array.isArray(value) ? value : []).map((entry) => plainName(entry, kind)).filter(Boolean).slice(0, MAX_MODULES);
   return {
@@ -507,14 +550,7 @@ function suggest(corporationID, role, options = {}) {
       const fits = (answer && Array.isArray(answer.fits) ? answer.fits : []).slice(0, 3).map((fit) => {
         const charges = (Array.isArray(fit.charges) ? fit.charges : []).flatMap((name) => Array(4).fill(name));
         const rung = clean({ name: fit.name, hull: fit.hull, modules: fit.modules, drones: fit.drones, charges, minBalance: Number(fit.minBalanceM || 0) * 1_000_000 }, "brain");
-        const checked = check(rung);
-        let fits = null;
-        if (checked.ok) {
-          try {
-            fits = deps.fitResources().fitsResources(pilot, { hullTypeID: typeID(rung.hull, "hull"), moduleTypeIDs: rung.modules.map((name) => typeID(name, "module")) }) === true;
-          } catch (_) { fits = null; }
-        }
-        return { ...rung, unknown: checked.unknown, fitsCpuPg: fits, matchesStyle: checked.ok ? matchesStyle(styles, rung) : null };
+        return checkBrainFit(rung, pilot, styles);
       });
       all.suggestions[key] = fits.length
         ? { status: "ready", at: Date.now(), fits, request, styles, note: String((answer && answer.note) || "").slice(0, 300) }
@@ -562,14 +598,11 @@ function acceptSuggestion(corporationID, role, indexes = null, replace = false) 
   const key = `${positive(corporationID)}:${role}`;
   const suggestion = load().suggestions[key];
   if (!suggestion || suggestion.status !== "ready") return { success: false, message: "No suggestion to accept." };
-  // Names are checked again: a fit marked unknown earlier may resolve now.
-  for (const fit of suggestion.fits) {
-    if (!fit.unknown.length) continue;
-    const checked = check(fit);
-    fit.unknown = checked.unknown;
-    if (checked.ok && fit.matchesStyle == null) fit.matchesStyle = matchesStyle(suggestion.styles || [], fit);
-  }
-  const chosen = suggestion.fits.filter((fit, index) => (!indexes || indexes.includes(index)) && !fit.unknown.length && fit.fitsCpuPg !== false && fit.matchesStyle !== false);
+  // Names are checked again: a fit marked unknown earlier may resolve now,
+  // and names not in the game are left out.
+  refreshSuggestion(positive(corporationID), role, suggestion);
+  const chosen = suggestion.fits.filter((fit, index) => (!indexes || indexes.includes(index)) && !fit.unknown.length && fit.fitsCpuPg !== false && fit.matchesStyle !== false)
+    .map(({ unknown, leftOut, fitsCpuPg, matchesStyle: styled, ...rung }) => rung);
   if (!chosen.length) return { success: false, message: "None of the suggested fits can be used (unknown items, over CPU/powergrid, or not the style asked for)." };
   const base = replace ? [] : (corpRow(corporationID).roles[role] || []);
   if (replace) setReplace(corporationID, role, true);
@@ -599,7 +632,7 @@ function describe(corporationID) {
         name: String(rung.name || ""), hull: typeName(rung.hullTypeID), modules: (rung.moduleTypeIDs || []).map(typeName), minBalance: Number(rung.minBalance) || 0,
       }));
     } catch (_) { usual = []; }
-    const suggestion = (load().suggestions || {})[`${corp}:${role}`] || null;
+    const suggestion = refreshSuggestion(corp, role, (load().suggestions || {})[`${corp}:${role}`] || null);
     const styles = stylesFor(corp, role);
     let styleWords = "";
     try { styleWords = styles.length ? deps.styles().describeList(styles) : ""; } catch (_) { styleWords = ""; }
@@ -634,4 +667,4 @@ function command(body = {}) {
   }
 }
 
-module.exports = { ROLES, ladderFor, describe, command, parseFit, _testing: { deps, check, clean, load, parseRequest, matchesStyle, familyOf, fitReference, kindOf, reset() { state = null; repository = null; resolvedCache.clear(); queues.clear(); referenceCache.clear(); } } };
+module.exports = { ROLES, ladderFor, describe, command, parseFit, _testing: { deps, check, clean, leaveOutUnknown, checkBrainFit, refreshSuggestion, load, parseRequest, matchesStyle, familyOf, fitReference, kindOf, reset() { state = null; repository = null; resolvedCache.clear(); queues.clear(); referenceCache.clear(); } } };

@@ -39,7 +39,10 @@ the Windows launcher package adds a fourth number for its own releases.
   another station now goes to fetch it instead of waiting docked.
 - **Fixed: brain fits with names like "Porpoise (Industrial Command Ship)"**
   were marked unknown. The group in brackets is dropped, and the brain is told
-  to write plain names from its list only.
+  to write plain names from its list only. An item the brain makes up (such as
+  "Medium Moon Ore Compressor I", which doesn't exist) is left out of the fit
+  and listed beside it, so the fit can still be added; only a made-up hull
+  makes a fit unusable.
 - **Bots no longer post web links** (EVE Who and the like), and a rat
   shooting a miner is called a rat, not the corporation's enemy.
 - **Conversations in Local.** Bots near a player talk one line at a time,

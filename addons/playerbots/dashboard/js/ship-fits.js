@@ -69,7 +69,8 @@ function suggestionHtml(entry) {
     <div class="panel-body"><table class="table"><thead><tr><th></th><th>Hull</th><th>Fit</th><th class="num">Wallet</th><th>Check</th></tr></thead><tbody>
     ${s.fits.map((fit, index) => {
       const ok = !fit.unknown.length && fit.fitsCpuPg !== false && fit.matchesStyle !== false;
-      const check = fit.unknown.length ? `Unknown: ${fit.unknown.join(", ")}` : fit.fitsCpuPg === false ? "Over CPU or powergrid" : fit.matchesStyle === false ? "Not the style asked for" : fit.fitsCpuPg === true ? "Fits" : "Not checked";
+      const base = fit.unknown.length ? `Unknown ship: ${fit.unknown.join(", ")}` : fit.fitsCpuPg === false ? "Over CPU or powergrid" : fit.matchesStyle === false ? "Not the style asked for" : fit.fitsCpuPg === true ? "Fits" : "Not checked";
+      const check = (fit.leftOut || []).length ? `${base} (left out, not in the game: ${fit.leftOut.join(", ")})` : base;
       return `<tr><td><input type="checkbox" data-pick="${index}"${ok ? " checked" : " disabled"} aria-label="Use this fit"></td><td><strong>${esc(fit.hull)}</strong><span class="sub">${esc(fit.name)}</span></td><td class="small">${esc(fitText(fit))}</td><td class="num">${fit.minBalance ? isk(fit.minBalance) : "—"}</td><td><span class="state ${ok ? "good" : "bad"}">${esc(check)}</span></td></tr>`;
     }).join("")}</tbody></table>
     <div class="toolbar mt-10"><button type="button" class="btn primary" data-fit="accept">${icon("check")}<span>Add the ticked fits</span></button><button type="button" class="btn" data-fit="replace">${icon("refresh")}<span>Replace the ladder with them</span></button><button type="button" class="btn ghost" data-fit="reroll">${icon("brain")}<span>Reroll</span></button><button type="button" class="btn ghost" data-fit="dismiss">Dismiss</button></div></div></div>`;

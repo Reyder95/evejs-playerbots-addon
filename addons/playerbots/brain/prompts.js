@@ -271,7 +271,7 @@ function referenceLines(reference) {
   if (fits.length) lines.push(`Fits pilots already fly for this role (use them as a guide):\n${fits.map((fit) => `- ${fit.hull}: ${fit.modules.join(", ")}${fit.drones && fit.drones.length ? `; drones ${fit.drones.join(", ")}` : ""}`).join("\n")}`);
   if ((reference.hulls || []).length) lines.push(`Hulls you may use (exact names, group in brackets; write the name without the bracket): ${reference.hulls.slice(0, 40).join("; ")}.`);
   if ((reference.items || []).length) lines.push(`Modules, drones and charges you may use (exact names, group in brackets; write the name without the bracket; use only names on this list): ${reference.items.slice(0, 90).join("; ")}.`);
-  if (lines.length) lines.push("Use only names from these lists (or from the fits above) where you can: anything else may not exist in this game.");
+  if (lines.length) lines.push("Use only names from these lists (or from the fits above): anything else does not exist in this game. Do not make up a size or variant that is not listed (if only a Large version is listed, there is no Medium one). An item that is not listed is left out of the fit.");
   return lines.join("\n");
 }
 

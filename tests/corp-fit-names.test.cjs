@@ -38,3 +38,30 @@ test("a name with the group in brackets resolves to the plain type and is stored
   assert.deepEqual(doctrine._testing.check({ hull: "Porpoise (Industrial Command Ship)", modules: ["Mining Foreman Burst I"] }).unknown, []);
   d.registry = saved;
 });
+
+test("a brain fit leaves out names that are not in the game and stays usable; a stored suggestion is brought up to date", () => {
+  const d = doctrine._testing.deps;
+  const saved = { registry: d.registry, fitResources: d.fitResources, playerBots: d.playerBots };
+  d.registry = () => ({
+    resolveItemByName: (name) => (TYPES[name] ? { success: true, match: TYPES[name] } : { success: false }),
+    listExactItemMatchesByName: (name) => (TYPES[name] ? [TYPES[name]] : []),
+    resolveItemByTypeID: () => null,
+  });
+  d.fitResources = () => ({ fitsResources: () => true });
+  d.playerBots = () => ({ listBots: () => [{ characterID: 1, corporationID: 9, specialty: "mining" }] });
+  doctrine._testing.reset();
+  try {
+    const fit = doctrine._testing.checkBrainFit({ hull: "Porpoise", modules: ["Mining Foreman Burst I", "Medium Moon Ore Compressor I"], drones: ["Hobgoblin II"], charges: [] }, { characterID: 1 }, []);
+    assert.deepEqual(fit.modules, ["Mining Foreman Burst I"]);
+    assert.deepEqual(fit.leftOut, ["Medium Moon Ore Compressor I"]);
+    assert.deepEqual(fit.unknown, []);
+    assert.equal(fit.fitsCpuPg, true);
+    // An invented hull still makes the fit unusable.
+    assert.deepEqual(doctrine._testing.checkBrainFit({ hull: "Porpoise Navy Issue", modules: [], drones: [], charges: [] }, { characterID: 1 }, []).unknown, ["Porpoise Navy Issue"]);
+    const old = { status: "ready", styles: [], fits: [{ hull: "Porpoise", modules: ["Medium Moon Ore Compressor I", "Mining Foreman Burst I"], drones: [], charges: [], unknown: ["Medium Moon Ore Compressor I"], fitsCpuPg: null, matchesStyle: null }] };
+    const fresh = doctrine._testing.refreshSuggestion(9, "mining-command", old);
+    assert.deepEqual(fresh.fits[0].unknown, []);
+    assert.deepEqual(fresh.fits[0].modules, ["Mining Foreman Burst I"]);
+    assert.deepEqual(fresh.fits[0].leftOut, ["Medium Moon Ore Compressor I"]);
+  } finally { Object.assign(d, saved); }
+});

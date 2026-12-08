@@ -686,8 +686,8 @@
     "server/src/services/playerbots/playerBotCorpDoctrineRuntime.js": {
       "baseSha256": null,
       "subsystem": "playerbots-core",
-      "sourceSha256": "c46591b4681ab712fdff1ccec5547a8a541835251186d9d65bc026c6ef1212df",
-      "overlaySha256": "c46591b4681ab712fdff1ccec5547a8a541835251186d9d65bc026c6ef1212df"
+      "sourceSha256": "e3664077f8fe4e1ef80cb5be2cb2054b6a9df1fbd71427e156d3e53f9992eb31",
+      "overlaySha256": "e3664077f8fe4e1ef80cb5be2cb2054b6a9df1fbd71427e156d3e53f9992eb31"
     },
     "server/src/services/playerbots/playerBotCorpEconomyRuntime.js": {
       "baseSha256": null,
@@ -1761,7 +1761,7 @@
     "addons/playerbots/brain/index.js": "171fc9e7aac083d9793f6ce8a7bd4cc92c333f71391fb6931755113d87e3373f",
     "addons/playerbots/brain/life.js": "8d94936d98cf37bf72be949b7371093ced6ddbd1789f9d5c1c9d2415495e22cd",
     "addons/playerbots/brain/memory.js": "b91d699be6d0de11c9477615ba6a35677606600685bc6d72d45ba445abe8a50d",
-    "addons/playerbots/brain/prompts.js": "c0729467a23e43295852110e751086f599e0cc6ca34dfe947824a4a6710c1eeb",
+    "addons/playerbots/brain/prompts.js": "b9959340f144bf45aae445d62c2463db8e2e6c2efc2e4d8565bea0109740537e",
     "addons/playerbots/brain/providers.js": "327eff22098eb573c412c6ec73d465deeb1dd498b9941c4a36fb21b19611a216",
     "addons/playerbots/compose.override.yaml": "5e53425af497f9234b2f7d597b294c515a795fd2f6f7280e7b7e014d0ca7dac0",
     "addons/playerbots/dashboard/favicon.svg": "87ae4cb756791688a6df31e27db6d30b01930f6f87748f79a25f5d65c8986252",
@@ -1778,7 +1778,7 @@
     "addons/playerbots/dashboard/js/prefs.js": "540a78a47bad7aa51d2313fc18921fbce6d3ded48862876a565e5b54b389e50e",
     "addons/playerbots/dashboard/js/rail.js": "2e2bd30c62ad11fa5e7b126fb2d3c3ba1a42d1cb9309b9012bfa12f29666939e",
     "addons/playerbots/dashboard/js/roster.js": "9127557c6c86036538ca0876aba758de386945736d71cc366b51f72c028120b7",
-    "addons/playerbots/dashboard/js/ship-fits.js": "f3e691d62358dc09016eb9b64ab9c1e16d9a51883630c20145cf3151aca956c7",
+    "addons/playerbots/dashboard/js/ship-fits.js": "ea95c74defd5b6af0f08d1bded34fa95711019a34a71972966391c550dd6c341",
     "addons/playerbots/dashboard/js/ui.js": "f9dd561f4d344cc80fc3dfe879bb5fe967d4d463de02d2d4f5abc00a34940ffb",
     "addons/playerbots/dashboard/js/view-activity.js": "2ce4f275298042741214b005079cf6d4146b12c44bf4142aaebe5aebda463194",
     "addons/playerbots/dashboard/js/view-alliances.js": "59b1cee29dff214b156ea6928b1509511aa4b946ace35bc23b1ea5cd0e36bee8",
