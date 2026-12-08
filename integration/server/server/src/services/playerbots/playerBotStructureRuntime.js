@@ -290,15 +290,41 @@ function findAutonomousPurchasePlan(bot) {
   return plan;
 }
 
+const MARKET_STRUCTURE_TYPE_ID = 35833; // Fortizar
+const MARKET_STRUCTURE_MEMBERS = 150;
+// A big bot corporation with a market of its own (far from a hub) and no
+// structure that can hold a market hub yet.
+function needsMarketStructure(corporationID) {
+  try {
+    const market = require("./playerBotCorpMarketRuntime");
+    if (!market.enabled() || !market.marketFor(corporationID)) return false;
+    const members = require("./playerBotRuntime").listBots().filter((candidate) => Number(candidate.corporationID) === corporationID).length;
+    if (members < MARKET_STRUCTURE_MEMBERS) return false;
+    const constants = require("../structure/structureConstants");
+    return !readStructuresForPlanning().some((structure) => {
+      if (Number(structure && (structure.ownerCorpID || structure.ownerID)) !== corporationID || structure.destroyedAt || structure.unanchoring) return false;
+      const type = require("../structure/structureState").getStructureTypeByID(structure.typeID);
+      return constants.getAllowedServicesForStructureType(structure.typeID, type && type.structureFamily).map(Number)
+        .includes(Number(constants.STRUCTURE_SERVICE_ID.MARKET));
+    });
+  } catch (_) { return false; }
+}
+
 function buildAutonomousPurchasePlan(bot) {
   if (!isStructureManager(bot)) return null;
   const corporationID = positiveID(readCharacterRecord(bot.characterID).corporationID || bot.corporationID);
   if (!corporationID) return null;
   const engineering = !isMissingCorporationHeadquarters(bot) && needsEngineeringComplex(bot);
-  const typeID = engineering ? require("./playerBotEngineeringRuntime").RAITARU_TYPE_ID : positiveID(
-    AUTONOMOUS_STRUCTURE_TYPE_BY_SPECIALTY[String(bot.specialty || "").toLowerCase()] ||
-      DEFAULT_HEADQUARTERS_STRUCTURE_TYPE_ID,
-  );
+  // Corporation markets phase 4 (Luna, 2026-12-07): a big corporation far
+  // from a trade hub puts up a Fortizar for its market hub (an Astrahus cannot
+  // hold one), once its headquarters exists.
+  const marketStructure = !engineering && !isMissingCorporationHeadquarters(bot) && needsMarketStructure(corporationID);
+  const typeID = engineering ? require("./playerBotEngineeringRuntime").RAITARU_TYPE_ID
+    : marketStructure ? MARKET_STRUCTURE_TYPE_ID
+    : positiveID(
+      AUTONOMOUS_STRUCTURE_TYPE_BY_SPECIALTY[String(bot.specialty || "").toLowerCase()] ||
+        DEFAULT_HEADQUARTERS_STRUCTURE_TYPE_ID,
+    );
   const type = getStructureType(typeID);
   if (!type || type.dockable !== true) return null;
   const packageNeeds = getStructureProcurementNeeds(typeID, type);
@@ -311,7 +337,7 @@ function buildAutonomousPurchasePlan(bot) {
   const existingStructure = readStructuresForPlanning().some((structure) =>
     Number(structure && (structure.ownerCorpID || structure.ownerID)) === corporationID &&
     !structure.destroyedAt && !structure.unanchoring);
-  if (existingStructure && !engineering) return null;
+  if (existingStructure && !engineering && !marketStructure) return null;
 
   const operations = require("./playerBotOperationRuntime");
   const reserved = require("./playerBotOperationRecords").listReadOnlyOperations(require("./playerBotOperationRuntime")).some((operation) =>
@@ -330,9 +356,10 @@ function buildAutonomousPurchasePlan(bot) {
   );
   if (corporationHasPackage) return null;
 
-  // The engineering complex goes up in the headquarters system.
+  // The engineering complex and the market Fortizar go up in the
+  // headquarters system.
   let objective = null;
-  if (engineering) {
+  if (engineering || marketStructure) {
     const hqStationID = require("./playerBotEngineeringRuntime").headquartersStationID(corporationID);
     const hq = hqStationID ? worldData.getStationByID(hqStationID) || worldData.getStructureByID(hqStationID) : null;
     const systemID = positiveID(hq && hq.solarSystemID);

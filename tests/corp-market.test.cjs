@@ -97,3 +97,23 @@ test("a restock run is due after six hours; short goods are bought at the hub wi
   assert.match(out.finished, /Corporation market at 60000001/);
   assert.equal(market.buysAt(bot, [1230]), 60000001, "miners sell Veldspar at home");
 });
+
+test("a corporation without its own open market uses its alliance's nearest one", async () => {
+  setup({ security: 0.2, jumps: 4 });
+  const d = market._testing.deps;
+  d.now = () => Date.now();
+  d.corporations = () => ({
+    getCorporationRecord: (id) => ({ stationID: id === 20 ? 60000020 : 60000001, allianceID: 77 }),
+    getAllianceCorporationIDs: () => [10, 20],
+  });
+  d.world = () => ({ getStationByID: (id) => ({ solarSystemID: id === 60000020 ? 30000020 : id === 60000001 ? 30000001 : 30000142 }), getSolarSystemByID: () => ({ security: 0.2 }) });
+  d.operations = () => ({ roleLadder: () => [], getUpgradePackageNeeds: () => [] });
+  d.itemStore = () => ({ ITEM_FLAGS: { HANGAR: 4 }, grantItemsToOwnerLocation: () => ({ success: true }) });
+  d.inventory = () => ({ listHangar: () => [] });
+  d.trade = () => ({ listSellOrder: async () => ({ success: true }) });
+  const kit = { travelToStation: async () => null, save() {}, record() {}, finish: (op, m) => ({ finished: m }) };
+  const op = { stage: "to-home", corporationID: 10 };
+  let out = await market.advance(op, { characterID: 1, characterName: "Ana", corporationID: 10 }, kit);
+  while (out && out.delayMs) out = await market.advance(op, { characterID: 1, characterName: "Ana", corporationID: 10 }, kit);
+  assert.equal(market.stationFor({ characterID: 5, corporationID: 20 }), 60000001, "corporation 20 buys at corporation 10's market");
+});

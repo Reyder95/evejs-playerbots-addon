@@ -56,6 +56,13 @@ the Windows launcher package adds a fourth number for its own releases.
   and lists it at the hub price plus 5% and half a percent a jump (15% at
   most). Its pilots buy upgrades and industry materials there before flying
   to a hub. `EVEJS_PLAYER_BOTS_CORP_MARKETS=0` turns it off.
+- **Market structures and alliance markets (phase 4).** A far-off bot
+  corporation of 150 pilots or more puts up a Fortizar in its headquarters
+  system for a market hub (an Astrahus cannot hold one). Once its market
+  service is online, the corporation's market moves there and the next
+  restock fills it. A corporation without an open market of its own uses its
+  alliance's nearest one within 10 jumps. Structures under attack are
+  defended as before (playerBotStructureDefenseRuntime).
 - **Ansiblex networks (phase 3).** A bot alliance holding sovereignty links
   its hub systems with Ansiblex Jump Bridges, a pair at a time: two systems
   within 5 light years that are at least 3 gate jumps apart, the pair that

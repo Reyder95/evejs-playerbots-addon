@@ -100,7 +100,12 @@ function marketFor(corporationID) {
         const hubs = Object.values(deps.economy().REGIONAL_HUB_STATION_IDS || {})
           .map((id) => positive((deps.world().getStationByID(id) || {}).solarSystemID)).filter(Boolean);
         const jumps = Math.min(...hubs.map((hub) => deps.home().jumpsBetween(systemID, hub)), Infinity);
-        if (Number(system.security) < 0.45 || jumps > HUB_JUMPS) value = { stationID, systemID, jumps: Number.isFinite(jumps) ? jumps : 99 };
+        if (Number(system.security) < 0.45 || jumps > HUB_JUMPS) {
+          // Phase 4: its own structure with an online market hub, when it
+          // has one, is the market.
+          const structureID = marketStructureOf(corp);
+          value = { stationID: structureID || stationID, systemID, jumps: Number.isFinite(jumps) ? jumps : 99, structure: Boolean(structureID) };
+        }
       }
     }
   } catch (_) { value = null; }
@@ -109,11 +114,49 @@ function marketFor(corporationID) {
   return value;
 }
 
+// The corporation's own structure with an online market service, or 0.
+function marketStructureOf(corporationID) {
+  try {
+    const structureState = require("../structure/structureState");
+    const constants = require("../structure/structureConstants");
+    const owned = structureState.listOwnedStructures(corporationID, { refresh: false }) || [];
+    const market = owned.find((structure) => structure && !structure.destroyedAt && !structure.unanchoring &&
+      Number(structure.serviceStates && structure.serviceStates[constants.STRUCTURE_SERVICE_ID.MARKET]) === Number(constants.STRUCTURE_SERVICE_STATE.ONLINE));
+    return positive(market && (market.structureID || market.itemID));
+  } catch (_) { return 0; }
+}
+
 // The home market station a pilot should buy at first, or 0.
 function stationFor(bot) {
   const market = marketFor(bot && bot.corporationID);
   const entry = market ? load().corps[String(positive(bot.corporationID))] : null;
-  return entry && entry.listedAt ? market.stationID : 0;
+  if (entry && entry.listedAt && positive(entry.stationID) === market.stationID) return market.stationID;
+  return allianceMarketFor(bot);
+}
+
+// Alliance markets (phase 4): a pilot whose corporation has no open market
+// uses the nearest open market of its alliance within ALLIANCE_JUMPS.
+const ALLIANCE_JUMPS = 10;
+function allianceMarketFor(bot) {
+  try {
+    const corp = positive(bot && bot.corporationID);
+    const corps = deps.corporations();
+    const allianceID = positive((corps.getCorporationRecord(corp) || {}).allianceID);
+    if (!allianceID) return 0;
+    const home = positive((corps.getCorporationRecord(corp) || {}).stationID);
+    const homeSystem = positive((deps.world().getStationByID(home) || {}).solarSystemID);
+    let best = 0;
+    let bestJumps = ALLIANCE_JUMPS + 1;
+    for (const memberID of corps.getAllianceCorporationIDs(allianceID) || []) {
+      const entry = load().corps[String(positive(memberID))];
+      if (!entry || !entry.listedAt || positive(memberID) === corp) continue;
+      const market = marketFor(memberID);
+      if (!market || positive(entry.stationID) !== market.stationID) continue;
+      const jumps = homeSystem ? deps.home().jumpsBetween(homeSystem, market.systemID) : Infinity;
+      if (jumps < bestJumps) { best = market.stationID; bestJumps = jumps; }
+    }
+    return best;
+  } catch (_) { return 0; }
 }
 
 // Whether the home market has the whole package (typeID/quantity needs).
@@ -170,9 +213,11 @@ function planFor(bot) {
   const market = marketFor(corp);
   if (!market) return null;
   const entry = load().corps[String(corp)];
-  // Opened already: a restock run (phase 2) when it is due.
+  // Opened already: a restock run (phase 2) when it is due, or at once when
+  // the market moved to the corporation's market structure (phase 4).
   const restock = Boolean(entry && entry.seededAt);
-  if (restock && (!entry.listedAt || deps.now() - Math.max(Number(entry.restockAt) || 0, Number(entry.listedAt) || 0) < RESTOCK_MS)) return null;
+  const moved = restock && positive(entry.stationID) !== market.stationID;
+  if (restock && !moved && (!entry.listedAt || deps.now() - Math.max(Number(entry.restockAt) || 0, Number(entry.listedAt) || 0) < RESTOCK_MS)) return null;
   const keeper = keeperOf(corp);
   if (keeper && keeper !== positive(bot.characterID)) return null;
   keepers.set(corp, { characterID: positive(bot.characterID), until: deps.now() + KEEPER_MS });
@@ -238,6 +283,14 @@ async function advance(operation, bot, kit) {
   const stationID = market.stationID;
   const all = load();
   const entry = all.corps[String(corp)] ||= { stationID };
+  if (positive(entry.stationID) !== stationID) {
+    // The market moved (to the corporation's market structure): the old
+    // shelves stay as they are; the restock fills the new ones.
+    entry.stationID = stationID;
+    entry.bids = {};
+    entry.movedAt = deps.now();
+    save();
+  }
   if (operation.stage === "to-home") {
     const step = await kit.travelToStation(operation, bot, stationID);
     if (step) return step;
