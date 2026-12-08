@@ -767,7 +767,7 @@ function createPlayerBotDashboardRuntime(options = {}) {
       const tasksForBot = taskSummary.byCharacter && taskSummary.byCharacter[String(characterID)];
       const classified = activityState.classifyBotActivity({
         bot,
-        connected: onlineBotIDs.has(characterID),
+        connected: require("./playerBotSpaceRuntime").isShownOnline(characterID),
         activeWork: activeWorkByCharacter.get(characterID) || null,
         queuedWork: queuedColonyByCharacter.get(characterID) || null,
         tasks: Array.isArray(tasksForBot) ? tasksForBot : [],
@@ -1005,7 +1005,7 @@ function createPlayerBotDashboardRuntime(options = {}) {
     const location = botLocation(bot, character, presence);
     const corporationID = positiveInteger(bot.corporationID);
     const corp = corporationLabel(corporationID);
-    const classified = activityByCharacter.get(characterID) || activityState.classifyBotActivity({ bot, connected: Boolean(presence.connected) });
+    const classified = activityByCharacter.get(characterID) || activityState.classifyBotActivity({ bot, connected: require("./playerBotSpaceRuntime").isShownOnline(characterID) });
     const shipTypeID = positiveInteger(character.shipTypeID);
     return {
       characterID,

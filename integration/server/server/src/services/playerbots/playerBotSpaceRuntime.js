@@ -568,6 +568,10 @@ function syncListedPresence(bots) {
         if (!normalizePositiveID(record.stationID || record.structureID)) continue;
         const systemID = normalizePositiveID(record.solarSystemID);
         if (!area.own.has(systemID)) continue;
+        if (!isShownOnline(id)) continue;
+        let operation = null;
+        try { operation = require("./playerBotOperationRuntime").peekOperation(id); } catch (_) { operation = null }
+        if (operation && sight().onPaperInSpace(operation)) continue;
         const roomName = rules.getLocalChatRoomNameForSolarSystemID(systemID);
         if (!roomName || rules.isSuppressedLocalChatRoomName(roomName)) continue;
         // Delayed Local lists a pilot once it has spoken there, as players.
@@ -625,6 +629,7 @@ function buildDockedGuestIndex(bots) {
     const structureID = normalizePositiveID(record.structureID);
     const key = structureID ? `structure:${structureID}` : stationID ? `station:${stationID}` : "";
     if (!key) continue;
+    if (!isDhownOnline(id)) continue;
     if (!byLocation.has(key)) byLocation.set(key, []);
     byLocation.get(key).push(guestOf(id, record));
   }
