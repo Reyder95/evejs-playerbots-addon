@@ -1463,8 +1463,12 @@ async function procure(operation, bot, kit, plan) {
   if (!operation.procureStationID) {
     const first = items[0];
     let stationID = plan.hubStationID;
-    const local = await deps.trade().readQuote(bot.characterName, first.typeID).catch(() => null);
-    if (!(dockedAt === plan.hubStationID && local && local.success && local.bestAsk)) {
+    // The corporation's own market at home first, when it has the goods.
+    let home = 0;
+    try { home = require("./playerBotCorpMarketRuntime").stocks(bot, items.map((item) => ({ typeID: item.typeID, quantity: item.quantity }))); } catch (_) { home = 0; }
+    const local = home ? null : await deps.trade().readQuote(bot.characterName, first.typeID).catch(() => null);
+    if (home) stationID = home;
+    else if (!(dockedAt === plan.hubStationID && local && local.success && local.bestAsk)) {
       const regional = await deps.trade().readBestAskOutsideJita(bot.characterName, first.typeID).catch(() => null);
       stationID = regional && regional.success && regional.bestAsk ? positive(regional.bestAsk.stationID)
         : positive(deps.economy().findBestJitaSeedStation([{ typeID: first.typeID, units: first.quantity }])) ||

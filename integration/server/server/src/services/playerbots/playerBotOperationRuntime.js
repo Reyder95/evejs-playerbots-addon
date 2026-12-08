@@ -3305,6 +3305,11 @@ function findCapsuleRecoveryStation(bot, rung) {
 function findUpgradeMarketStation(bot, rungOrOperation) {
   const needs = getUpgradePackageNeeds(rungOrOperation);
   if (!needs.length) return hubStationFor(bot);
+  // The corporation's own market at home first, when it has the whole fit.
+  try {
+    const home = require("./playerBotCorpMarketRuntime").stocks(bot, needs);
+    if (home) return home;
+  } catch (_) { /* the hubs */ }
   const economy = require("./playerBotEconomyRuntime");
   const candidates = economy.findSellStationsForPackage(needs);
   if (!candidates.length) return hubStationFor(bot);
@@ -6424,6 +6429,15 @@ const HANDLERS = {
     block,
     finish,
   }),
+  // A far-off corporation's market at its headquarters station
+  // (playerBotCorpMarketRuntime).
+  "corp-market": (operation, bot) => require("./playerBotCorpMarketRuntime").advance(operation, bot, {
+    travelToStation: (current, actor, stationID) => travelToStation(current, actor, stationID),
+    record,
+    save: saveOperation,
+    block,
+    finish,
+  }),
   // Sovereignty Hubs for claimed systems (playerBotSovHubRuntime).
   "sov-hub": (operation, bot) => require("./playerBotSovHubRuntime").advanceSupply(operation, bot, {
     space: getSpace(),
@@ -7013,6 +7027,19 @@ function startCapital(botQuery, systemID, purpose, capitalKind) {
   record(operation, `Capital ${capitalKind} committed to ${purpose} in ${systemID}.`);
   saveOperation(operation);
   return { success: true, operation };
+}
+
+// A trade pilot opens its far-off corporation's market at home
+// (playerBotCorpMarketRuntime).
+function startCorpMarket(botQuery, stationID) {
+  const bot = getPlayerBots().resolveBot(botQuery);
+  const refusal = assertCanStart(bot);
+  if (refusal) return { success: false, message: refusal };
+  const operation = baseOperation("corp-market", bot, { stage: "to-home", marketStationID: normalizePositiveInteger(stationID),
+    corporationID: Number(bot.corporationID) || 0, autonomous: true });
+  record(operation, `Opening the corporation's market at ${stationID}.`);
+  saveOperation(operation);
+  return { success: true, operation, message: `${bot.characterName} is opening the corporation market at ${stationID}.` };
 }
 
 // A sovereignty pilot gets a Sovereignty Hub for a claimed system
@@ -8909,6 +8936,7 @@ module.exports = {
   startCapitalPurchase,
   startCyno,
   startSalvage,
+  startCorpMarket,
   startSovHub,
   startSovHubDelivery,
   assertCanStart,

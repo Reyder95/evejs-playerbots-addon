@@ -49,6 +49,13 @@ the Windows launcher package adds a fourth number for its own releases.
   the whole structure table to check market access, even for NPC stations.
   Only structures are checked now, which takes most of the lag off the game
   thread when many bots trade.
+- **Corporation markets (phase 1).** A bot corporation whose headquarters is
+  in low or null-sec, or more than 8 jumps from its empire's trade hub, opens
+  a market at its headquarters station: one of its traders flies home, takes
+  a one-time stock (its ladder ships, modules, drones and ammo, and minerals)
+  and lists it at the hub price plus 5% and half a percent a jump (15% at
+  most). Its pilots buy upgrades and industry materials there before flying
+  to a hub. `EVEJS_PLAYER_BOTS_CORP_MARKETS=0` turns it off.
 - **Fixed: every idle sovereignty pilot set off to buy a Sovereignty Hub**
   (69 at once in one corporation). Two pilots per corporation buy hubs, each
   for a different system; the rest stand down.

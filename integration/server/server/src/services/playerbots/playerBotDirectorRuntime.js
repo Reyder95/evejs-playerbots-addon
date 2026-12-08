@@ -714,7 +714,7 @@ function clearColonySetupAssignment(characterID) {
 
 function isProductiveWorkEntry(entry) {
   return entry.source === "cycle" ||
-    ["mine", "sell", "haul", "fulfill", "trade-run", "pi-collect", "combat", "sovereignty", "sov-hub", "sov-hub-delivery", "alliance-courier", "structure-procurement", "structure-deployment", "structure-core-install", "structure-service-provision", "industry-chain", "gather", "explore"]
+    ["mine", "sell", "haul", "fulfill", "trade-run", "pi-collect", "combat", "sovereignty", "sov-hub", "sov-hub-delivery", "corp-market", "alliance-courier", "structure-procurement", "structure-deployment", "structure-core-install", "structure-service-provision", "industry-chain", "gather", "explore"]
       .includes(entry.kind);
 }
 
@@ -1971,6 +1971,10 @@ function chooseAssignment(bot, options = {}) {
   // Traders climb the hauler ladder and run goods to their hub; until they
   // own a hauler they work like everyone else.
   if (bot.specialty === "trade") {
+    // A far-off corporation's market is opened by one of its traders first.
+    let market = null;
+    try { market = require("./playerBotCorpMarketRuntime").planFor(bot); } catch (_) { market = null; }
+    if (market) return market;
     const tradeAssignment = chooseTradeAssignment(bot, options, balance, operations);
     if (tradeAssignment) return tradeAssignment;
     if (tradeAssignment === null) return chooseByWorkOrder(workOrder, ["trade"], bot, options, workContext);
@@ -3358,6 +3362,8 @@ async function runDirectorInternal(bots = [], options = {}) {
       ? require("./playerBotSovereigntyRuntime").startOperation(bot.characterName, assignment.objective, { autonomous: true })
       : assignment.kind === "sov-hub"
       ? operationRuntime.startSovHub(bot.characterName, assignment.systemID)
+      : assignment.kind === "corp-market"
+      ? operationRuntime.startCorpMarket(bot.characterName, assignment.stationID)
       : assignment.kind === "relocate" && gmRelocate(bot, assignment.stationID)
       ? { success: true, message: `GM assistance moved ${bot.characterName} to station ${assignment.stationID} out of a crowded system.` }
       : assignment.kind === "relocate"
