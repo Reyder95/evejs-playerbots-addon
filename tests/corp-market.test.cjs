@@ -117,3 +117,36 @@ test("a corporation without its own open market uses its alliance's nearest one"
   while (out && out.delayMs) out = await market.advance(op, { characterID: 1, characterName: "Ana", corporationID: 10 }, kit);
   assert.equal(market.stationFor({ characterID: 5, corporationID: 20 }), 60000001, "corporation 20 buys at corporation 10's market");
 });
+
+test("a restock takes the corporation's own stock from its office first and queues builds for the rest", async () => {
+  setup({ security: 0.2, jumps: 10 });
+  const d = market._testing.deps;
+  let now = 5_000_000;
+  d.now = () => now;
+  const moved = [];
+  const queued = [];
+  d.operations = () => ({ roleLadder: () => [{ hullTypeID: 587 }], getUpgradePackageNeeds: () => [{ typeID: 587, quantity: 1 }, { typeID: 3082, quantity: 2 }] });
+  d.itemStore = () => ({ ITEM_FLAGS: { HANGAR: 4 }, grantItemsToOwnerLocation: () => ({ success: true }),
+    listContainerItems: () => [{ itemID: 9, typeID: 587, stacksize: 3 }],
+    transferItemToOwnerLocationIdempotent: (itemID) => { moved.push(itemID); return { success: true }; } });
+  d.corpRuntime = () => ({ getCorporationOffices: () => [{ stationID: 60000001, officeID: 7 }] });
+  d.registry = () => ({ resolveItemByTypeID: (id) => ({ categoryID: id === 587 ? 6 : 7 }) });
+  d.industry = () => ({ queueAdd: (corp, typeID, quantity) => { queued.push([typeID, quantity]); return { success: true }; } });
+  d.inventory = () => ({ listHangar: () => [] });
+  d.trade = () => ({ listSellOrder: async () => ({ success: true }), placeBuyOrder: async () => ({ success: true }) });
+  d.economy = () => ({ REGIONAL_HUB_STATION_IDS: { 1: 60003760 }, findSellStationsForPackage: () => [], listSellOffers: () => [], getHubStationIDForBot: () => 60003760 });
+  d.corpWallet = () => ({ getCorporationWalletBalance: () => 1e10, adjustCorporationWalletDivisionBalance: () => ({ success: true }) });
+  d.wallet = () => ({ adjustCharacterBalance: () => ({ success: true }) });
+  d.corpEconomy = () => ({ addPilotDebt() {} });
+  const kit = { inventory: { getCargoBayFree: () => 1e9, getUnitVolume: () => 5, listHangar: () => [], loadToCargo() {}, unloadCargo() {} },
+    travelToStation: async () => null, buyMarketUnits: async () => ({ bought: 6 }), save() {}, record() {}, finish: (op, m) => ({ finished: m }) };
+  const bot = { characterID: 1, characterName: "Ana", corporationID: 10 };
+  const open = { stage: "to-home", corporationID: 10 };
+  let out = await market.advance(open, bot, kit);
+  while (out && out.delayMs) out = await market.advance(open, bot, kit);
+  const run = { stage: "check", corporationID: 10 };
+  await market.advance(run, bot, kit);
+  assert.deepEqual(moved, [9], "the hull built by the corporation goes on the shelf");
+  assert.deepEqual(queued, [["3082", 6]], "the module still short is queued with the builders");
+  assert.deepEqual(run.restockList, [{ typeID: 3082, quantity: 6 }], "and bought at the hub meanwhile");
+});

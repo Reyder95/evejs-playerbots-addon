@@ -167,8 +167,9 @@ function hasCynoIn(systemID, corporationID, characterID) {
   cynoCache.set(key, { at: Date.now(), yes });
   return yes;
 }
+// Docked at both ends, a jump is never seen (the pilot leaves one station
+// and is docked at the other), so it is allowed where players are too.
 function planJumpTrip(session, currentID, destinationID, corporationID, characterID, watched, nowMs) {
-  if (watched.has(destinationID) || watched.has(currentID)) return null;
   let range = 0;
   try {
     const type = require("../inventory/itemTypeRegistry").resolveItemByTypeID(positiveID(session.shipTypeID)) || {};

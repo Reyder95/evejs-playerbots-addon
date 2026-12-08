@@ -56,6 +56,14 @@ the Windows launcher package adds a fourth number for its own releases.
   and lists it at the hub price plus 5% and half a percent a jump (15% at
   most). Its pilots buy upgrades and industry materials there before flying
   to a hub. `EVEJS_PLAYER_BOTS_CORP_MARKETS=0` turns it off.
+- **Corporation markets, the rest.** A restock now takes what the
+  corporation's builders made from its office at the market station first,
+  puts ships and modules still short on the builders' queue (once a day per
+  item), and buys only the rest at a hub. The market also buys the 15 tier-1
+  planetary goods, so planetary pilots sell at home. Corporation structures
+  that can hold one get a market hub fitted once their other services are
+  fueled. Jump freighters and black ops docked at both ends jump to their
+  cyno even where players are, since a docked jump is never seen.
 - **Market structures and alliance markets (phase 4).** A far-off bot
   corporation of 150 pilots or more puts up a Fortizar in its headquarters
   system for a market hub (an Astrahus cannot hold one). Once its market

@@ -31,6 +31,8 @@ const deps = {
   corpWallet: lazy("../corporation/corpWalletState"),
   wallet: lazy("../account/walletState"),
   corpEconomy: lazy("./playerBotCorpEconomyRuntime"),
+  corpRuntime: lazy("../corporation/corporationRuntimeState"),
+  industry: lazy("./playerBotIndustryChainRuntime"),
   logger: lazy("../../utils/logger"),
   now: () => Date.now(),
 };
@@ -54,7 +56,10 @@ const BID_SHARE = 0.05;
 const CORP_RESERVE = 0.2;
 const ORE_BIDS = Object.freeze([[1230, 400_000], [1228, 300_000], [1224, 150_000], [18, 150_000], [1227, 100_000], [20, 80_000], [1226, 50_000],
   [1231, 40_000], [21, 40_000], [1229, 30_000], [1232, 30_000], [19, 20_000], [1225, 20_000], [1223, 20_000], [22, 20_000], [11396, 5_000],
-  [16262, 3_000], [16264, 3_000], [16265, 3_000], [16263, 3_000]]);
+  [16262, 3_000], [16264, 3_000], [16265, 3_000], [16263, 3_000],
+  // Planetary goods (tier 1), so planetary pilots can sell at home too.
+  [3645, 20_000], [3683, 20_000], [2393, 20_000], [2396, 20_000], [2395, 20_000], [2399, 20_000], [2400, 20_000], [2398, 20_000],
+  [2401, 20_000], [2390, 20_000], [2397, 20_000], [2392, 20_000], [2389, 20_000], [9828, 20_000], [3779, 20_000]]);
 const MINERALS = Object.freeze([[34, 400_000], [35, 150_000], [36, 40_000], [37, 10_000], [38, 3_000], [39, 1_200], [40, 500], [11399, 100]]);
 
 const positive = (value) => { const n = Math.trunc(Number(value)); return Number.isSafeInteger(n) && n > 0 ? n : 0; };
@@ -260,6 +265,56 @@ async function fundFromCorporation(bot, amount, reason) {
   } catch (_) { return 0; }
 }
 
+// Stacks of the wanted types in the corporation's office at the market
+// station move to the market pilot's hangar; needs are reduced in place.
+function takeFromOffice(corporationID, stationID, bot, needs) {
+  let taken = 0;
+  try {
+    const offices = deps.corpRuntime().getCorporationOffices(corporationID) || [];
+    const list = Array.isArray(offices) ? offices : Object.values(offices);
+    const itemStore = deps.itemStore();
+    const flag = Number(itemStore.ITEM_FLAGS && itemStore.ITEM_FLAGS.HANGAR) || 4;
+    for (const office of list) {
+      if (positive(office.stationID) !== stationID) continue;
+      const location = positive(office.officeID) || positive(office.officeFolderID) || positive(office.itemID);
+      if (!location) continue;
+      for (const stack of itemStore.listContainerItems(corporationID, location, null) || []) {
+        const need = needs.find((row) => row.typeID === positive(stack.typeID) && row.quantity > 0);
+        if (!need) continue;
+        const moved = itemStore.transferItemToOwnerLocationIdempotent(positive(stack.itemID), positive(bot.characterID), stationID, flag, null, {
+          receiptKey: `playerbot-corp-market:${positive(stack.itemID)}:${positive(bot.characterID)}`,
+          fingerprint: { itemID: positive(stack.itemID), characterID: positive(bot.characterID), locationID: stationID, flagID: flag },
+        });
+        if (!moved || moved.success === false) continue;
+        need.quantity -= Math.max(1, Number(stack.stacksize ?? stack.quantity) || 1);
+        taken += 1;
+      }
+    }
+  } catch (_) { /* bought instead */ }
+  return taken;
+}
+
+// Ships and modules still short go on the corporation's build queue, once a
+// day per type, at most BUILDS_PER_RUN a run.
+const BUILDS_PER_RUN = 5;
+function queueBuilds(corporationID, entry, needs) {
+  entry.queued ||= {};
+  let queued = 0;
+  for (const need of needs) {
+    if (queued >= BUILDS_PER_RUN) break;
+    const last = Number(entry.queued[String(need.typeID)]) || 0;
+    if (need.quantity <= 0 || (last && deps.now() - last < 24 * 60 * 60_000)) continue;
+    let category = 0;
+    try { category = Number((deps.registry().resolveItemByTypeID(need.typeID) || {}).categoryID) || 0; } catch (_) { category = 0; }
+    if (![6, 7, 8, 18].includes(category)) continue;
+    try {
+      const result = deps.industry().queueAdd(corporationID, String(need.typeID), need.quantity, { setBy: "market", why: "Corporation market stock" });
+      if (result && result.success) { entry.queued[String(need.typeID)] = deps.now(); queued += 1; }
+    } catch (_) { /* bought instead */ }
+  }
+  return queued;
+}
+
 function hubPrice(typeID) {
   try { return Number(deps.outfit().priceOf(typeID)) || 0; } catch (_) { return 0; }
 }
@@ -345,8 +400,16 @@ async function advance(operation, bot, kit) {
       cost += hubPrice(typeID) * quantity;
       short.push({ typeID, quantity });
     }
+    // The corporation's own stock first: what its builders made, in its
+    // office at the market station, goes on the shelves; what is still
+    // short is put on the builders' queue, then bought at the hub.
+    const fromOffice = takeFromOffice(corp, stationID, bot, short);
+    if (fromOffice) kit.record(operation, `Took ${fromOffice} stack(s) from the corporation hangar for the market.`);
+    queueBuilds(corp, entry, short);
+    for (let index = short.length - 1; index >= 0; index -= 1) if (short[index].quantity <= 0) short.splice(index, 1);
+    cost = short.reduce((total, need) => total + hubPrice(need.typeID) * need.quantity, 0);
     operation.restockList = short;
-    if (!short.length) { operation.stage = "bids"; kit.save(operation); return { delayMs: 2_000 }; }
+    if (!short.length) { operation.stage = fromOffice ? "home" : "bids"; kit.save(operation); return { delayMs: 2_000 }; }
     const funded = await fundFromCorporation(bot, cost * 1.1, "Corporation market restock");
     if (!(funded > 0)) { operation.stage = "bids"; kit.record(operation, "The corporation cannot pay for a restock right now."); kit.save(operation); return { delayMs: 2_000 }; }
     operation.spent = Number(operation.spent) || 0;
@@ -394,7 +457,7 @@ async function advance(operation, bot, kit) {
     const step = await kit.travelToStation(operation, bot, stationID);
     if (step) return step;
     entry.bids ||= {};
-    const wanted = ORE_BIDS.filter(([typeID]) => !entry.bids[String(typeID)]).slice(0, 8);
+    const wanted = ORE_BIDS.filter(([typeID]) => !entry.bids[String(typeID)]).slice(0, 10);
     let budget = 0;
     try { budget = (Number(deps.corpWallet().getCorporationWalletBalance(corp, 1000)) || 0) * BID_SHARE; } catch (_) { budget = 0; }
     const plan = [];

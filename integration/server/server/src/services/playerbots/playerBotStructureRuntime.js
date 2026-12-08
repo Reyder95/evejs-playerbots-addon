@@ -290,6 +290,25 @@ function findAutonomousPurchasePlan(bot) {
   return plan;
 }
 
+// The market hub module to fit on a structure, or null: the structure's
+// owner has a corporation market, the structure allows a market service, and
+// no fitted module provides it yet.
+function marketHubModuleFor(structure, fittedModules, allowedModuleTypes, moduleRuntime) {
+  try {
+    const corporationID = positiveID(structure.ownerCorpID || structure.ownerID);
+    if (!corporationID || !require("./playerBotCorpMarketRuntime").marketFor(corporationID)) return null;
+    const constants = require("../structure/structureConstants");
+    const marketService = Number(constants.STRUCTURE_SERVICE_ID.MARKET);
+    const provides = (typeID) => (moduleRuntime.getStructureServiceIDsForModuleType(typeID) || []).map(Number).includes(marketService);
+    if (fittedModules.some((item) => provides(positiveID(item.typeID)))) return null;
+    const typeID = allowedModuleTypes(structure).find(provides) || 0;
+    if (!typeID) return null;
+    const usedSlots = new Set(fittedModules.map((item) => Number(item.flagID)));
+    const flagID = (moduleRuntime.STRUCTURE_SERVICE_SLOT_FLAGS || []).find((flag) => !usedSlots.has(Number(flag))) || 0;
+    return flagID ? { itemID: 0, typeID, flagID } : null;
+  } catch (_) { return null; }
+}
+
 const MARKET_STRUCTURE_TYPE_ID = 35833; // Fortizar
 const MARKET_STRUCTURE_MEMBERS = 150;
 // A big bot corporation with a market of its own (far from a hub) and no
@@ -1054,6 +1073,16 @@ function findStructureMaintenancePlan(bot) {
         moduleOnline = true;
         serviceSlotFlagID = Number(module.flagID) || 0;
         break;
+      }
+      // Corporation markets phase 4: a structure that can hold a market hub,
+      // of a corporation with a market of its own, gets one fitted once its
+      // other services are fueled.
+      if (!module) {
+        const marketModule = marketHubModuleFor(structure, fittedModules, allowedModuleTypes, moduleRuntime);
+        if (marketModule) {
+          const details = readFuel(structureID, marketModule.typeID);
+          if (details) { module = marketModule; fuel = details; serviceSlotFlagID = Number(marketModule.flagID) || 0; }
+        }
       }
       if (!module) continue;
     } else {
