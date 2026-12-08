@@ -15,10 +15,12 @@ const TONE = {
   attacked: "This pilot just attacked you. Be mean: swear, insult their flying, their ship and their intelligence, threaten them.",
   defeated: "This pilot has killed you before and you hold a grudge. Be vicious and vengeful, swear at them, promise to hunt them down.",
   victor: "You have killed this pilot before. Gloat, mock them for it.",
+  rat: "NPC pirates (rats) are shooting at you. Grumble about them the way players do about rats.",
 };
 
 const KIND = {
-  aid: "You are under attack. Call your corporation mates for help, urgently, naming the system and the attacker.",
+  aid: "You are under attack. Call your corporation mates for help, urgently, naming the attacker. A link to where you are is added after your line: do not name the system or the place. Keep it under 150 characters.",
+  "answer-call": "{caller}, your corporation mate, just called for help: \"{heard}\". Answer them in a few words: you are coming, or what you can do. Do not repeat their call.",
   taunt: "Talk back to {attacker}, who is shooting at you.",
   intruder: "{attacker} is in your corporation's space. Threaten them and call the hunt.",
   reply: "{attacker} said in local: \"{heard}\". Answer them.",
@@ -29,7 +31,7 @@ const KIND = {
   gloat: "You just destroyed {attacker}'s ship. Rub it in.",
   salt: "{attacker} just destroyed your ship. React in local like a good sport or a sore loser, briefly; no crying.",
   mourn: "Your ship was just destroyed by {attacker}. Tell your corporation in corp chat in a few words: shrug it off, joke, or plan payback. No whining.",
-  warn: "Warn your corporation in corp chat: hostile {attacker} spotted in {system}.",
+  warn: "Warn your corporation in corp chat: hostile {attacker} spotted. A link to the system is added after your line: do not name it.",
   structure: "Your corporation's structure {structure} in {system} is being shot by {attacker}. Raise the alarm in corp chat: tell everyone to undock and form up on it, urgently.",
   "structure-taunt": "{attacker} is shooting your corporation's structure {structure}. Tell them in local what is coming for them.",
   "structure-timer": "The reinforcement timer of your corporation's structure {structure} in {system} comes out soon. Tell your corporation in corp chat to form up on it.",
@@ -97,12 +99,16 @@ function standards(voice) {
 function chatPrompt(event, memory) {
   const c = event.context || {};
   const p = event.persona || {};
-  const relationKind = (memory.relation && memory.relation.kind) || (event.kind === "taunt" || event.kind === "aid" ? "attacked" : "neutral");
+  const ratAttack = c.attackerNpc === true && (event.kind === "taunt" || event.kind === "aid");
+  const relationKind = ratAttack ? "rat" : (memory.relation && memory.relation.kind) || (event.kind === "taunt" || event.kind === "aid" ? "attacked" : "neutral");
   return [
     `You are ${p.name || c.name || "a capsuleer"}, an EVE Online pilot (${p.specialty || c.specialty || "pilot"}) in ${c.corp || "a corporation"}, in system ${c.system || "unknown"}.`,
     persona(memory.persona),
     TONE[relationKind] || TONE.neutral,
     c.preferredName ? `${c.attacker} likes to be called ${c.preferredName}; call them that.` : "",
+    // A rat is not a pilot or a corporation (Luna, 2026-12-07: rats were
+    // called "Quasar trash" because Quasar Corsairs is the corp's enemy).
+    ratAttack ? `${c.attacker} is an NPC rat of a pirate faction: not a player, not a capsuleer and not in any player corporation. Never call it by a corporation's name, and do not blame your corporation's enemies for it.` : "",
     c.job ? `You were busy with: ${c.job}.` : "",
     c.nature ? `You are ${c.nature}${c.mood ? `, feeling ${c.mood}` : ""}.${c.lastThought ? ` On your mind: ${c.lastThought}` : ""}` : "",
     c.feeling && c.attacker ? `How you feel about ${c.attacker}: ${c.feeling}.` : "",
@@ -116,40 +122,95 @@ function chatPrompt(event, memory) {
     gossipLines(memory.gossip, c.attacker || "them"),
     Array.isArray(c.local) && c.local.length
       ? "Recent local chat in this system:\n" + c.local.map((line) => `${line.from}: ${line.text}`).join("\n") : "",
+    situationLines(c),
+    recallLines(memory.recall),
     fill(KIND[event.kind] || KIND.taunt, c),
     standards(event.voice),
-    "Reply with ONE line of EVE Online chat, under 140 characters. No quotes, no emojis, no hashtags. Never use slurs.",
+    lineRules(p.name || c.name, c.fight === true),
   ].filter(Boolean).join("\n");
 }
 
-// Two bots chat in local. With a player around, they may talk about that
-// player (what they remember of them, what others said); they remember their
-// last exchange and pick up from it.
-function banterPrompt(a, b, options = {}) {
-  const past = (options.past || []).slice(-4);
-  const player = options.player || null;
-  const describe = (bot) => `${bot.name} (${bot.specialty}${bot.ship ? `, flying a ${bot.ship}` : ""}, doing ${bot.job ? bot.job.kind : "nothing"})`;
+// What the pilot sees: its own situation and its grid (server side,
+// playerBotBrainContextRuntime), as plain facts.
+function situationLines(c = {}) {
+  return [
+    c.situation ? `Your situation (facts; use them, do not recite them):\n${String(c.situation).slice(0, 900)}` : "",
+    c.grid ? `Your grid right now:\n${String(c.grid).slice(0, 900)}` : "",
+  ].filter(Boolean).join("\n");
+}
+
+// What the pilot remembers (memory.recall).
+function recallLines(recall) {
+  if (!recall) return "";
+  const lines = [];
+  if (recall.past) lines.push(`Your past, in short: ${recall.past}`);
+  if (recall.diary && recall.diary.length) lines.push(`What happened to you lately:\n${recall.diary.map((row) => `- ${row.text}`).join("\n")}`);
+  for (const person of recall.people || []) {
+    const parts = [];
+    if (person.summary) parts.push(`what you know: ${person.summary}`);
+    if (person.lines && person.lines.length) parts.push(`last time:\n${person.lines.map((line) => `  ${line.from}: ${line.text}`).join("\n")}`);
+    if (parts.length) lines.push(`You and ${person.name || "them"} — ${parts.join("; ")}`);
+  }
+  if (recall.lastSaid && recall.lastSaid.length) lines.push(`Your own last lines (never repeat them, their wording or their point):\n${recall.lastSaid.map((line) => `- ${line}`).join("\n")}`);
+  return lines.join("\n");
+}
+
+// How long a line may be, and what never goes in it (Luna, 2026-12-06):
+// short most of the time, shorter in a fight, up to 200 only for a story;
+// never the pilot's own name.
+function lineRules(name, fight = false) {
+  return [
+    fight
+      ? "You are in a fight: under 80 characters, clipped, like someone busy flying."
+      : "Most lines are short, under 120 characters, the way players type in Local. Only a story may run longer, and never past 200 characters.",
+    name ? `You are ${name}. Never write your own name, and never start a line with a name and a colon.` : "Never start a line with a name and a colon.",
+    "Say something specific to your situation, your grid or what was just said: a ship, a rock, a pilot, a number. Nothing generic, nothing that could be said anywhere.",
+    "Do not repeat information already said in Local or in your own last lines.",
+    "Write only your own words: never repeat or quote what someone said to you, and never write who said what.",
+    "ONE line of EVE Online chat. No quotes, no emojis, no hashtags, no stage directions. Never use slurs.",
+    "No links or web addresses, and no websites (no EVE Who, zKillboard or the like): you are in the game.",
+  ].join("\n");
+}
+
+// A conversation in Local: one line at a time, each written after reading
+// the one before it (Luna, 2026-12-06). speaker: the pilot about to talk;
+// talk: [{ from, text }] so far; others: who else is in Local.
+function conversationPrompt(speaker, options = {}) {
+  const talk = (options.talk || []).slice(-10);
+  const others = (options.others || []).slice(0, 8);
+  const describe = (bot) => `${bot.name} (${bot.specialty || "pilot"}${bot.ship ? `, flying a ${bot.ship}` : ""}${bot.job ? `, ${bot.job.kind}` : ""}${bot.player ? ", a player" : ""}${bot.corpmate ? ", your corpmate" : ""})`;
   const lines = [
-    options.offstage
-      ? `Two EVE Online pilots of the same corporation chat in corp chat while off duty. ${describe(a)} and ${describe(b)}.`
-      : `Two EVE Online pilots chat in local. ${describe(a)} and ${describe(b)}.`,
-    past.length ? `Last time they talked:\n${past.map((line) => `${line.from}: ${line.text}`).join("\n")}\nPick up from it or move on, without repeating it.` : "",
+    `You are ${speaker.name}, an EVE Online pilot (${speaker.specialty || "pilot"}), in Local chat${speaker.systemName ? ` in ${speaker.systemName}` : ""}.`,
+    persona(options.persona),
+    others.length ? `Also in Local: ${others.map(describe).join("; ")}.` : "",
+    situationLines(speaker),
+    recallLines(options.recall),
+    Array.isArray(options.local) && options.local.length
+      ? `Local chat so far (oldest first):\n${options.local.map((line) => `${line.from}: ${line.text}`).join("\n")}` : "",
+    talk.length
+      ? `The conversation you are in (oldest first):\n${talk.map((line) => `${line.from}: ${line.text}`).join("\n")}\nWrite the next line: answer the last one${options.toPlayer ? `, which ${options.toPlayer} (a player) said` : ""}, or take it somewhere new. Do not restate what anyone said.`
+      : `Start a conversation in Local${options.topic ? ` about ${options.topic}` : " about something on your grid, your job or your situation"}: a remark or question someone else can answer.`,
+    options.player && !talk.length ? `${options.player.name} (a player) is in Local and can read this. You may talk to or about them.${options.player.facts && options.player.facts.length ? ` What you know:\n${options.player.facts.map((fact) => `- ${fact}`).join("\n")}` : ""}` : "",
+    options.facts || "",
+    options.said && options.said.length ? `Lines said lately by pilots around here. Do NOT reuse any of them, their jokes, their wording or how they open:\n${options.said.map((line) => `- ${line}`).join("\n")}` : "",
+    standards(options.voice),
+    lineRules(speaker.name, speaker.fight === true),
+    "end: true when the conversation has run its course after your line (a goodbye, nothing left to say). to: the name of the pilot you answer or address, or empty.",
+    'Answer JSON only: {"line":"...","to":"","end":false}',
   ];
-  if (player) {
-    lines.push(`${player.name} is in local and can read this. They talk about ${player.name} to each other (they may address them too): ` +
-      `rumours, their ship, their flying, a grudge or a compliment, as players gossip.`);
-    if (player.facts && player.facts.length) lines.push(`What they know about ${player.name}:\n${player.facts.map((fact) => `- ${fact}`).join("\n")}`);
-  } else {
-    lines.push(options.topic ? `Casual player banter. Topic: ${options.topic}.` : "Casual player banter about work, ships or the system.");
-  }
-  if (options.facts) lines.push(options.facts);
-  if (options.said && options.said.length) {
-    lines.push(`Already said lately by pilots here. Do NOT reuse any of these lines, their jokes, their wording or how they open:\n${options.said.map((line) => `- ${line}`).join("\n")}`);
-  }
-  if (options.voice) lines.push(standards(options.voice));
-  lines.push("Keep it light: jokes, ribbing, stories, plans. No complaining. No o7.",
-    "Write a two-line exchange, under 100 characters each, no slurs. Both lines must be new: different words from each other and from anything above.", 'Answer JSON only: {"first":"...","second":"..."}');
   return lines.filter(Boolean).join("\n");
+}
+
+// Older memories summed up so a pilot keeps them for good.
+function summaryPrompt(item) {
+  return [
+    item.kind === "diary"
+      ? "Sum up what happened to an EVE Online pilot, in 2 or 3 short sentences, as their own memory: who, where, what was lost or won. Keep names, ships and places."
+      : `Sum up what an EVE Online pilot knows about ${item.name || "another pilot"} from their talks, in 2 or 3 short sentences: what they talked about, how they get on, anything promised. Keep names, ships and places.`,
+    item.past ? `What they remembered before:\n${item.past}` : "",
+    `Add this:\n${item.lines.slice(-40).map((line) => `- ${line}`).join("\n")}`,
+    'Answer JSON only: {"summary":"..."}',
+  ].filter(Boolean).join("\n");
 }
 
 // The brain grows each corporation's guide: from the guide so far and what
@@ -186,6 +247,62 @@ function orderPrompt(heard) {
     "If it is not an order (chatter, a question), answer with no actions.",
     'Answer JSON only: {"actions":[{"type":"undock"},{"type":"follow"}]} or {"actions":[{"type":"attack","target":"Bob"}]} or {"actions":[]}',
   ].join("\n");
+}
+
+// What each role's fits are for, so the brain fits for the job.
+const FIT_GUIDE = {
+  mining: "Mining fits: mining lasers or strip miners in every high slot, mining upgrades in the low slots, tank in the mid slots; mining drones if the hull has a bay.",
+  "mining-command": "A boosting command ship (Porpoise, Orca, Rorqual): Mining Foreman Burst modules with their burst charges, an industrial core of its size (Medium for the Porpoise, Large for the Orca, Capital for the Rorqual) with asteroid and moon ore compressors of the same size, shield tank, and mining and combat drones to defend the fleet. The core burns Heavy Water.",
+  salvage: "A salvage ship called to cleared anomalies: a Noctis or a destroyer with Salvager modules and a few Small Tractor Beams in the high slots, a propulsion module, and light tank.",
+  "ore-hauler": "The mining fleet's ore hauler: a Miasmos (its ore hold carries the fleet's ore) with shield tank in the mid slots and tank or warp core stabilizers in the lows. A freighter may carry compressed ore in bulk.",
+  trade: "Hauling fits: cargo expanders in the low slots, tank or a cloak and a propulsion module in the mid slots; speed and hold matter more than guns.",
+  exploration: "Exploration fits: a probe launcher, relic and data analyzers, a cloak if it fits, and a propulsion module.",
+};
+
+// Ship fits for one corporation role, for the operator to accept or not:
+// from the operator's own request ("concord ships with autocannons for
+// security") or the ship style the corporation is set to fly.
+// What exists in the game for the role: fits that are flown and item names
+// (with the group, which says what each does). The brain uses these names.
+function referenceLines(reference) {
+  if (!reference) return "";
+  const lines = [];
+  const fits = (reference.fits || []).slice(0, 8);
+  if (fits.length) lines.push(`Fits pilots already fly for this role (use them as a guide):\n${fits.map((fit) => `- ${fit.hull}: ${fit.modules.join(", ")}${fit.drones && fit.drones.length ? `; drones ${fit.drones.join(", ")}` : ""}`).join("\n")}`);
+  if ((reference.hulls || []).length) lines.push(`Hulls you may use (exact names, group in brackets; write the name without the bracket): ${reference.hulls.slice(0, 40).join("; ")}.`);
+  if ((reference.items || []).length) lines.push(`Modules, drones and charges you may use (exact names, group in brackets; write the name without the bracket; use only names on this list): ${reference.items.slice(0, 90).join("; ")}.`);
+  if (lines.length) lines.push("Use only names from these lists (or from the fits above) where you can: anything else may not exist in this game.");
+  return lines.join("\n");
+}
+
+function fitPrompt(values = {}) {
+  const role = String(values.role || "mining");
+  const list = (value, n = 12) => (Array.isArray(value) ? value : []).slice(0, n).map((entry) => String(entry).slice(0, 80));
+  const current = list(values.current, 8);
+  const hulls = list(values.hulls, 20);
+  const races = list(values.races, 4);
+  const weapons = list(values.weapons, 4);
+  const examples = list(values.weaponExamples, 12);
+  const avoid = list(values.avoid, 12);
+  const request = String(values.request || "").slice(0, 300);
+  return [
+    `Suggest up to 3 EVE Online ship fits for a corporation's ${role} pilots, cheapest first, as a ladder a new pilot climbs.`,
+    request ? `The operator asked for exactly this: "${request}". Build what they asked for and nothing else.` : "",
+    hulls.length ? `Use only these hulls: ${hulls.join(", ")}.` : "",
+    races.length ? `Use only ${races.join(" or ")} hulls (their own ship lines, not pirate, CONCORD or navy ships).` : "",
+    values.navy ? "Use only empire navy hulls (Navy Issue, Fleet Issue and the like)." : "",
+    weapons.length ? `Weapons: only ${weapons.join(" or ")}${examples.length ? `, for example ${examples.join(", ")}` : ""}.` : "",
+    !request && values.style ? `The corporation's ship style: ${String(values.style).slice(0, 200)}.` : "",
+    values.race ? `Its pilots are ${String(values.race).slice(0, 40)}.` : "",
+    Number(values.budgetIsk) > 0 ? `Corporation wallet: ${Math.round(Number(values.budgetIsk) / 1e6)} million ISK.` : "",
+    current.length ? `Fits it already uses: ${current.join(" | ")}.` : "",
+    avoid.length ? `Give different fits from last time: do not use these hulls again unless nothing else fits the request: ${avoid.join(", ")}.` : "",
+    FIT_GUIDE[role] || "",
+    referenceLines(values.reference),
+    "Use exact English item names from the game (\"Venture\", \"Miner I\", \"Hobgoblin I\"). Modules (no rigs); drones by name, once per drone; charges only for command bursts, by name, once per kind.",
+    "Keep each fit within the hull's CPU and powergrid with basic skills. minBalanceM: million ISK a pilot should hold before buying it.",
+    'Answer JSON only: {"fits":[{"name":"Venture starter","hull":"Venture","modules":["Miner I","Miner I","1MN Afterburner I"],"drones":["Hobgoblin I"],"charges":[],"minBalanceM":2}],"note":"one short line"}',
+  ].filter(Boolean).join("\n");
 }
 
 // The life loop: a few pilots' inner lives at once. Answered as JSON.
@@ -230,4 +347,4 @@ function newsPrompt(stories) {
   ].join("\n");
 }
 
-module.exports = { lifePrompt, newsPrompt, orderPrompt, BASE_SYSTEM, KIND, TONE, banterPrompt, chatPrompt, guidePrompt, personaPrompt, systemPrompt, standards, fill };
+module.exports = { lifePrompt, newsPrompt, orderPrompt, fitPrompt, conversationPrompt, summaryPrompt, lineRules, situationLines, recallLines, BASE_SYSTEM, KIND, TONE, chatPrompt, guidePrompt, personaPrompt, systemPrompt, standards, fill };

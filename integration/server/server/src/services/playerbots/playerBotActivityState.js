@@ -61,6 +61,9 @@ const KIND_LABELS = Object.freeze({
   "gang": "Flying with a corp gang",
   "capital": "Flying a capital ship",
   "cyno": "Lighting a cynosural field",
+  "salvage": "Salvaging wrecks",
+  "sov-hub": "Getting a Sovereignty Hub",
+  "sov-hub-delivery": "Delivering a Sovereignty Hub",
   "unload-package": "Unloading a package",
   "upgrade": "Upgrading ship",
 });

@@ -54,6 +54,8 @@ const CANNED = Object.freeze({
   salt: ["Enjoy it while it lasts, {attacker}.", "This isn't over, {attacker}.", "Lucky shot. I'll be back."],
   mourn: ["Lost my ship to {attacker} in {system}. Who's up for revenge?", "{attacker} killed me in {system}. Hunt them."],
   warn: ["Hostile {attacker} in {system}. Heads up.", "{attacker} spotted in {system}, watch yourselves."],
+  // A corpmate answers the first call for help (one call per fight).
+  "answer-call": ["On my way, {caller}.", "Coming, {caller}. Hold on.", "Undocking for you, {caller}."],
   structure: ["{structure} in {system} is under attack by {attacker}. Everyone undock and form up!", "{attacker} is shooting our {structure} in {system}. All hands, now.",
     "Structure alarm: {structure}, {system}. Hostile is {attacker}. Get in ships."],
   "structure-taunt": ["Shooting our {structure}, {attacker}? Bad idea.", "You picked the wrong structure, {attacker}.", "{attacker}, the whole corp is on its way."],
@@ -109,10 +111,22 @@ function context(bot, extra = {}) {
     ...(preferredName ? { preferredName } : {}),
     playerID,
     allied,
+    // Shot by an NPC (a rat): no pilot behind the attacker's name.
+    ...(!playerID && extra.attackerName ? { attackerNpc: true } : {}),
     specialty: bot.specialty,
     job: extra.operationKind || null,
     ...self(bot, playerID),
+    ...seen(bot),
   };
+}
+
+// Everything the pilot knows about its own situation and its grid, when it
+// is in sight (playerBotBrainContextRuntime).
+function seen(bot) {
+  try {
+    const known = require("./playerBotBrainContextRuntime").situation(bot);
+    return known ? { situation: known.text, grid: known.grid, fight: known.fight } : {};
+  } catch (_) { return {}; }
 }
 
 // The pilot's nature, mood, loyalty and what it feels about the player it is
@@ -220,8 +234,54 @@ function hasSpokenIn(characterID, roomName) {
   return Boolean(row && row.roomName === String(roomName || ""));
 }
 
+// A chat message is at most CHAT_MAX characters as read (links count by
+// their label). A longer one (a news report, an announcement) goes out as a
+// few messages split between sentences, or between words, never cut off
+// (Luna, 2026-12-06).
+const CHAT_MAX = 200;
+const CHAT_PARTS = 4;
+function visible(text) {
+  return String(text || "").replace(/<url=[^>]*>(.*?)<\/url>/g, "$1").length;
+}
+function chatParts(text, max = CHAT_MAX) {
+  const line = String(text || "").replace(/\s+/g, " ").trim();
+  if (!line) return [];
+  if (visible(line) <= max) return [line];
+  // Words, with each link kept whole.
+  const words = line.match(/<url=[^>]*>.*?<\/url>\S*|\S+/g) || [];
+  const parts = [];
+  let current = [];
+  const length = (list) => visible(list.join(" "));
+  for (const word of words) {
+    if (current.length && length([...current, word]) > max) {
+      // End the part at the last sentence end in it when there is one late enough.
+      let cut = current.length;
+      for (let i = current.length - 1; i >= Math.floor(current.length / 2); i -= 1) {
+        if (/[.!?]["')\]]?$/.test(current[i].replace(/<url=[^>]*>(.*?)<\/url>/g, "$1"))) { cut = i + 1; break; }
+      }
+      parts.push(current.slice(0, cut).join(" "));
+      current = current.slice(cut);
+    }
+    current.push(word);
+  }
+  if (current.length) parts.push(current.join(" "));
+  // A single word longer than a message (a pasted link) is cut as before.
+  return parts.map((part) => (visible(part) > max && !/<url=/.test(part) ? part.slice(0, max) : part)).slice(0, CHAT_PARTS);
+}
+
 function speak(bot, text, options = {}) {
-  const message = String(text || "").replace(/\s+/g, " ").trim().slice(0, /showinfo:/.test(String(text || "")) ? 400 : 200);
+  const parts = chatParts(text);
+  if (!parts.length) return false;
+  let heardBy = 0;
+  for (const part of parts) {
+    const spoken = speakOne(bot, part, options);
+    heardBy += Number(spoken && spoken.heardBy) || 0;
+  }
+  return { heardBy };
+}
+
+function speakOne(bot, text, options = {}) {
+  const message = String(text || "").slice(0, /showinfo:/.test(String(text || "")) ? 1200 : CHAT_MAX);
   if (!message) return false;
   const session = deps.space().getActorSession(bot);
   const characterID = positive(bot.characterID || (session && (session.characterID || session.charid)));
@@ -361,6 +421,42 @@ function cries(kind, seed) {
   return true;
 }
 
+// Structure alarms are game news: a pilot on paper still raises them, in its
+// built-in words.
+const PAPER_ALERTS = new Set(["structure", "structure-timer"]);
+// A player talking to the pilot directly is always answered.
+const DIRECT_KINDS = new Set(["reply", "mention", "pm", "corp-reply", "fleet-reply"]);
+function inSight(bot) {
+  try { return require("./playerBotBrainContextRuntime").inSight(bot); } catch (_) { return true; }
+}
+
+// A line cut at a word, never mid-word.
+function shorten(text, max) {
+  const line = String(text || "");
+  if (line.length <= max) return line;
+  const cut = line.slice(0, max);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:-]+$/, "")}…`;
+}
+
+// Pilots, corporations, stations, systems and items in a line become links.
+function withLinks(bot, text, systemID) {
+  if (/<url=/.test(String(text || ""))) return text;
+  try {
+    const links = require("./playerBotChatLinksRuntime");
+    const pilots = [];
+    try { for (const row of require("./playerBotBrainBridge").botsInSystem(systemID)) pilots.push(positive(row.characterID)); } catch (_) { /* players only */ }
+    try {
+      for (const session of require("../chat/sessionRegistry").getSessions()) {
+        if (session && session._playerBotActor !== true && positive(session.solarsystemid2 || session.solarsystemid) === systemID) pilots.push(positive(session.characterID || session.charid));
+      }
+    } catch (_) { /* bots only */ }
+    let home = 0;
+    try { home = positive((require("./playerBotCorpCommands").getHeadquarters(positive(bot.corporationID)) || {}).systemID); } catch (_) { home = 0; }
+    return links.linkify(text, links.knownAround(bot, systemID, pilots.filter((id) => id && id !== positive(bot.characterID))), { systemIDs: [systemID, home] });
+  } catch (_) { return text; }
+}
+
 function brainLive() {
   try {
     const brain = deps.brain();
@@ -381,18 +477,28 @@ async function say(bot, kind, values, options = {}) {
     remember({ ok: false, kind, name: bot.characterName, error: "nobody could read it; not said" });
     return null;
   }
+  // A pilot on paper (out of sight) writes no brain lines (Luna,
+  // 2026-12-06): only a player talking to it directly gets an answer, and a
+  // structure alarm still goes out in its built-in words.
+  let replyKind = DIRECT_KINDS.has(String(kind));
+  try { replyKind = replyKind || deps.brain().REPLY_KINDS.has(String(kind)); } catch (_) { /* the direct kinds */ }
+  const onPaper = !replyKind && !options.room && !inSight(bot);
+  if (onPaper && !PAPER_ALERTS.has(kind)) {
+    remember({ ok: false, kind, name: bot.characterName, error: "on paper (out of sight); not said" });
+    return null;
+  }
   if (!cries(kind, Math.trunc(id + Date.now() / 60_000))) return null;
   said.set(id, Date.now());
   let text = kind === "brain" && values && values.text ? String(values.text) : null;
   // While the brain is paused (another model owns the GPU) bots use their
   // built-in lines without asking.
   let asked = false;
-  if (!text && !deps.brain().paused()) {
+  if (!text && !onPaper && !deps.brain().paused()) {
     asked = true;
     try { text = await deps.brain().requestLine(bot, kind, values); } catch (_) { text = null; }
   }
   // The brain was asked for an answer a player is waiting on and missed the
-  // wait (Indra, 2026-12-05): the bot says it is lagging, the brain is noted
+  // wait (Luna, 2026-12-05): the bot says it is lagging, the brain is noted
   // late (log, dashboard) and bots use their own lines until it answers on
   // time again.
   let replyKinds = null;
@@ -408,7 +514,7 @@ async function say(bot, kind, values, options = {}) {
     remember({ ok: false, kind, name: bot.characterName, error: "the brain had no answer in time; stayed quiet" });
     return null;
   }
-  if (!text && kind !== "brain" && brainLive()) {
+  if (!text && kind !== "brain" && !onPaper && brainLive()) {
     remember({ ok: false, kind, name: bot.characterName, error: "the brain is live but had no answer in time; stayed quiet" });
     return null;
   }
@@ -417,10 +523,12 @@ async function say(bot, kind, values, options = {}) {
   try { systemID = positive((deps.characters().getCharacterRecord(id) || {}).solarSystemID); } catch (_) { systemID = 0; }
   text = trimSalute(text, options.room || `system:${systemID}`);
   if (!text) return null;
+  // Names a player would drag into chat become links.
+  text = withLinks(bot, text, systemID);
   // Calls for help and sightings carry where it is happening.
-  if ((kind === "aid" || kind === "warn" || options.withLocation) && !/showinfo:/.test(text)) {
+  if ((kind === "aid" || kind === "warn" || options.withLocation) && !/showinfo:5\/\//.test(text)) {
     const link = locationLink(bot);
-    if (link) text = `${text.slice(0, 150)} ${link}`;
+    if (link) text = `${shorten(text, 150)} ${link}`;
   }
   try {
     const spoken = speak(bot, text, {
@@ -444,17 +552,62 @@ async function sayNow(bot, kind, values) {
   return text ? { ok: true, text } : { ok: false, error: last.error || "no session or nothing said" };
 }
 
+// One call for help per fight (Luna, 2026-12-06): the first pilot attacked
+// calls, with where it is; a corpmate answers it; pilots attacked after it
+// in the same system do not call again.
+const CALL_MS = 3 * 60_000;
+const calls = new Map(); // "corporationID:systemID" -> { at, by }
+function callKey(bot, details = {}) {
+  let systemID = positive(details.systemID);
+  if (!systemID) { try { systemID = positive((deps.characters().getCharacterRecord(positive(bot.characterID)) || {}).solarSystemID); } catch (_) { systemID = 0; } }
+  return `${positive(bot.corporationID)}:${systemID}`;
+}
+function openCall(key, ms = CALL_MS) {
+  const row = calls.get(key);
+  return Boolean(row && Date.now() - row.at < ms);
+}
+function noteCall(key, by) {
+  calls.set(key, { at: Date.now(), by: positive(by) });
+  if (calls.size > 4_096) calls.delete(calls.keys().next().value);
+}
+
 function onAttacked(bot, details = {}) {
   const values = context(bot, details);
+  const key = callKey(bot, details);
+  // The call is out: a word for the attacker only.
+  if (openCall(key)) return say(bot, "taunt", values);
+  noteCall(key, bot.characterID);
   // Two things a player would say: a call for help, then a word for the attacker.
   return say(bot, "aid", values).then((first) => {
-    if (!first) return first;
+    if (!first) { calls.delete(key); return first; }
+    answerCall(bot, first, details);
     said.delete(positive(bot.characterID));
     return say(bot, "taunt", values);
   });
 }
 
+// A corpmate in the same system answers a call for help.
+function answerCall(caller, callText, details = {}) {
+  let mates = [];
+  try {
+    const systemID = positive(callKey(caller, details).split(":")[1]);
+    mates = require("./playerBotBrainBridge").botsInSystem(systemID)
+      .filter((bot) => positive(bot.corporationID) === positive(caller.corporationID) && positive(bot.characterID) !== positive(caller.characterID) && inSight(bot));
+  } catch (_) { mates = []; }
+  if (!mates.length) return;
+  const mate = mates[Math.floor(Math.random() * mates.length)];
+  const heard = String(callText || "").replace(/<url=[^>]*>(.*?)<\/url>/g, "$1");
+  const timer = setTimeout(() => {
+    said.delete(positive(mate.characterID));
+    say(mate, "answer-call", { ...context(mate, details), caller: caller.characterName, heard }, { corp: true }).catch(() => {});
+  }, 4_000 + Math.floor(Math.random() * 6_000));
+  if (timer.unref) timer.unref();
+}
+
 function onIntruder(bot, details = {}) {
+  const key = `${callKey(bot, details)}:${positive(details.intruderCharacterID)}:intruder`;
+  if (openCall(key, 5 * 60_000)) return Promise.resolve(null);
+  noteCall(key, bot.characterID);
   return say(bot, "intruder", context(bot, details), { corp: true });
 }
 
@@ -541,6 +694,9 @@ function onStructureTimer(bot, details = {}) {
 
 // Corp chat warning about a hostile near corp space.
 function onSighting(bot, details = {}) {
+  const key = `${callKey(bot, details)}:${positive(details.playerCharacterID)}:warn`;
+  if (openCall(key, 5 * 60_000)) return Promise.resolve(null);
+  noteCall(key, bot.characterID);
   return say(bot, "warn", context(bot, { attackerCharacterID: details.playerCharacterID, systemID: details.systemID }), { corpOnly: true });
 }
 
@@ -571,5 +727,6 @@ module.exports = {
   speak,
   deliverToRoom,
   chatStats,
-  _testing: { canned, context, fill, said, deps, recent, sayNow, speak, trimSalute, cries, audience, lastSalute, resetAudience() { audienceCache = null; } },
+  _testing: { canned, context, calls, shorten, withLinks, chatParts, fill, said, deps, recent, sayNow, speak, trimSalute, cries, audience, lastSalute, resetAudience() { audienceCache = null; },
+    setAudience(systems = [], corporations = []) { audienceCache = { at: Date.now() + 3_600_000, systems: new Set(systems), corporations: new Set(corporations) }; } },
 };

@@ -260,7 +260,7 @@ function isStructureManagerCached(bot) {
 }
 
 // A bot-run corporation whose builders have no engineering complex buys a
-// Raitaru for its headquarters system (Indra, 2026-12-06); its industry
+// Raitaru for its headquarters system (Luna, 2026-12-06); its industry
 // specialists with structure rights do the buying.
 function needsEngineeringComplex(bot) {
   if (!bot || String(bot.specialty || "").toLowerCase() !== "industry") return false;

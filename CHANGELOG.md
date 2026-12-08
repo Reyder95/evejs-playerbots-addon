@@ -5,6 +5,119 @@ the Windows launcher package adds a fourth number for its own releases.
 
 ## Unreleased: combat pilots stick to their job
 
+- **Corporations claim their neighbourhood and bring their own hubs.** Every
+  bot corporation, and every player corporation in an alliance with bot
+  members, claims each capturable null-sec system one jump from what it holds
+  or has a station in, with no cap. These claims get no free hub: a
+  sovereignty pilot with nothing to capture buys a Sovereignty Hub (the
+  corporation pays first) or puts one on the corporation's build queue, a
+  corporation freighter flies it to the system and launches it at the sun,
+  and the sovereignty pilots capture it by Entosis. Claims you make on the
+  map still get a hub at once. `EVEJS_PLAYER_BOTS_SOV_HUBS=0` turns the hub
+  work off.
+- **Fixed: pilots got their starting ISK and skills one at a time**
+  (kroryan#50). A counter lost in a merge stopped every provisioning pass after
+  its first pilot; the whole roster is provisioned again.
+- **Fixed: Delete all bots left "ghost" corporations** (kroryan#51). EveJS won't
+  delete a corporation's CEO, and that refusal went unnoticed. Each bot CEO now
+  goes last, resigns once alone so the game closes its corporation, and is then
+  deleted. New bots found new corporations and can be recruited again.
+- **History lists the latest update first, and every column sorts** (kroryan#52).
+  Click a heading to sort, click again to reverse.
+- **Pilots fly the ships picked for them.** Ships are now picked by money
+  and job, not by the skills a pilot happens to have. Before anything is
+  bought, a pilot missing skills gets them as skill injectors at the market
+  price (paid by its corporation first, then by itself, and granted free when
+  nobody can pay): what the fit needs, plus the core fitting skills at V. If
+  CPU or powergrid is still short it gets fitting implants the same way, and
+  if the fit still won't work it gets the best ship for its job it can fly.
+  Capital ships stay behind their gates. What the corporation pays is the
+  pilot's debt: the corporation takes 70% of its job profit until it's repaid.
+- **Sovereignty pilots run entosis only.** They keep their Entosis Tristan
+  and are never sent to combat jobs.
+- **Fixed: miners waiting at headquarters for good.** A miner with ore left at
+  another station now goes to fetch it instead of waiting docked.
+- **Fixed: brain fits with names like "Porpoise (Industrial Command Ship)"**
+  were marked unknown. The group in brackets is dropped, and the brain is told
+  to write plain names from its list only.
+- **Bots no longer post web links** (EVE Who and the like), and a rat
+  shooting a miner is called a rat, not the corporation's enemy.
+- **Conversations in Local.** Bots near a player talk one line at a time,
+  each pilot reading the line before it, and any pilot in Local can join;
+  a player who speaks is answered in the conversation. A conversation ends
+  when it has run its course, after 8 lines, or when it goes quiet, and
+  everyone in it remembers what was said. Pilots out of sight no longer hold
+  off-duty corp-chat exchanges. What a pilot says draws on its ship, fit,
+  hold, job, money, wars and grid, and names in its line (systems, pilots,
+  corporations, ships, items) become in-game showinfo links.
+- **Corporation ship fits by role.** Each corporation can set its own fits
+  for a role: typed in, imported (EFT or ship DNA) or suggested by the brain
+  from real fits and items. **Add** merges them into the usual ladder,
+  **Replace** replaces it. New roles: mining command, ore hauler and salvage.
+- **Capital gates.** Every capital needs a big enough corporation and the
+  right space (Rorqual, carriers, dreads and FAX in low or null; supers and
+  titans in null-sec held by the alliance), up to the corporation's capital
+  limit (Settings > Ship fits, 10 by default). Carriers and supercarriers rat
+  around home.
+- **Mining fleets with a command ship.** An Orca or Rorqual runs its mining
+  bursts, industrial core and compressors, compresses the fleet's ore, mines
+  with drones and sends combat drones at rats. Miners compress before
+  unloading; an ore hauler (a Miasmos) ferries the fleet hangar home. The
+  fleet stays until the belt or moon field is empty. The build plan stocks
+  every ladder hull and its modules.
+- **Every module gets used.** Painters, neutralizers, nosferatu, ewar,
+  boosters, cap boosters, damage controls, smartbombs, bastion and siege,
+  micro jump drives, remote repairers and command bursts run when the fight
+  calls for them, and switch off 45 seconds after it ends. Against players in
+  null-sec, bubbles go up, and modules overheat when the tank or the chase
+  needs it.
+- **Tractor units and salvage.** A ratter drops a mobile tractor unit after
+  clearing an anomaly, scoops the loot and the unit, and calls a corpmate in
+  a salvage ship to salvage the wrecks. `EVEJS_PLAYER_BOTS_SALVAGE=0`,
+  `_OVERHEAT=0` and `_BUBBLES=0` turn those off (also in Settings > Work).
+- **Fixed: the server froze for minutes when a corporation was absorbed.**
+  A failing bot corporation used to hand over all its pilots at once, and
+  each move rewrites the whole corporation table, so a big corporation could
+  hold the game for many minutes (and again after every restart). Absorptions
+  are now queued: pilots move one at a time, only while no player is online
+  and the server is calm, and nothing starts in the first 15 minutes after a
+  restart. A wallet that can't be read no longer counts as broke.
+- **One-click brain setup.** The Brain page has Set up automatically (finds
+  the local Ollama container or Ollama on this PC, keeps the fastest model
+  that can use the bots' tools, or has the brain download one), and guided
+  setups for this PC, another PC or an API key. With no Ollama anywhere it
+  adds the local Ollama profile (CPU or NVIDIA GPU) to `COMPOSE_PROFILES` in
+  `.env`; rebuild once. The dashboard container now mounts `.env` (never
+  creating it) for this.
+- **Online is real; nobody idles in play hours.** A pilot shows online only
+  with a session or a job; every pilot inside its play hours is covered by
+  the living floor, so the director gives each one work. More settings:
+  director pace (batch size, stuck-job limit, lag halving), sight (jumps
+  around a player that are live, how long a pilot you talked to stays real),
+  story events (kill reports, incursions, market shocks, absorptions, convoy
+  leaks), and corporation stock and hiring.
+- **Every setting on one Settings page, in sections**: Work, Population,
+  Jobs, Freight, Corporations, News and brain, Advanced, Names and world,
+  Reset (`#settings/<section>` opens one). New settings: floor fill time,
+  no-job retry, bots kept working while you play, idle pilots sent
+  exploring, exploration range, PI wider search and its retry, corporation
+  ship re-issue wait, work-order moon range, convoys on/off, convoys per
+  region, courier reward and its limits, escort cargo values, news
+  mentions in Local, chat reply wait, and the brain's thinking bursts. The
+  brain's model server and the director process switch moved here from the
+  Brain and Director pages.
+- **Dashboard graphs and cargo.** The server keeps 24 hours of one-minute
+  samples (population against the living floor, jobs mix, lag, memory,
+  sessions, director results) and the pages graph them. A new Freight page
+  shows what every pilot on a job is carrying and the convoys; each
+  corporation has a Hangars tab. A new page clears at once instead of
+  showing the last page's content under its title; Processes polls one
+  request at a time.
+- **Null-sec work orders mine at home.** `/bots corp work` for a corporation
+  whose HQ is in low or null security no longer sends its miners to the
+  nearest high-sec belts. They mine in the corporation's own space: a live
+  moon field of the corporation or its alliance within 3 jumps of the HQ
+  first, then the territory's mining base, then the HQ's own belts.
 - **Dashboard counts on-paper pilots.** Online and In space now count
   pilots working out of sight as players see them: online when the online
   list shows them, in space when their job has them undocked on paper. The
@@ -171,7 +284,7 @@ the Windows launcher package adds a fourth number for its own releases.
   autoscale's floor replaces Director cap floor while the autoscale is on.
   `EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR` and `EVEJS_PLAYER_BOTS_MIN_WORKING`
   still set fixed numbers. The perf record shows how many were called in.
-- **Review round (Indra's answers, 2026-12-06).**
+- **Review round (Luna's answers, 2026-12-06).**
   - *A late brain:* when the brain misses a player's wait (a PM, an
     @mention, corp or fleet chat aimed at a bot), the bot says in character
     that its comms are lagging, the server log and the dashboard (brain
@@ -226,7 +339,7 @@ the Windows launcher package adds a fourth number for its own releases.
     while docked, so the fleet window, fleet chat orders and warps could
     miss them). A bot that accepts a player's invitation is registered at
     once; such bots are never cut by the autoscale.
-- **CONCORD corporations fly Marshals** (Indra, 2026-12-05). Their pilots
+- **CONCORD corporations fly Marshals** (Luna, 2026-12-05). Their pilots
   had never got one: a Marshal needs Black Ops (itself on a Battleship V),
   the catalog's Marshal fits carry officer and deadspace modules over the
   GM budget, and CONCORD hulls are not on the market.

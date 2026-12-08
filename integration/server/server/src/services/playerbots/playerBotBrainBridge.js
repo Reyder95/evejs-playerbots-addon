@@ -30,7 +30,7 @@ const SNAPSHOT_MS = 30_000;
 const LINE_WAIT_MS = () => Math.max(250, Number(process.env.EVEJS_PLAYER_BOTS_BRAIN_CHAT_WAIT_MS) || 30_000);
 const REQUEST_TIMEOUT_MS = 20_000;
 const POLL_MS = 750;
-const LOCAL_LOG = 8;
+const LOCAL_LOG = 16;
 const MAX_BATCH = 64;
 
 const state = {
@@ -87,7 +87,7 @@ function setBrainOnline(online) {
   try { require("./playerBotChatRuntime").announceBrainState(online, oneBotPerWatchedSystem()); } catch (_) { /* best effort */ }
 }
 
-// The brain was late answering a player (Indra, 2026-12-05): the bot told
+// The brain was late answering a player (Luna, 2026-12-05): the bot told
 // the player so (playerBotChatRuntime), the server log and the dashboard
 // (status().late) say so, and bots run on their own lines (the brain-offline
 // routine) until the brain answers a probe on time again.
@@ -225,7 +225,9 @@ function onLocalMessage(event) {
   let authorName = String(event.entry && (event.entry.characterName || event.entry.name) || "");
   if (!authorName) { try { authorName = String(readCharacterRecord(authorID).characterName || authorID); } catch (_) { authorName = String(authorID); } }
   const log = state.localLog.get(systemID) || [];
-  log.push({ from: authorName, text: String(event.message || "").slice(0, 200) });
+  const authorIsBot = Boolean(require("./playerBotRuntime").getBotByCharacterID(authorID));
+  log.push({ from: authorName, characterID: authorID, player: !authorIsBot, at: Date.now(),
+    text: String(event.message || "").replace(/<url=[^>]*>(.*?)<\/url>/g, "$1").slice(0, 300) });
   while (log.length > LOCAL_LOG) log.shift();
   state.localLog.set(systemID, log);
   if (state.localLog.size > 2_000) state.localLog.delete(state.localLog.keys().next().value);
@@ -416,11 +418,11 @@ function pollKillmails(now = Date.now()) {
       state.lastLossByBot.set(victimID, now);
       if (state.lastLossByBot.size > 5_000) state.lastLossByBot.delete(state.lastLossByBot.keys().next().value);
       try { require("./playerBotFightBackRuntime").noteLoss(victimBot, killerID); } catch (_) { /* hunts are optional */ }
-      noteEvent("loss", { characterID: victimID, killerCharacterID: killerID, killerName: names(killerID), systemID });
+      noteEvent("loss", { characterID: victimID, killerCharacterID: killerID, killerName: names(killerID), systemID, shipName: typeNameOf(shipTypeID) });
       if (!recent) require("./playerBotChatRuntime").onLoss(victimBot, { killerCharacterID: killerID, systemID }).catch(() => {});
     }
     if (killerBot && victimID && !victimBot) {
-      noteEvent("kill", { characterID: killerID, victimCharacterID: victimID, victimName: names(victimID), systemID });
+      noteEvent("kill", { characterID: killerID, victimCharacterID: victimID, victimName: names(victimID), systemID, shipName: typeNameOf(shipTypeID) });
       require("./playerBotChatRuntime").onKill(killerBot, { victimCharacterID: victimID, systemID }).catch(() => {});
     }
   }
@@ -541,7 +543,9 @@ function enqueue(event) {
 // REPLY_WAIT_MS for the model. 10 s was shorter than one queued request on a
 // 24B model (the brain itself gives a line 8 s, then retries once), so
 // replies to players were dropped whenever the GPU was busy.
-const REPLY_WAIT_MS = () => Math.max(250, Number(process.env.EVEJS_PLAYER_BOTS_BRAIN_REPLY_WAIT_MS) || 25_000);
+const REPLY_WAIT_MS = () => {
+  try { return Math.max(1000, 1000 * Number(require("./playerBotConfigurationRuntime").setting("chatReplyWaitSeconds", 25))); } catch (_) { return Math.max(250, Number(process.env.EVEJS_PLAYER_BOTS_BRAIN_REPLY_WAIT_MS) || 25_000); }
+};
 const REPLY_KINDS = new Set(["reply", "mention", "pm", "corp-reply", "fleet-reply", "interpret"]);
 function corpVoice(corporationID) {
   try { return require("./playerBotCorpVoiceRuntime").voiceFor(corporationID); } catch (_) { return ""; }
@@ -585,10 +589,26 @@ async function interpretOrder(bot, text) {
   try { return JSON.parse(String(raw).replace(/^[^{]*/, "").replace(/[^}]*$/, "")); } catch (_) { return null; }
 }
 
+// Ship fits for a corporation role (Settings > Ship fits): the brain answers
+// with JSON {"fits":[{name,hull,modules,drones,minBalanceM}],"note"}; the raw
+// line, or null when the brain is off or late.
+function suggestFits(bot, values, waitMs = 120_000) {
+  if (!enabled()) return Promise.resolve(null);
+  return askLine(bot, "fit-suggest", values, Math.max(5_000, Number(waitMs) || 120_000));
+}
+
+function typeNameOf(typeID) {
+  try { return String((require("../inventory/itemTypeRegistry").resolveItemByTypeID(positive(typeID)) || {}).name || ""); } catch (_) { return ""; }
+}
+
 // Fire-and-forget game events the brain may react to with commands.
 function noteEvent(type, payload = {}) {
   if (!enabled()) return false;
   const extra = {};
+  // Where it happened, by name, for the pilot's diary.
+  if (positive(payload.systemID) && !payload.systemName) {
+    try { extra.systemName = String((require("../../space/worldData").getSolarSystemByID(positive(payload.systemID)) || {}).solarSystemName || ""); } catch (_) { /* by ID */ }
+  }
   // The bot's corporation, so the brain can learn for it.
   if (positive(payload.characterID) && !positive(payload.corporationID)) {
     try {
@@ -634,6 +654,11 @@ function buildSnapshot() {
     if (out.length >= 300) break;
     const presence = space.getBotPresenceInfo(bot);
     if (!presence || !watched.has(positive(presence.solarSystemID))) continue;
+    // Only pilots in sight talk (Luna, 2026-12-06): pilots on paper write
+    // no brain lines.
+    let known = null;
+    try { known = require("./playerBotBrainContextRuntime").situation(bot); } catch (_) { known = null; }
+    if (!known) continue;
     const operation = typeof operations.peekOperation === "function" ? operations.peekOperation(bot.characterID) : operations.getOperation(bot.characterID);
     out.push({
       characterID: positive(bot.characterID),
@@ -646,31 +671,14 @@ function buildSnapshot() {
       job: operation ? { kind: operation.kind, stage: operation.stage, status: operation.status } : null,
       idle: !operation || !["active", "holding"].includes(operation.status),
       wallet: walletBand(bot),
+      situation: known.text,
+      grid: known.grid,
+      fight: known.fight === true,
     });
   }
-  // A few pilots nobody can hear, in pairs from the same corporation, for
-  // the brain's off-duty banter: a random stretch of the roster each time.
+  // Off-duty banter between pilots nobody can hear stopped (Luna,
+  // 2026-12-06): pilots on paper write no brain lines.
   const offstage = [];
-  if (roster.length) {
-    const byCorp = new Map();
-    const start = Math.floor(Math.random() * roster.length);
-    for (let step = 0; step < Math.min(400, roster.length) && offstage.length < 6; step += 1) {
-      const bot = roster[(start + step) % roster.length];
-      const corporationID = positive(bot && bot.corporationID);
-      if (!corporationID || bot.status === "paused") continue;
-      const presence = space.getBotPresenceInfo(bot);
-      if (presence && watched.has(positive(presence.solarSystemID))) continue;
-      const first = byCorp.get(corporationID);
-      if (first === undefined) { byCorp.set(corporationID, bot); continue; }
-      if (first === null) continue;
-      byCorp.set(corporationID, null); // one pair a corporation
-      for (const member of [first, bot]) {
-        const operation = operations.getOperation(member.characterID);
-        offstage.push({ characterID: positive(member.characterID), name: member.characterName, corporationID, specialty: member.specialty,
-          ship: shipOf(member), job: operation ? { kind: operation.kind } : null });
-      }
-    }
-  }
   // Bot corporations, compactly, for the brain's corp strategy.
   const corps = new Map();
   for (const bot of roster) {
@@ -746,7 +754,13 @@ function buildSnapshot() {
   try { lives = lifeSlice(out, players); } catch (_) { lives = []; }
   let story = null;
   try { story = require("./playerBotStoryRuntime").brief(10); } catch (_) { story = null; }
-  return { at: Date.now(), bots: out, offstage, players, corporations, gangs, capitals, voices, orders, industry, lives, story };
+  // Recent Local in systems with players, so conversations read what was said.
+  const local = {};
+  for (const systemID of new Set(players.map((player) => player.systemID))) {
+    const log = state.localLog.get(positive(systemID));
+    if (log && log.length) local[systemID] = log.slice(-12);
+  }
+  return { at: Date.now(), bots: out, offstage, players, corporations, gangs, capitals, voices, orders, industry, lives, story, local };
 }
 
 const LIVES_PER_SNAPSHOT = 24;
@@ -986,6 +1000,8 @@ module.exports = {
   noteLate,
   REPLY_KINDS,
   interpretOrder,
+  suggestFits,
+  botsInSystem,
   corporationPriorities,
   enabled,
   noteEvent,

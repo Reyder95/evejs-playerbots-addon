@@ -51,7 +51,7 @@ test("items are queued by name or type ID; raw materials and unknown names are r
 
 test("the plan puts the queue first and never sells queued builds", () => {
   const source = fs.readFileSync(file, "utf8");
-  assert.match(source, /const targets = botRun \? \[\.\.\.queued, \.\.\.shipStock, \.\.\.doctrineTargets\(corp, members\)\] : \[\.\.\.queued\];/);
+  assert.match(source, /const targets = botRun \? \[\.\.\.queued, \.\.\.shipStock, \.\.\.doctrineTargets\(corp, members, stock\)\] : \[\.\.\.queued\];/);
   assert.match(source, /if \(target\.reason === "queue" \|\| target\.reason === "stock"\) continue;/, "queued builds and the ship stock are never sold");
   assert.match(source, /const wanted = Number\(entry\.baseline \|\| 0\) \+ entry\.quantity;/, "stock already held is not counted");
 });

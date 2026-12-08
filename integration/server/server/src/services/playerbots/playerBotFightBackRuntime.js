@@ -270,7 +270,12 @@ function respond(bot, attacker, scene, operation) {
   // Miners do not fight pilots (they warp off); fighters and combat jobs do.
   const fighter = ["security", "piracy"].includes(bot.specialty) ||
     (operation && operation.kind === "combat");
-  if (!fighter) return false;
+  if (!fighter) {
+    // A pilot that will not fight still runs its tank and its escape
+    // modules (micro jump drive, ECM burst) as it gets away.
+    try { require("./playerBotModuleUseRuntime").useModules(bot, deps.space().getActorSpace(bot), { target: attacker, withdrawing: true, force: true }); } catch (_) { /* modules */ }
+    return false;
+  }
   let attached;
   try { attached = deps.space().getActorSpace(bot); } catch (_) { return false; }
   if (!attached || !attached.entity || !healthy(attached.entity)) return false;

@@ -53,7 +53,7 @@ function form() {
 
 function draw() {
   $("view").innerHTML = `${pageHead("flag", "Alliances", "Bot alliances: formed by shared enemies, by empire, or by you")}
-    ${notice(`Alliance mode: <strong>${esc(MODES[data.mode] || "")}</strong> (change it in Settings → Headquarters). The founding corporation's CEO creates the alliance in game for the usual 1B ISK fee (the add-on hands it over); allies apply and join 24 hours after they are accepted.`, "info")}
+    ${notice(`Alliance mode: <strong>${esc(MODES[data.mode] || "")}</strong> (change it in Settings → Corporations). The founding corporation's CEO creates the alliance in game for the usual 1B ISK fee (the add-on hands it over); allies apply and join 24 hours after they are accepted.`, "info")}
     <div class="panel"><div class="panel-head"><h2>Alliance plans</h2></div>${data.designs.length
       ? `<div class="table-wrap"><table><thead><tr><th></th><th>Alliance</th><th>Founder</th><th>Allies</th><th>Status</th><th></th></tr></thead><tbody>${data.designs.map(designRow).join("")}</tbody></table></div>`
       : emptyState("flag", "No alliances yet", "Set one up below, or let shared enemies bring corporations together.")}</div>

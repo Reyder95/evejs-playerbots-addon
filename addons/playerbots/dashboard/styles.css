@@ -357,6 +357,10 @@ th { background: var(--raised); border-bottom: 1px solid var(--line); border-top
 td { border-bottom: 1px solid var(--line-soft); padding: 10px 14px; vertical-align: middle; }
 tbody tr:last-child td { border-bottom: 0; }
 th.num, td.num { font-variant-numeric: tabular-nums; text-align: right; }
+.th-sort { all: unset; cursor: pointer; display: inline-flex; gap: 4px; align-items: center; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; }
+.th-sort:hover, .th-sort.active { color: var(--text); }
+.th-sort:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: 2px; border-radius: 3px; }
+.th-arrow { font-size: 9px; min-width: 9px; }
 tr.clickable { cursor: pointer; transition: background-color .1s; }
 tr.clickable:hover { background: var(--hover); }
 tr.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -528,7 +532,8 @@ a.pill:hover { filter: brightness(1.12); }
 .corp-tabs[data-active="pilots"] > .tab-pilots,
 .corp-tabs[data-active="skins"] > .tab-skins,
 .corp-tabs[data-active="logo"] > .tab-logo,
-.corp-tabs[data-active="log"] > .tab-log { display: block; }
+.corp-tabs[data-active="log"] > .tab-log,
+.corp-tabs[data-active="hangars"] > .tab-hangars { display: block; }
 
 /* ------------------------------------------------------------- drawer */
 
@@ -971,3 +976,53 @@ html:not(.dev) .dev-only { display: none !important; }
 .wh-legend i { border-radius: 50%; display: inline-block; height: 9px; margin-right: 5px; width: 9px; }
 .wh-legend .high { background: var(--sec-high); } .wh-legend .low { background: var(--sec-low); }
 .wh-legend .null { background: var(--sec-null); } .wh-legend .wspace { background: var(--violet); }
+
+/* Charts (js/charts.js) */
+.chart-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); margin-bottom: 14px; }
+.chart-box { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px 8px; min-width: 0; }
+.chart-head h3 { font-size: 13px; font-weight: 600; margin: 0; }
+.chart-head p { color: var(--muted); font-size: 12px; margin: 2px 0 0; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 4px; font-size: 12px; color: var(--muted); }
+.chart-legend span { align-items: center; display: inline-flex; gap: 6px; white-space: nowrap; }
+.chart-legend i, .chart-tip i { border-radius: 2px; display: inline-block; height: 8px; width: 8px; }
+.chart-legend b { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 600; }
+svg.chart { display: block; height: auto; overflow: visible; width: 100%; }
+svg.chart .grid { stroke: var(--line-soft); stroke-width: 1; vector-effect: non-scaling-stroke; }
+svg.chart .tick { fill: var(--faint); font-size: 10px; font-variant-numeric: tabular-nums; }
+svg.chart path.line { fill: none; stroke-linejoin: round; stroke-width: 1.8; vector-effect: non-scaling-stroke; }
+svg.chart path.line.dashed { stroke-dasharray: 5 4; opacity: .85; }
+svg.chart path.area { opacity: .12; stroke: none; }
+svg.chart path.band { opacity: .75; stroke: none; }
+svg.chart .cursor { stroke: var(--line-strong); stroke-width: 1; vector-effect: non-scaling-stroke; }
+svg.chart.bars rect { opacity: .9; }
+.chart-empty { align-items: center; color: var(--faint); display: flex; font-size: 12px; justify-content: center; }
+.chart-tip { background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); box-shadow: var(--shadow); display: grid; font-size: 12px; gap: 3px; padding: 7px 9px; pointer-events: none; position: fixed; z-index: 1000; }
+.chart-tip span { align-items: center; color: var(--muted); display: flex; gap: 6px; }
+.chart-tip b { color: var(--text); margin-left: auto; padding-left: 10px; font-variant-numeric: tabular-nums; }
+/* Freight and hangars */
+.cargo-list { display: flex; flex-wrap: wrap; gap: 4px; }
+.cargo-list .pill { font-size: 11px; }
+.hangar-division { border-top: 1px solid var(--line-soft); padding: 8px 0; }
+.hangar-division h4 { font-size: 12px; font-weight: 600; margin: 0 0 6px; }
+.hangar-division h4 span { color: var(--muted); font-weight: 400; margin-left: 6px; }
+/* Settings sections (js/view-settings.js) */
+.settings-sections [class^="sec-"] { display: none; }
+.settings-sections[data-active="work"] .sec-work,
+.settings-sections[data-active="population"] .sec-population,
+.settings-sections[data-active="jobs"] .sec-jobs,
+.settings-sections[data-active="freight"] .sec-freight,
+.settings-sections[data-active="corps"] .sec-corps,
+.settings-sections[data-active="fits"] .sec-fits,
+.settings-sections[data-active="brain"] .sec-brain,
+.settings-sections[data-active="advanced"] .sec-advanced,
+.settings-sections[data-active="world"] .sec-world,
+.settings-sections[data-active="danger"] .sec-danger { display: block; }
+.settings-sections[data-active="world"] #settings-bar,
+.settings-sections[data-active="danger"] #settings-bar,
+.settings-sections[data-active="fits"] #settings-bar { display: none; }
+/* Brain setup (js/brain-setup.js) */
+.setup-log { list-style: none; margin: 12px 0 0; padding: 0; font-size: 13px; }
+.setup-log li { color: var(--muted); padding: 2px 0; }
+.setup-log li.good { color: var(--good); }
+.setup-log li.warn { color: var(--warn-text); }
+.setup-log li.bad { color: var(--bad-text); }

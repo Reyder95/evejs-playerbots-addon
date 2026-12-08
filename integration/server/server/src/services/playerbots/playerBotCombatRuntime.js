@@ -607,10 +607,16 @@ function findNearestCombatAnomalyBase(bot, fitProfile, maxHops = 20, options = {
     fitProfile.droneDamageTypeByID || {},
   ]);
   const targetDifficulty = normalizeID(options.targetDifficulty);
-  const limitCandidatesToTargetTier = (candidates) => targetDifficulty
+  const maxSecurity = Number(options.maxSecurity) || 0;
+  const underSecurity = (candidates) => maxSecurity > 0
+    ? candidates.filter((candidate) => {
+      try { return Number(require("../../space/worldData").getSolarSystemByID(candidate.systemID)?.security ?? 1) < maxSecurity; } catch (_) { return false; }
+    })
+    : candidates;
+  const limitCandidatesToTargetTier = (candidates) => underSecurity(targetDifficulty
     ? candidates.filter((candidate) => candidate.siteDifficulty <=
       Math.min(targetDifficulty, Number(fitProfile.maxSiteDifficulty) || targetDifficulty))
-    : candidates;
+    : candidates);
   const cached = combatBaseCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     const eligible = limitCandidatesToTargetTier(cached.candidates);
@@ -1682,6 +1688,13 @@ async function advanceCombatInner(operation, bot, kit) {
       const simulatedClear = startSimulatedPatrol(operation, bot, kit, readCharacterRecord(bot.characterID));
       if (simulatedClear) return simulatedClear;
     }
+    if (operation.siteInstanceID && !space.getSpaceState(bot).inSpace) {
+      // A mobile tractor unit for the loot after the site (playerBotSalvageRuntime).
+      try {
+        const bought = require("./playerBotSalvageRuntime").stockTractorUnit(bot);
+        if (bought) kit.record(operation, `Bought a ${bought.bought} for the loot after the site (${Math.round(bought.cost).toLocaleString("en-US")} ISK).`);
+      } catch (_) { /* loots by hand */ }
+    }
     if (operation.siteInstanceID) {
       const alreadyInSpace = space.getSpaceState(bot).inSpace;
       const undocked = alreadyInSpace ? { success: true } : space.undock(bot, { allowOverCapacityDeparture: true });
@@ -2067,6 +2080,16 @@ async function advanceCombatInner(operation, bot, kit) {
     }
 
     if (operation.stage === "site-loot") {
+      // The site is clear: a mobile tractor unit gathers the loot and a
+      // corpmate salvages the wrecks (playerBotSalvageRuntime); without one
+      // the pilot loots by hand below.
+      let unitStep = null;
+      try {
+        unitStep = require("./playerBotSalvageRuntime").siteLootStep(operation, bot, kit, {
+          scene, entity, session, wrecks: listUnlootedSiteWrecks(scene, operation.siteInstanceID, operation),
+        });
+      } catch (_) { unitStep = null; }
+      if (unitStep) return unitStep;
       const wreck = listUnlootedSiteWrecks(scene, operation.siteInstanceID, operation)
         .sort((left, right) => {
           const leftDistance = state.distanceTo(left.itemID) ?? Number.POSITIVE_INFINITY;

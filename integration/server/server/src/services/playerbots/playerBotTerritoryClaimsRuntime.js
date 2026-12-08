@@ -3,14 +3,18 @@
 // Territory claims for the Territory Map add-on. Claims are null-sec only. A
 // corporation first anchors an Upwell station (a dockable structure) in
 // null-sec; that system is where its territory starts. A claim stakes a
-// system the corporation means to take: it may hold up to MAX_CLAIMS at a
-// time, each a stargate jump from its station system, its other claims or
-// the systems it already holds by sovereignty. Each claimed system without
-// sovereignty gets a neutral Sovereignty Hub, which the corporation's
-// sovereignty pilots capture by Entosis. Once a claimed system is captured
-// (the corporation holds its sovereignty), the claim is spent and the
-// corporation may claim another. Bot-run corporations claim on their own;
-// the operator can claim and unclaim for any corporation from the map.
+// system the corporation means to take, each a stargate jump from its station
+// system, its other claims or the systems it already holds by sovereignty.
+// The operator can claim (up to MAX_CLAIMS at a time) and unclaim for any
+// corporation from the map; each such claim gets a neutral Sovereignty Hub to
+// capture at once. Corporations also claim on their own (Luna, 2026-12-07):
+// bot-run corporations, and player corporations in an alliance with bot
+// members, claim every capturable null-sec system one jump from the systems
+// they hold or have a station in, with no cap. Those claims get no free hub:
+// the corporation's sovereignty pilots buy one (or its builders make one) and
+// a corporation freighter launches it at the sun (playerBotSovHubRuntime);
+// then the sovereignty pilots capture it by Entosis. Once a claimed system is
+// captured (the corporation holds its sovereignty), the claim is spent.
 // A system claimed by more than one corporation, or claimed by one and held
 // by another, is contested; a bot-run party declares a normal EveJS
 // corporation war on its rival, and its war pilots patrol contested systems.
@@ -44,16 +48,32 @@ function load() {
   const raw = stored.success && stored.data && stored.data.claims;
   for (const [corporationID, systems] of Object.entries(raw || {})) {
     const id = positiveID(corporationID);
-    const list = (Array.isArray(systems) ? systems : []).map(positiveID).filter(Boolean).slice(0, MAX_CLAIMS);
+    const list = (Array.isArray(systems) ? systems : []).map(positiveID).filter(Boolean);
     if (id && list.length) claims[id] = [...new Set(list)];
   }
-  cache = { claims };
+  // The operator's claims (from the map or the world seed). Stores from before
+  // the split held only operator and capped bot claims: all count as the
+  // operator's, so their free hubs stay as they were.
+  const operator = {};
+  const rawOperator = stored.success && stored.data && stored.data.operator;
+  for (const [corporationID, systems] of Object.entries(rawOperator || (raw || {}))) {
+    const id = positiveID(corporationID);
+    const list = (Array.isArray(systems) ? systems : []).map(positiveID).filter((systemID) => systemID && (claims[id] || []).includes(systemID));
+    if (id && list.length) operator[id] = [...new Set(list)];
+  }
+  cache = { claims, operator };
   return cache;
 }
 
 function writeClaimsRecord(r, state) {
   r.ensureTable("playerBots");
-  const result = r.write("playerBots", STORE_PATH, { claims: state.claims, updatedAt: new Date().toISOString() });
+  const operator = {};
+  for (const [corporationID, systems] of Object.entries(state.operator || {})) {
+    const kept = (systems || []).filter((systemID) => (state.claims[corporationID] || []).includes(systemID));
+    if (kept.length) operator[corporationID] = kept;
+  }
+  state = { claims: state.claims, operator };
+  const result = r.write("playerBots", STORE_PATH, { claims: state.claims, operator, updatedAt: new Date().toISOString() });
   if (!result.success) throw new Error(result.errorMsg || "TERRITORY_WRITE_FAILED");
   cache = state;
   reachCache.clear();
@@ -239,11 +259,12 @@ function claim(corporationIDValue, systemIDValue) {
   }
   const state = load();
   const held = state.claims[corporationID] || [];
+  const ordered = (state.operator || {})[corporationID] || [];
   const owned = ownedSystems(corporationID);
   const anchors = anchorSystems(corporationID);
   if (owned.has(systemID)) return { success: false, statusCode: 409, message: "The corporation already holds this system by sovereignty." };
-  if (held.includes(systemID)) return { success: false, statusCode: 409, message: "The corporation already claims this system." };
-  if (held.length >= MAX_CLAIMS) {
+  if (ordered.includes(systemID)) return { success: false, statusCode: 409, message: "The corporation already claims this system." };
+  if (ordered.length >= MAX_CLAIMS) {
     return { success: false, statusCode: 409, message: `A corporation can have at most ${MAX_CLAIMS} open claims; capture one by sovereignty to free a slot.` };
   }
   if (!anchors.size && !owned.size) {
@@ -253,9 +274,11 @@ function claim(corporationIDValue, systemIDValue) {
   if (!linked) {
     return { success: false, statusCode: 409, message: "The system must be its station system or a stargate jump from a system it claims or holds." };
   }
-  save({ claims: { ...state.claims, [corporationID]: [...held, systemID] } });
+  // An automatic claim the operator confirms becomes the operator's (and gets its free hub).
+  const systems = held.includes(systemID) ? held : [...held, systemID];
+  save({ claims: { ...state.claims, [corporationID]: systems }, operator: { ...(state.operator || {}), [corporationID]: [...ordered, systemID] } });
   ensureCaptureTarget(systemID);
-  return { success: true, corporationID, systems: [...held, systemID] };
+  return { success: true, corporationID, systems };
 }
 
 // Removing a claim also drops claims no longer linked to a station system or
@@ -269,12 +292,17 @@ function unclaim(corporationIDValue, systemIDValue) {
   const kept = connectedClaims(held.filter((id) => id !== systemID), anchorSystems(corporationID), ownedSystems(corporationID));
   const claims = { ...state.claims };
   if (kept.length) claims[corporationID] = kept; else delete claims[corporationID];
-  save({ claims });
+  save({ claims, operator: state.operator || {} });
   return { success: true, corporationID, systems: kept, removed: held.filter((id) => !kept.includes(id)) };
 }
 
 function getClaims() {
   return load().claims;
+}
+
+// The operator's claims (they get a free hub); the rest are automatic.
+function getOperatorClaims() {
+  return load().operator || {};
 }
 
 // Systems within maxHops stargate jumps of a corporation's territory (its
@@ -398,12 +426,16 @@ function reconcileClaims(bots = [], options = {}) {
     summary.dropped += open.length - kept.length;
     if (kept.length) claims[corporationID] = kept;
   }
+  const operator = {};
+  for (const [corporationID, systems] of Object.entries(state.operator || {})) {
+    const kept = systems.filter((id) => (claims[corporationID] || []).includes(id));
+    if (kept.length) operator[corporationID] = kept;
+  }
   const autoclaim = String(process.env.EVEJS_PLAYER_BOTS_TERRITORY_AUTOCLAIM ?? "1").trim() !== "0";
   if (autoclaim) {
     const rosterIDs = new Set((Array.isArray(bots) ? bots : []).map((bot) => Number(bot.characterID)));
+    const botCorporations = new Set((Array.isArray(bots) ? bots : []).map((bot) => positiveID(bot.corporationID)).filter(Boolean));
     const corporationState = require("../corporation/corporationState");
-    const claimants = new Map();
-    for (const systems of Object.values(claims)) for (const id of systems) claimants.set(id, (claimants.get(id) || 0) + 1);
     const bases = new Map();
     for (const [corporationID, stations] of anchors) bases.set(corporationID, new Set(stations));
     for (const [corporationID, owned] of ownedBy) {
@@ -411,53 +443,70 @@ function reconcileClaims(bots = [], options = {}) {
     }
     for (const [corporationID, stations] of [...bases].sort((a, b) => a[0] - b[0])) {
       const record = corporationState.getCorporationRecord(corporationID) || {};
-      if (record.isNPC === true || !rosterIDs.has(Number(record.ceoID))) continue; // bot-run only
+      if (record.isNPC === true || record.deleted) continue;
+      const allianceID = positiveID(record.allianceID);
+      // Bot-run corporations, and player corporations in an alliance whose
+      // bot members do the work.
+      const botRun = rosterIDs.has(Number(record.ceoID));
+      if (!botRun && !(allianceID && botCorporations.has(corporationID))) continue;
       const held = claims[corporationID] || [];
       const owned = ownedBy.get(corporationID) || new Set();
-      if (held.length >= MAX_CLAIMS) continue;
-      if ((held.length || owned.size) && nowMs - (lastExpansionAtMs.get(corporationID) || 0) < EXPANSION_INTERVAL_MS) continue;
-      const candidates = new Set([...stations].filter((id) => !owned.has(id) && !held.includes(id)));
-      for (const id of [...held, ...owned, ...stations]) for (const next of neighbours(id)) {
-        if (!held.includes(next) && !owned.has(next) && isNullsec(next)) candidates.add(next);
+      // Allies' claims are left to them: two corporations of one alliance
+      // never contest a system.
+      const allied = new Set();
+      if (allianceID) {
+        for (const [otherID, systems] of Object.entries(claims)) {
+          if (Number(otherID) !== corporationID && allianceOf(Number(otherID)) === allianceID) systems.forEach((id) => allied.add(id));
+        }
       }
-      const rank = (id) => (stations.has(id) ? 0 : 1) * 100 + (owners.has(id) ? 20 : 0) + (claimants.get(id) || 0);
-      const next = [...candidates].sort((a, b) => rank(a) - rank(b) || a - b)[0] || 0;
-      if (!next) continue;
-      claims[corporationID] = [...held, next];
-      claimants.set(next, (claimants.get(next) || 0) + 1);
+      // Every capturable system one jump from what it holds or has a station
+      // in (and an unheld station system itself), nobody holding it yet.
+      const candidates = new Set([...stations].filter((id) => !owners.has(id)));
+      for (const id of [...owned, ...stations]) for (const next of neighbours(id)) {
+        if (!owners.has(next) && isNullsec(next)) candidates.add(next);
+      }
+      const added = [...candidates].filter((id) => !held.includes(id) && !allied.has(id) && capturable(id)).sort((a, b) => a - b);
+      if (!added.length) continue;
+      claims[corporationID] = [...held, ...added];
       lastExpansionAtMs.set(corporationID, nowMs);
-      summary.claimed += 1;
+      summary.claimed += added.length;
     }
   }
-  const claimsChanged = JSON.stringify(claims) !== JSON.stringify(state.claims);
+  const claimsChanged = JSON.stringify(claims) !== JSON.stringify(state.claims) ||
+    JSON.stringify(operator) !== JSON.stringify(state.operator || {});
   if (options && options._deferSave === true) {
-    return { summary, claims, owners, claimsChanged };
+    return { summary, claims, operator, owners, claimsChanged };
   }
-  if (claimsChanged) save({ claims });
-  // A few capture targets per pass for claimed systems that need one.
+  if (claimsChanged) save({ claims, operator });
+  summary.captureTargets = placeOperatorHubs(operator, owners);
+  return summary;
+}
+
+// A few free capture targets per pass, for the operator's claims only.
+function placeOperatorHubs(operator, owners) {
   let placed = 0;
-  for (const systems of Object.values(claims)) {
+  for (const systems of Object.values(operator || {})) {
     for (const systemID of systems) {
-      if (placed >= 5) break;
+      if (placed >= 5) return placed;
       if (!owners.has(systemID) && ensureCaptureTarget(systemID)) placed += 1;
     }
   }
-  summary.captureTargets = placed;
-  return summary;
+  return placed;
+}
+
+// A system the game lets anyone claim (no faction or special space).
+function capturable(systemID) {
+  try {
+    const rules = require("../sovereignty/sovSystemRules");
+    return typeof rules.isSovereigntyClaimableSolarSystem !== "function" || rules.isSovereigntyClaimableSolarSystem(systemID) !== false;
+  } catch (_) { return true; }
 }
 
 async function reconcileClaimsDurable(bots = [], options = {}) {
   const prepared = reconcileClaims(bots, { ...(options || {}), _deferSave: true });
-  const { summary, claims, owners, claimsChanged } = prepared;
-  if (claimsChanged) await saveDurable({ claims });
-  let placed = 0;
-  for (const systems of Object.values(claims)) {
-    for (const systemID of systems) {
-      if (placed >= 5) break;
-      if (!owners.has(systemID) && ensureCaptureTarget(systemID)) placed += 1;
-    }
-  }
-  summary.captureTargets = placed;
+  const { summary, claims, operator, owners, claimsChanged } = prepared;
+  if (claimsChanged) await saveDurable({ claims, operator });
+  summary.captureTargets = placeOperatorHubs(operator, owners);
   return summary;
 }
 
@@ -514,6 +563,7 @@ module.exports = {
   claim,
   unclaim,
   getClaims,
+  getOperatorClaims,
   getContested,
   getContestedSystemsForCorporation,
   getTerritoryWars,

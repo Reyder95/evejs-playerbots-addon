@@ -394,12 +394,14 @@ async function advance(operation, bot, kit) {
       }
     }
     const waiting = sourceStations(operation).filter((stationID) => stationID !== depotID && goodsAt(stationID).length);
-    if (waiting.length) {
-      operation.depositFailedPasses = 0;
-      await saveDepositKit(kit, operation);
-      return { delayMs: kit.STEP_DELAY_MS };
-    }
-    return await finishDepositKit(kit, operation, `Deposit complete: ${Number(operation.depositedUnits) || 0} unit(s) are in ${target.label} at headquarters ${depotID}.`);
+    if (!waiting.length) return await finishDepositKit(kit, operation, `Deposit complete: ${Number(operation.depositedUnits) || 0} unit(s) are in ${target.label} at headquarters ${depotID}.`);
+    // Goods wait at another of the job's stations: fetch them. This used to
+    // wait at headquarters for them to arrive by themselves, and miners sat
+    // docked in this stage for good (Luna, 2026-12-07).
+    operation.depositFailedPasses = 0;
+    await saveDepositKit(kit, operation);
+    const fetch = await kit.travelToStation(operation, bot, waiting[0]);
+    return fetch || { delayMs: kit.STEP_DELAY_MS };
   }
 
   if (carried.length) {

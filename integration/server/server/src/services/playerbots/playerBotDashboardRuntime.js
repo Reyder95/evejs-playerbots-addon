@@ -533,7 +533,7 @@ function createPlayerBotDashboardRuntime(options = {}) {
     // Pilots working out of every player's sight run as data, not sessions
     // (playerBotSightRuntime). They count as players see them: online when
     // the online list shows them (working, or in their play hours), and in
-    // space when their job has them undocked on paper (Indra, 2026-12-06).
+    // space when their job has them undocked on paper (Luna, 2026-12-06).
     let onPaperOnline = 0;
     let onPaperInSpace = 0;
     try {

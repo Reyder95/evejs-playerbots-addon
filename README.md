@@ -420,6 +420,12 @@ and so on; see [Roster and population](GUIDE.md#roster-and-population)).
 | `PLAYER_CORPORATION_BOT_LIMIT` | 1000 | Most bots one human-led corporation can hold |
 | `PLAYER_CORP_PROFIT_SHARE_PERCENT` | 75 | Share of a bot's net profit paid to its human-led corporation |
 | `BOT_CORP_OPERATION_SHARE_PERCENT` | 35 | Share of each profitable job paid to a bot-led corporation |
+| `BOT_CORP_DEBT_SHARE_PERCENT` | 70 | Share of each profitable job paid to a bot-led corporation while the pilot owes it for injectors, implants or a ship |
+| `SOV_HUBS` | `1` | Sovereignty pilots buy (or have their corporation build) Sovereignty Hubs for claimed systems, and corporation freighters launch them; `0` turns it off |
+| `SHIP_READINESS` | `1` | Pilots pick ships by money and job and get the skills (injectors, else free), fitting implants or a ship they can fly; `0` lets them pick only ships they can already fly |
+| `SALVAGE` | `1` | Ratters drop a mobile tractor unit after an anomaly and call a corpmate to salvage; `0` turns it off |
+| `OVERHEAT` | `1` | Bots overheat modules in fights with players; `0` turns it off |
+| `BUBBLES` | `1` | Bots with interdiction spheres or field generators bubble players in null-sec; `0` turns it off |
 | `CORP_MIN_PROFIT_SHARE_ISK` | 1 | Smallest corporation payout |
 | `AGENT_MISSIONS_ENABLED` | `1` | `0` stops giving pilots level 1 agent missions |
 | `MAX_AGENT_MISSIONS` | 12 | Most agent missions running at once (0–32; `0` lets running ones finish) |

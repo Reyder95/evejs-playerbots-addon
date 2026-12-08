@@ -27,6 +27,20 @@
 //   titan         doomsday only at a hostile capital in range; bridges a gang
 //                 for home defense and structure fights
 //
+// Corporation gates (Luna, 2026-12-07): every capital, industry capitals
+// included, needs a corporation big enough and a home outside high security
+// space where it says so; supercarriers and titans need null-sec sovereignty
+// held by the corporation's alliance. A corporation flies at most its
+// capital limit (Settings > Ship fits, 10 by default). Uses: home defense,
+// structures, and carriers and supercarriers rat anomalies around home.
+//
+//   kind             members   space
+//   freighter, JF    5         any
+//   Rorqual          10        low or null
+//   carrier/FAX/dread 10       low or null  (one more of each per 10 members)
+//   supercarrier     25        held null sov (one per 25 members)
+//   titan            40        held null sov (richest corp of the alliance)
+//
 // Moving: jump drive to a cyno lit by a corp cyno pilot (a cheap frigate with
 // a cynosural field generator, fuel and ozone bought on the market); gates
 // when a jump is not possible.
@@ -47,6 +61,9 @@ const deps = {
   fleetRuntime: lazy("../fleets/fleetRuntime"),
   bridge: lazy("./playerBotBrainBridge"),
   fleet: lazy("./playerBotFleetCommandRuntime"),
+  world: lazy("../../space/worldData"),
+  corporations: lazy("../corporation/corporationState"),
+  sov: lazy("../sovereignty/sovState"),
   repo: () => require("../../gameStore/tableRepository").createTableRepository("service:playerbots", { strict: true }),
 };
 
@@ -55,8 +72,24 @@ const KINDS = {
   fax: { groups: ["Force Auxiliary"], module: /Triage Module/ },
   dread: { groups: ["Dreadnought"], module: /Siege Module/ },
   titan: { groups: ["Titan"], module: /Doomsday|Superweapon/ },
+  super: { groups: ["Supercarrier"], module: /Fighter Support Unit|Networked Sensor Array/ },
 };
 const CAPITAL_GROUPS = new Set([485, 547, 1538, 30, 659, 4594]); // dread, carrier, fax, titan, supercarrier, lancer
+const INDUSTRY_GROUPS = new Set([883, 513, 902]); // Rorqual, freighter, jump freighter
+const KIND_BY_GROUP = { 485: "dread", 4594: "dread", 547: "carrier", 1538: "fax", 30: "titan", 659: "super", 883: "rorqual", 513: "freighter", 902: "jump-freighter" };
+const NEEDS = {
+  freighter: { members: 5, space: "any" },
+  "jump-freighter": { members: 5, space: "any" },
+  rorqual: { members: 10, space: "low" },
+  carrier: { members: 10, space: "low", per: 10 },
+  fax: { members: 10, space: "low", per: 10 },
+  dread: { members: 10, space: "low", per: 10 },
+  super: { members: 25, space: "sov", per: 25 },
+  titan: { members: 40, space: "sov" },
+};
+const DEFAULT_LIMIT = 10;
+const MAX_LIMIT = 200;
+const RAT_EVERY_MS = 2 * 60_000;
 const ROW = "/_playerBotCapitals";
 const BUY_EVERY_MS = 60 * 60_000;
 const CAUTIOUS_MS = 7 * 24 * 60 * 60_000;
@@ -111,7 +144,127 @@ function isCapitalType(typeID) {
 
 function kindOfHull(typeID) {
   const groupID = positive((deps.registry().resolveItemByTypeID(positive(typeID)) || {}).groupID);
-  return { 485: "dread", 547: "carrier", 1538: "fax", 30: "titan" }[groupID] || null;
+  return KIND_BY_GROUP[groupID] || null;
+}
+
+function anyCapital(typeID) {
+  const groupID = positive((deps.registry().resolveItemByTypeID(positive(typeID)) || {}).groupID);
+  return CAPITAL_GROUPS.has(groupID) || INDUSTRY_GROUPS.has(groupID);
+}
+
+// --------------------------------------------------------------- the gates
+
+function isNpcCorporation(corporationID) {
+  const id = positive(corporationID);
+  if (id >= 1_000_000 && id < 2_000_000) return true;
+  try { return Boolean((deps.corporations().getCorporationRecord(id) || {}).isNPC); } catch (_) { return false; }
+}
+
+let rosterCache = { at: 0, bots: [] };
+function roster(now = Date.now()) {
+  if (now - rosterCache.at < 60_000) return rosterCache.bots;
+  let bots = [];
+  try { const runtime = deps.bots(); bots = (typeof runtime.getPlanningRoster === "function" ? runtime.getPlanningRoster() : runtime.listBots()) || []; } catch (_) { bots = []; }
+  rosterCache = { at: now, bots };
+  return bots;
+}
+
+function members(corporationID) {
+  const id = positive(corporationID);
+  return roster().filter((bot) => positive(bot.corporationID) === id).length;
+}
+
+function securityOf(systemID) {
+  try { const system = deps.world().getSolarSystemByID(positive(systemID)); return system ? Number(system.security) : 1; } catch (_) { return 1; }
+}
+
+function homeSystem(corporationID) {
+  try {
+    const corp = deps.corporations().getCorporationRecord(positive(corporationID)) || {};
+    return positive((deps.world().getStationByID(positive(corp.stationID)) || {}).solarSystemID);
+  } catch (_) { return 0; }
+}
+
+function homeSecurity(corporationID) {
+  const home = homeSystem(corporationID);
+  return home ? securityOf(home) : 1;
+}
+
+function holdsNullSov(corporationID) {
+  const alliance = allianceOf(positive(corporationID));
+  if (!alliance) return false;
+  try { return (deps.sov().listAllianceSystems(alliance) || []).some((row) => securityOf(row.solarSystemID) <= 0); } catch (_) { return false; }
+}
+
+function limitOf(corporationID) {
+  const value = Number(corpEntry(positive(corporationID)).limit);
+  return Number.isFinite(value) && value >= 0 ? Math.min(MAX_LIMIT, Math.trunc(value)) : DEFAULT_LIMIT;
+}
+
+function setLimit(corporationID, value) {
+  const id = positive(corporationID);
+  const number = Math.trunc(Number(value));
+  if (!id) return { success: false, message: "Pick a corporation." };
+  if (!Number.isFinite(number) || number < 0 || number > MAX_LIMIT) return { success: false, message: `The capital limit is 0 to ${MAX_LIMIT}.` };
+  corpEntry(id).limit = number;
+  flownCache.delete(id);
+  save();
+  return { success: true, message: `Capital limit set to ${number}.` };
+}
+
+// Pilots of the corporation flying a capital now, or holding one it bought
+// (kept a minute: ship ladders ask for every capital rung they weigh).
+const flownCache = new Map(); // corpID -> { at, pilots }
+function flown(corporationID) {
+  const id = positive(corporationID);
+  const cached = flownCache.get(id);
+  if (cached && Date.now() - cached.at < 60_000) return cached.pilots;
+  const pilots = new Set(corpEntry(id).capitals.filter((cap) => !cap.lostAt).map((cap) => positive(cap.pilotID)));
+  for (const bot of roster()) {
+    if (positive(bot.corporationID) !== id) continue;
+    if (anyCapital(readCharacter(bot.characterID).shipTypeID)) pilots.add(positive(bot.characterID));
+  }
+  pilots.delete(0);
+  flownCache.set(id, { at: Date.now(), pilots });
+  return pilots;
+}
+
+// Whether the corporation may add a capital of the kind: { ok, reason }.
+function allowed(corporationID, kind, { pilotID = 0 } = {}) {
+  const id = positive(corporationID);
+  const need = NEEDS[kind];
+  if (!need) return { ok: true, reason: "" };
+  const npc = isNpcCorporation(id);
+  if (npc && need.space !== "any") return { ok: false, reason: "NPC corporations fly no combat capitals." };
+  if (!npc) {
+    const count = members(id);
+    if (count < need.members) return { ok: false, reason: `needs ${need.members} members (has ${count})` };
+    const pilots = flown(id);
+    if (!pilots.has(positive(pilotID)) && pilots.size >= limitOf(id)) return { ok: false, reason: `at its capital limit (${limitOf(id)})` };
+  }
+  if (need.space === "low" && homeSecurity(id) >= 0.45) return { ok: false, reason: "needs a home in low or null security space" };
+  if (need.space === "sov" && !holdsNullSov(id)) return { ok: false, reason: "needs null-sec sovereignty held by its alliance" };
+  return { ok: true, reason: "" };
+}
+
+// Ship ladders: a capital hull is a rung only while the corporation may add
+// one; a pilot already in the hull keeps it.
+function hullAllowed(bot, hullTypeID) {
+  const kind = kindOfHull(hullTypeID);
+  if (!kind || !NEEDS[kind]) return true;
+  if (positive(readCharacter(bot && bot.characterID).shipTypeID) === positive(hullTypeID)) return true;
+  return allowed(positive(bot && bot.corporationID), kind, { pilotID: positive(bot && bot.characterID) }).ok;
+}
+
+// For Settings > Ship fits.
+function summary(corporationID) {
+  const id = positive(corporationID);
+  const kinds = {};
+  for (const kind of Object.keys(NEEDS)) {
+    const verdict = allowed(id, kind);
+    kinds[kind] = verdict.ok ? "allowed" : verdict.reason;
+  }
+  return { limit: limitOf(id), defaultLimit: DEFAULT_LIMIT, flying: flown(id).size, members: members(id), kinds };
 }
 
 // --------------------------------------------------------------- the fits
@@ -128,8 +281,9 @@ function capitalRung(kind) {
       const rung = catalog._testing.rungFor(entry.index, 5, "trade");
       if (!rung) continue;
       const names = rung.moduleTypeIDs.map(typeName).join("|");
-      if (kind !== "carrier" && !KINDS[kind].module.test(names)) continue;
-      if (kind === "carrier" && !(rung.fighterTypeIDs || []).length) continue;
+      const fighters = kind === "carrier" || kind === "super";
+      if (!fighters && !KINDS[kind].module.test(names)) continue;
+      if (fighters && !(rung.fighterTypeIDs || []).length) continue;
       found = rung;
       break;
     }
@@ -154,7 +308,7 @@ function corpBalance(corporationID) {
 }
 
 function allianceOf(corporationID) {
-  try { return positive((require("../corporation/corporationState").getCorporationRecord(corporationID) || {}).allianceID); } catch (_) { return 0; }
+  try { return positive((deps.corporations().getCorporationRecord(corporationID) || {}).allianceID); } catch (_) { return 0; }
 }
 
 // Hourly: corporations rich enough buy what they lack.
@@ -184,11 +338,17 @@ function buyCapitals(roster, now = Date.now()) {
     if (alliance) titansByAlliance.set(alliance, (titansByAlliance.get(alliance) || 0) + titans);
   }
   let bought = 0;
+  rosterCache = { at: now, bots: roster };
   for (const [corporationID, pilots] of corps) {
     const entry = corpEntry(corporationID);
-    const owned = new Set(entry.capitals.filter((cap) => !cap.lostAt).map((cap) => cap.kind));
-    for (const kind of ["carrier", "fax", "dread", "titan"]) {
-      if (owned.has(kind) || bought >= 2) continue;
+    const owned = new Map();
+    for (const cap of entry.capitals.filter((row) => !row.lostAt)) owned.set(cap.kind, (owned.get(cap.kind) || 0) + 1);
+    const size = members(corporationID);
+    for (const kind of ["carrier", "fax", "dread", "super", "titan"]) {
+      if (bought >= 2) continue;
+      const most = kind === "titan" ? 1 : Math.floor(size / (NEEDS[kind].per || size || 1));
+      if ((owned.get(kind) || 0) >= most) continue;
+      if (!allowed(corporationID, kind).ok) continue;
       if (kind === "titan") {
         const alliance = allianceOf(corporationID);
         if (!alliance || richest.get(alliance) !== corporationID || (titansByAlliance.get(alliance) || 0) >= 2) continue;
@@ -226,6 +386,7 @@ function buyCapitals(roster, now = Date.now()) {
             return;
           }
           entry.capitals.push({ pilotID: positive(pilot.characterID), kind, hullTypeID: positive(rung.hullTypeID), at: now });
+          flownCache.delete(positive(corporationID));
           try { deps.catalog().remember(pilot, "security", rung); } catch (_) { /* recognised later */ }
           save();
         })().catch(() => {});
@@ -249,6 +410,7 @@ function buyCapitals(roster, now = Date.now()) {
         continue;
       }
       entry.capitals.push({ pilotID: positive(pilot.characterID), kind, hullTypeID: positive(rung.hullTypeID), at: now });
+      flownCache.delete(positive(corporationID));
       try { deps.catalog().remember(pilot, "security", rung); } catch (_) { /* recognised later */ }
       save();
       bought += 1;
@@ -284,6 +446,8 @@ function commit(corporationID, systemID, purpose, strength = {}) {
   corporationID = positive(corporationID);
   const brainCall = (() => { try { return deps.bridge().capitalCommit(corporationID); } catch (_) { return null; } })();
   if (brainCall === false) return false;
+  // Capitals defend home and structures; a gang fight counts only at home.
+  if (purpose === "gang" && positive(systemID) !== homeSystem(corporationID)) return false;
   if (cautious(corporationID) && brainCall !== true && !(Number(strength.ours) > Number(strength.theirs) * 1.5)) return false;
   const entry = corpEntry(corporationID);
   const ready = entry.capitals.filter((cap) => !cap.lostAt);
@@ -418,12 +582,40 @@ function fight(bot, attached, kind, gangIsLosing = false) {
     if (hurt.length >= 2 && ownTank > 0.3 && hostile.length) activateByName(bot, attached, KINDS.fax.module);
     else if (!hostile.length || ownTank <= 0.3) deactivateByName(bot, attached, KINDS.fax.module);
     // Repair the most valuable hurt ship (the step's logistics routine picks among them).
-  } else if (kind === "carrier") {
+  } else if (kind === "carrier" || kind === "super") {
     try { deps.fleet()._combatKit.useFighters(bot, attached, target); } catch (_) { /* no fighters */ }
     try { recallHurtFighters(attached); } catch (_) { /* fighters fly on */ }
   }
   if (target) deps.step().step(bot, target);
   return target;
+}
+
+// Carriers and supercarriers with nothing to do rat anomalies around home
+// (the combat job keeps capitals out of high security space).
+let lastRatAt = 0;
+function ratCapitals(now = Date.now()) {
+  if (now - lastRatAt < RAT_EVERY_MS) return 0;
+  lastRatAt = now;
+  let started = 0;
+  for (const [corp, entry] of Object.entries(load().corps)) {
+    const corporationID = positive(corp);
+    const commitment = commits.get(corporationID);
+    if (commitment && commitment.until > now) continue;
+    if (homeSecurity(corporationID) >= 0.45) continue;
+    for (const cap of entry.capitals) {
+      if (cap.lostAt || !["carrier", "super"].includes(cap.kind)) continue;
+      const bot = deps.bots().getBotByCharacterID(cap.pilotID);
+      if (!bot || positive(readCharacter(cap.pilotID).shipTypeID) !== positive(cap.hullTypeID)) continue;
+      try {
+        const ops = deps.operations();
+        const busy = typeof ops.hasActiveOperation === "function" ? ops.hasActiveOperation(cap.pilotID) : Boolean(ops.getOperation(cap.pilotID));
+        if (busy) continue;
+        const result = ops.startCombat(bot.characterName, "security");
+        if (result && result.success) started += 1;
+      } catch (_) { /* next round */ }
+    }
+  }
+  return started;
 }
 
 function recallHurtFighters(attached) {
@@ -543,7 +735,7 @@ async function advanceCyno(operation, bot, kit) {
       cyno.litAt = Date.now();
       cynos.set(corporationID, cyno);
       kit.record(operation, `Cyno lit in ${goal}.`);
-      // A lit cyno is seen (Indra, 2026-12-06: cyno sightings tell players
+      // A lit cyno is seen (Luna, 2026-12-06: cyno sightings tell players
       // where capitals and jump freighters are going).
       try { require("./playerBotConvoyRuntime").cynoSighted(corporationID, goal); } catch (_) { /* news is optional */ }
     }
@@ -595,14 +787,22 @@ function status() {
 module.exports = {
   advanceCapital,
   advanceCyno,
+  allowed,
   bridgeGang,
   buyCapitals,
   capitalRung,
   cautious,
   cynoRung,
   commit,
+  hullAllowed,
   isCapitalType,
+  anyCapital,
+  limitOf,
   noteLoss,
+  ratCapitals,
+  setLimit,
   status,
-  _testing: { deps, commits, cynos, fight, kindOfHull, reset() { registry = { corps: {}, lastBuyAt: 0 }; commits.clear(); cynos.clear(); fitCache.clear(); } },
+  summary,
+  NEEDS,
+  _testing: { deps, commits, cynos, fight, kindOfHull, members, holdsNullSov, homeSecurity, flown, reset() { registry = { corps: {}, lastBuyAt: 0 }; commits.clear(); cynos.clear(); fitCache.clear(); rosterCache = { at: 0, bots: [] }; lastRatAt = 0; flownCache.clear(); } },
 };

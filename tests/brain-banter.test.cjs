@@ -1,6 +1,5 @@
 "use strict";
-// Banter follows the game, never repeats itself, and pilots out of earshot
-// still talk now and then.
+// Conversations in Local follow the game and never repeat themselves.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -66,13 +65,15 @@ test("the guard's memory survives a restart and topics do not come round again s
   assert.ok(topics.every((topic) => !/[{}]/.test(topic)));
 });
 
-test("the banter prompt carries the ship, the topic, the game's rules and what was already said", () => {
-  const text = prompts.banterPrompt({ name: "Ana", specialty: "mining", ship: "Retriever" }, { name: "Bo", specialty: "security", ship: "Marshal" },
-    { topic: "drones that got left behind in space", facts: rules.FACTS, said: ["Left my drones in the belt again"] });
-  assert.match(text, /Ana \(mining, flying a Retriever, doing nothing\)/);
-  assert.match(text, /Topic: drones that got left behind in space\./);
+test("the conversation prompt carries the ship, the topic, the game's rules and what was already said", () => {
+  const text = prompts.conversationPrompt({ name: "Ana", specialty: "mining", ship: "Retriever" },
+    { others: [{ name: "Bo", specialty: "security", ship: "Marshal" }], topic: "drones that got left behind in space", facts: rules.FACTS, said: ["Left my drones in the belt again"] });
+  assert.match(text, /You are Ana, an EVE Online pilot \(mining\)/);
+  assert.match(text, /Also in Local: Bo \(security, flying a Marshal\)/);
+  assert.match(text, /Start a conversation in Local about drones that got left behind in space/);
   assert.match(text, /no orbital bombardment/i);
-  assert.match(text, /Do NOT reuse any of these lines[^\n]*\n- Left my drones in the belt again/);
+  assert.match(text, /Do NOT reuse any of them[^\n]*\n- Left my drones in the belt again/);
+  assert.match(text, /"line":"\.\.\.","to":"","end":false/);
 });
 
 function fakeModel(answers) {
@@ -85,13 +86,13 @@ function fakeModel(answers) {
   return { asked, restore: () => { global.fetch = realFetch; } };
 }
 
-test("banter near a player: a repeated or impossible exchange is never posted", async () => {
+test("conversations near a player: one line per system, and a repeated or impossible line is never posted", async () => {
   const { brain } = loadBrain();
   brain.state.modelReady = true;
   const model = fakeModel([
-    { first: "Belt was stripped bare before I undocked", second: "Should have set an alarm, sleepyhead" },
-    { first: "Belt was stripped bare before I undocked", second: "Try the ice field next door" },
-    { first: "My dread did an orbital bombardment once", second: "Sure it did" },
+    { line: "Belt was stripped bare before I undocked", to: "", end: false },
+    { line: "Belt was stripped bare before I undocked", to: "", end: false },
+    { line: "My dread did an orbital bombardment once", to: "", end: false },
   ]);
   try {
     const players = [{ characterID: 9001, name: "Luna", systemID: 1, lastSpokeAgoMs: null }];
@@ -104,30 +105,10 @@ test("banter near a player: a repeated or impossible exchange is never posted", 
         await brain.banter({ bots, players: [{ ...players[0], systemID }] });
       }
     } finally { Math.random = random; }
-    assert.equal(model.asked.length, 3);
-    assert.match(model.asked[1].prompt, /Do NOT reuse[^\n]*\n(- [^\n]*\n)*- Should have set an alarm, sleepyhead/);
+    assert.equal(model.asked.length, 3, "one line asked for in each system");
+    assert.match(model.asked[1].prompt, /Do NOT reuse[^\n]*\n(- [^\n]*\n)*- Belt was stripped bare before I undocked/);
     const said = brain.state.pending.filter((command) => command.type === "say").map((command) => command.text);
-    assert.equal(said.length, 2, "only the first exchange was posted");
+    assert.deepEqual(said, ["Belt was stripped bare before I undocked"], "only the first line was posted");
     assert.equal(brain.state.banterRejected, 2);
-  } finally { model.restore(); }
-});
-
-test("pilots out of earshot banter now and then: remembered, logged for the corporation, never posted", async () => {
-  const { brain, memory } = loadBrain();
-  brain.state.modelReady = true;
-  const model = fakeModel([{ first: "Extractor cycle ran out while I slept", second: "The customs office thanks you for nothing" }]);
-  try {
-    const offstage = [{ characterID: 1, name: "Ana", corporationID: 5, specialty: "planetary", ship: "Epithal", job: { kind: "pi-collect" } },
-      { characterID: 2, name: "Bo", corporationID: 5, specialty: "trade", ship: "Mammoth", job: null },
-      { characterID: 3, name: "Cy", corporationID: 6, specialty: "mining", ship: "Venture", job: null }];
-    await brain.offstageBanter({ offstage });
-    assert.equal(model.asked.length, 1);
-    assert.match(model.asked[0].prompt, /chat in corp chat while off duty/);
-    assert.equal(brain.state.pending.filter((command) => command.type === "say").length, 0, "nothing is posted in game");
-    assert.equal(memory.conversation(1, 2).length, 2);
-    assert.equal(brain.state.recentLines.filter((line) => line.kind === "off-duty").length, 2);
-    assert.match(JSON.stringify(memory.corpGuide(5)), /Off duty, /);
-    await brain.offstageBanter({ offstage });
-    assert.equal(model.asked.length, 1, "not again for a while");
   } finally { model.restore(); }
 });

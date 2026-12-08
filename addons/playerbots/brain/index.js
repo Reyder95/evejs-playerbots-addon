@@ -80,10 +80,10 @@ function defaults() {
     // The model leaves the GPU after this long without requests.
     keepAlive: process.env.BRAIN_KEEP_ALIVE || "10m",
     // Models that, when loaded on the shared GPU, make the bots go quiet.
-    // Empty: the brain never pauses for another model (Indra, 2026-12-04).
+    // Empty: the brain never pauses for another model (Luna, 2026-12-04).
     pauseWhenLoaded: String(process.env.BRAIN_PAUSE_WHEN_LOADED || ""),
     concurrency: Math.max(1, Number(process.env.BRAIN_CONCURRENCY) || 2),
-    // Background thinking (pilots' lives, news, off-duty talk, corporation
+    // Background thinking (pilots' lives, news, memory summaries, corporation
     // reviews, job picks) runs in bursts: burstMs out of every burstEveryMs,
     // so the GPU rests in between. Chat lines are always answered, and pilots
     // a player can see still talk and fight between bursts.
@@ -215,8 +215,6 @@ const BANTER_MS = Number(process.env.BRAIN_BANTER_MS) || 6 * 60_000;
 // Bots do not banter over a player who is talking: they wait this long after
 // the last thing a player said in that system.
 const BANTER_QUIET_MS = 3 * 60_000;
-// Pilots out of earshot talk once in a while too (BRAIN_OFFSTAGE_BANTER_MS=0: never).
-const OFFSTAGE_MS = process.env.BRAIN_OFFSTAGE_BANTER_MS === "0" ? 0 : Math.max(5 * 60_000, Number(process.env.BRAIN_OFFSTAGE_BANTER_MS) || 20 * 60_000);
 // Corporation guides grow at most this often, a couple of corporations at a time.
 const GUIDE_MS = Number(process.env.BRAIN_GUIDE_MS) || 30 * 60_000;
 const GUIDE_BATCH = 2;
@@ -231,7 +229,7 @@ const state = {
   failures: { tooSlow: 0, refused: 0, unreachable: 0, other: 0 }, lastFailure: null, lastFailureLogAt: 0, activeModel: null, activeReason: "",
   paused: false, pausedBy: null, pending: [], thinking: false,
   lastCorpStrategyAt: 0, lastJobsAt: 0, lastBanterBySystem: new Map(), lastGangCall: new Map(), decided: 0,
-  lastOffstageAt: 0, offstageBanter: 0, banterRejected: 0,
+  banterRejected: 0, conversations: new Map(), conversationLines: 0, conversationsDone: 0, summaries: 0,
   manualPause: false, recentLines: [], recentDecisions: [], filtered: 0, personasPending: new Set(),
   voices: new Map(), lastGuideAt: 0, guidesVersion: 0, guidesSent: -1, guidesGrown: 0,
 };
@@ -285,9 +283,57 @@ async function ollama(path, body, timeoutMs) {
   return response.json();
 }
 
-function clean(text) {
-  const line = String(text || "").split("\n").map((part) => part.trim()).find(Boolean) || "";
-  return line.replace(/^["'`]+|["'`]+$/g, "").replace(/\s+/g, " ").slice(0, 160);
+// One line, without quotes, at most max characters: a longer one ends at a
+// sentence or a word, never mid-word (news reports were cut off at 160).
+function clean(text, max = 160) {
+  const line = (String(text || "").split("\n").map((part) => part.trim()).find(Boolean) || "")
+    .replace(/^["'`]+|["'`]+$/g, "").replace(/\s+/g, " ").trim();
+  if (line.length <= max) return line;
+  const cut = line.slice(0, max);
+  const sentence = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
+  if (sentence > max * 0.4) return cut.slice(0, sentence + 1);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > max * 0.6 ? cut.slice(0, space) : cut.slice(0, max - 1)).replace(/[\s,;:-]+$/, "")}…`;
+}
+
+// A chat line as it will be said, or why not (Luna, 2026-12-06): never the
+// pilot's own name, never "Name:" in front, never past 200 characters (it
+// is asked again, not cut).
+const LINE_MAX = 200;
+// Words from the prompt a model sometimes copies instead of answering
+// ("Tuna said in local: \"...\"", Luna 2026-12-06).
+const PROMPT_ECHO = /\b(said (to you )?in (local|corp chat|fleet chat)|sent you a private message|mentioned you by name|answer them|write the next line|your situation \(facts|your grid right now|recent local chat in this system|the conversation you are in|answer json)\b/i;
+function echoes(line, heard) {
+  if (PROMPT_ECHO.test(line)) return true;
+  const said = String(heard || "").replace(/\s+/g, " ").trim().toLowerCase();
+  return said.length >= 12 && line.toLowerCase().includes(said);
+}
+
+function cleanLine(text, name = "", names = [], heard = "") {
+  let line = String(text || "").split("\n").map((part) => part.trim()).find(Boolean) || "";
+  line = line.replace(/^["'`]+|["'`]+$/g, "").replace(/\s+/g, " ").trim();
+  const fold = (value) => String(value || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+  // "Ana Voss: hey" or "[Ana Voss] hey" with a pilot's name in front; other
+  // openings ("Heads up: ...", "WTB: ...") are kept.
+  const prefix = /^\[?([^\]:]{2,40}?)\]?:\s+/.exec(line);
+  if (prefix) {
+    const who = fold(prefix[1]).trim();
+    const pilots = [name, ...names].map((value) => fold(value).trim()).filter(Boolean);
+    if (pilots.some((pilot) => pilot === who || pilot.split(/\s+/)[0] === who)) line = line.slice(prefix[0].length).replace(/^["'`]+|["'`]+$/g, "").trim();
+  }
+  // Web links never go into chat: pilots are in the game (Luna, 2026-12-07:
+  // "http://evewho.com/pilot/..."). In-game showinfo links are added later.
+  line = line.replace(/\b(?:https?:\/\/|www\.)\S+/gi, "").replace(/\b[a-z0-9-]+\.(?:com|net|org|io|gg)(?:\/\S*)?/gi, "").replace(/\s+/g, " ").replace(/\s+([.,!?])/g, "$1").trim();
+  if (!line) return { text: "", why: "empty" };
+  const own = fold(name).trim();
+  if (own) {
+    const folded = fold(line);
+    const parts = [own, ...own.split(/\s+/).filter((part) => part.length >= 3)];
+    if (parts.some((part) => new RegExp(`(^|[^a-z])${part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z]|$)`).test(folded))) return { text: "", why: "it used your own name" };
+  }
+  if (echoes(line, heard)) return { text: "", why: "it repeated what was said to you instead of answering it" };
+  if (line.length > LINE_MAX) return { text: "", why: `it was ${line.length} characters, over ${LINE_MAX}` };
+  return { text: line, why: "" };
 }
 
 // What the bot knows about the player it is talking to.
@@ -302,6 +348,12 @@ function memoryFor(event) {
     intel: event.persona && event.persona.corporationID ? memory.corpIntel(event.persona.corporationID, 3) : [],
     // The corporation's recent history: each bot speaks knowing it.
     corpEvents: event.persona && event.persona.corporationID ? memory.corpGuide(event.persona.corporationID).log.slice(-4).map((entry) => entry.text) : [],
+    // The last lines with the player are in conversation above; recall adds
+    // what is summed up of older talks with them.
+    recall: (() => {
+      const recall = memory.recall(event.characterID, playerID ? [{ id: playerID, name: c.attacker || "" }] : []);
+      return { ...recall, people: recall.people.map((person) => ({ ...person, lines: [] })).filter((person) => person.summary) };
+    })(),
   };
 }
 
@@ -368,6 +420,14 @@ async function writeLine(event) {
       return answer ? JSON.stringify({ actions: Array.isArray(answer.actions) ? answer.actions.slice(0, 4) : [] }) : "";
     } catch (error) { noteFailure("fleet order", activeModel(), error); return ""; }
   }
+  // Ship fits for a corporation (Settings > Ship fits): JSON, not a chat line.
+  if (event.kind === "fit-suggest") {
+    try {
+      // Fits are long answers: a big model gets minutes, not the usual decision time.
+      const answer = await askJSON(prompts.fitPrompt(event.context || {}), 900, prompts.BASE_SYSTEM, Math.max(cfg.decisionTimeoutMs, FIT_TIMEOUT_MS));
+      return answer && Array.isArray(answer.fits) ? JSON.stringify({ fits: answer.fits.slice(0, 3), note: String(answer.note || "").slice(0, 300) }) : "";
+    } catch (error) { noteFailure("ship fits", activeModel(), error); return ""; }
+  }
   ensurePersona(event);
   const model = chatModel();
   const corporationID = Number(event.persona && event.persona.corporationID) || 0;
@@ -409,7 +469,7 @@ async function writeLine(event) {
           model,
           system,
           prompt: promptText,
-          maxTokens: 64,
+          maxTokens: 96,
           temperature: 0.95,
           timeoutMs: attempt ? Math.max(cfg.lineTimeoutMs, 12_000) : cfg.lineTimeoutMs,
         });
@@ -421,12 +481,23 @@ async function writeLine(event) {
       }
     }
   }
-  const text = clean(response);
+  const speakerName = String((event.persona || {}).name || (event.context || {}).name || "");
+  const heardText = String((event.context || {}).heard || "");
+  let checked = cleanLine(response, speakerName, [], heardText);
+  if (!checked.text && response) {
+    // One more try, told what was wrong; a player may be waiting.
+    try {
+      const again = await complete({ model, system, prompt: `${promptText}\nYour last answer was unusable (${checked.why}). Write a different line.`, maxTokens: 96, temperature: 0.95, timeoutMs: cfg.lineTimeoutMs });
+      checked = cleanLine(again, speakerName, [], heardText);
+    } catch (error) { noteFailure("chat line", model, error); }
+  }
+  const text = checked.text;
   if (!text) return "";
   if (!filter.allowed(text)) {
     state.filtered += 1;
     return "";
   }
+  memory.spoke(event.characterID, text);
   const c = event.context || {};
   const playerID = Number(c.playerID) || 0;
   if (playerID) {
@@ -462,14 +533,17 @@ function learn(events) {
     const who = (event.persona && event.persona.name) || event.botName || "a pilot";
     if (event.type === "attacked" && event.attackerCharacterID) {
       memory.attacked(event.characterID, event.attackerCharacterID, event.attackerName);
+      memory.diary(event.characterID, `Attacked by ${event.attackerName || "a pilot"}${event.systemName ? ` in ${event.systemName}` : ""}.`);
       memory.corpLog(corporationID, `${who} was attacked by ${event.attackerName || "a pilot"}${event.systemName ? ` in ${event.systemName}` : ""}.`);
     }
     if (event.type === "loss" && event.killerCharacterID) {
       memory.killedBy(event.characterID, event.killerCharacterID, event.killerName);
+      memory.diary(event.characterID, `Lost ${event.shipName ? `my ${event.shipName}` : "my ship"} to ${event.killerName || "a pilot"}${event.systemName ? ` in ${event.systemName}` : ""}.`);
       memory.corpLog(corporationID, `${who} lost a ship to ${event.killerName || "a pilot"}.`);
     }
     if (event.type === "kill" && event.victimCharacterID) {
       memory.killed(event.characterID, event.victimCharacterID, event.victimName);
+      memory.diary(event.characterID, `Killed ${event.victimName || "a pilot"}${event.shipName ? `'s ${event.shipName}` : ""}${event.systemName ? ` in ${event.systemName}` : ""}.`);
       memory.corpLog(corporationID, `${who} killed ${event.victimName || "a pilot"}.`);
     }
     if (event.type === "sighting" && event.corporationID) {
@@ -563,9 +637,12 @@ function decide(events, snapshot) {
 // ---------------------------------------------------------------- thinking
 
 // Ask the model for JSON; null when it cannot answer in time or well.
-async function askJSON(promptText, maxTokens, system = prompts.BASE_SYSTEM) {
+// How long a ship-fit answer may take (the server waits a little longer).
+const FIT_TIMEOUT_MS = Math.min(600_000, Number(process.env.BRAIN_FIT_TIMEOUT_MS) || 210_000);
+
+async function askJSON(promptText, maxTokens, system = prompts.BASE_SYSTEM, timeoutMs = cfg.decisionTimeoutMs) {
   if (isPaused()) return null;
-  const text = await complete({ system, prompt: promptText, maxTokens, temperature: 0.4, json: true, timeoutMs: cfg.decisionTimeoutMs });
+  const text = await complete({ system, prompt: promptText, maxTokens, temperature: 0.4, json: true, timeoutMs });
   return providers.parseJSON(text);
 }
 
@@ -711,36 +788,135 @@ function banterGuard() {
   return banterGuardCache;
 }
 
-// One exchange between a and b. Returns the lines kept: [[who, line], ...],
-// both or none.
-async function exchange(a, b, options = {}) {
-  const guard = banterGuard();
-  const player = options.player || null;
-  // Now and then they talk about what is happening in the universe.
-  const news = (state.lastSnapshot && state.lastSnapshot.story && state.lastSnapshot.story.recent) || [];
-  const topic = player ? "" : (news.length && Math.random() < 0.35 ? `the news: ${news[Math.floor(Math.random() * Math.min(5, news.length))].text}` : guard.topic({ ship: a.ship, job: a.job ? a.job.kind : "" }));
-  const answer = await askJSON(prompts.banterPrompt(a, b, {
-    past: memory.conversation(a.characterID, b.characterID), player, voice: guideFor(a.corporationID).voice,
-    topic, facts: banterRules.FACTS, said: guard.recent(8), offstage: options.offstage === true,
-  }), 120, prompts.systemPrompt(guideFor(a.corporationID)));
-  const first = clean(answer && answer.first);
-  const second = clean(answer && answer.second);
-  if (!first || !second || !filter.allowed(first) || !filter.allowed(second)) return [];
-  const kept = guard.accept([first, second], [a.name, b.name, player ? player.name : ""]);
-  memory.touch();
-  if (kept.length !== 2) { state.banterRejected += 1; return []; }
-  const spoken = [[a, first], [b, second]];
-  // Both remember the exchange; talk about a player is kept as gossip.
-  for (const [who, line] of spoken) {
-    memory.said(a.characterID, b.characterID, who.name, line);
-    memory.said(b.characterID, a.characterID, who.name, line);
-    if (player) memory.gossip(player.characterID, who.characterID, who.name, line);
-  }
-  return spoken;
+// Conversations in Local (Luna, 2026-12-06): one line at a time, each
+// written after reading the one before it, by any pilot in sight in that
+// Local; a player who speaks joins in and is answered. A conversation ends
+// when the brain says it has run its course, after CONVO_MAX_LINES lines, or
+// when it goes quiet.
+const CONVO_MAX_LINES = 8;
+const CONVO_IDLE_MS = 10 * 60_000;
+const CONVO_GAP_MS = [8_000, 20_000];
+const CONVO_PLAYER_WAIT_MS = 20_000; // the server's own reply to a player lands first
+
+function others(convo, bots, snapshot, speakerID) {
+  const here = (snapshot.players || []).filter((p) => p.systemID === convo.systemID);
+  const speaker = bots.find((bot) => bot.characterID === speakerID) || {};
+  return [
+    ...bots.filter((bot) => bot.characterID !== speakerID).map((bot) => ({ ...bot, corpmate: bot.corporationID && bot.corporationID === speaker.corporationID })),
+    ...here.map((p) => ({ characterID: p.characterID, name: memory.preferred(p.characterID) || p.name, player: true })),
+  ];
 }
 
-// A short exchange between two bots where players can hear it.
+// Local lines said since the conversation's last line that are not its own
+// (a player joining in, or another pilot's reply to them).
+function absorb(convo, snapshot) {
+  const log = ((snapshot.local || {})[convo.systemID]) || [];
+  let player = null;
+  for (const line of log) {
+    const at = Number(line.at) || 0;
+    if (!at || at <= convo.seenAt) continue;
+    convo.seenAt = Math.max(convo.seenAt, at);
+    // The conversation's own lines come back through Local: skip them.
+    if (convo.lines.some((row) => row.text === line.text) || convo.speakers.has(Number(line.characterID) || 0)) continue;
+    convo.lines.push({ from: line.from, characterID: Number(line.characterID) || 0, text: String(line.text || "").slice(0, 300), player: line.player === true });
+    if (line.player === true) player = line.from;
+  }
+  if (player) {
+    convo.toPlayer = player;
+    convo.lastAt = Date.now();
+    convo.nextAt = Math.max(convo.nextAt, Date.now() + CONVO_PLAYER_WAIT_MS);
+  }
+}
+
+function pickSpeaker(convo, bots, random = Math.random) {
+  const last = convo.lines[convo.lines.length - 1];
+  const lastID = last ? last.characterID : 0;
+  const pool = bots.filter((bot) => bot.characterID !== lastID);
+  if (!pool.length) return null;
+  if (last && last.to) {
+    const named = pool.find((bot) => bot.name === last.to);
+    if (named) return named;
+  }
+  const spoken = pool.filter((bot) => convo.speakers.has(bot.characterID));
+  const fresh = pool.filter((bot) => !convo.speakers.has(bot.characterID));
+  // Mostly those already talking; now and then someone else in Local joins.
+  if (spoken.length && (!fresh.length || random() < 0.7)) return spoken[Math.floor(random() * spoken.length)];
+  return fresh[Math.floor(random() * fresh.length)];
+}
+
+// One line from one pilot. Returns the line said, or "".
+async function conversationLine(convo, bots, snapshot) {
+  const guard = banterGuard();
+  const speaker = pickSpeaker(convo, bots);
+  if (!speaker) return "";
+  const around = others(convo, bots, snapshot, speaker.characterID);
+  const talking = around.filter((row) => convo.speakers.has(row.characterID) || convo.lines.some((line) => line.characterID === row.characterID));
+  const first = !convo.lines.length;
+  const news = (snapshot.story && snapshot.story.recent) || [];
+  const topic = first && !convo.player ? (news.length && Math.random() < 0.25 ? `the news: ${news[Math.floor(Math.random() * Math.min(5, news.length))].text}` : "") : "";
+  const ask = (note = "") => askJSON(`${prompts.conversationPrompt(speaker, {
+    talk: convo.lines, others: around, local: (((snapshot.local || {})[convo.systemID]) || []).filter((line) => !convo.lines.some((row) => row.text === line.text)).slice(-10),
+    recall: memory.recall(speaker.characterID, (talking.length ? talking : around).map((row) => ({ id: row.characterID, name: row.name }))),
+    persona: memory.persona(speaker.characterID), player: first ? convo.player : null, toPlayer: convo.toPlayer || "",
+    topic, facts: banterRules.FACTS, said: guard.recent(8), voice: guideFor(speaker.corporationID).voice,
+  })}${note}`, 140, prompts.systemPrompt(guideFor(speaker.corporationID)));
+  let answer = await ask();
+  const names = around.map((row) => row.name);
+  const lastText = convo.lines.length ? convo.lines[convo.lines.length - 1].text : "";
+  let line = cleanLine(answer && answer.line, speaker.name, names, lastText);
+  if (!line.text) {
+    answer = await ask(`\nYour last answer was unusable (${line.why}). Write a different line.`);
+    line = cleanLine(answer && answer.line, speaker.name, names, lastText);
+  }
+  if (!line.text || !filter.allowed(line.text)) { if (line.text) state.filtered += 1; return ""; }
+  const kept = guard.accept([line.text], [speaker.name, ...around.map((row) => row.name)]);
+  memory.touch();
+  if (kept.length !== 1) { state.banterRejected += 1; return ""; }
+  const to = String((answer && answer.to) || "").slice(0, 60);
+  // A pilot joining in remembers what was said before it spoke, and those
+  // who said it remember saying it to the newcomer.
+  if (!convo.speakers.has(speaker.characterID)) {
+    for (const before of convo.lines) {
+      if (!before.characterID || before.player || before.characterID === speaker.characterID) continue;
+      memory.said(speaker.characterID, before.characterID, before.from, before.text, before.from);
+      memory.said(before.characterID, speaker.characterID, "you", before.text, speaker.name);
+    }
+  }
+  convo.lines.push({ from: speaker.name, characterID: speaker.characterID, text: line.text, to });
+  convo.speakers.add(speaker.characterID);
+  convo.toPlayer = "";
+  if (answer && answer.end === true) convo.ended = true;
+  state.pending.push({ type: "say", characterID: speaker.characterID, text: line.text });
+  remember(state.recentLines, { characterID: speaker.characterID, name: speaker.name, kind: "conversation", text: line.text });
+  memory.spoke(speaker.characterID, line.text);
+  // Everyone in it remembers the line, with each other pilot it was said to.
+  for (const row of [speaker, ...talking]) {
+    for (const other of [speaker, ...talking]) {
+      if (other.characterID === row.characterID || row.player) continue;
+      memory.said(row.characterID, other.characterID, row.characterID === speaker.characterID ? "you" : speaker.name, line.text, other.name);
+    }
+  }
+  if (convo.player && line.text.toLowerCase().includes(String(convo.player.name || "").toLowerCase())) memory.gossip(convo.player.characterID, speaker.characterID, speaker.name, line.text);
+  state.conversationLines = (state.conversationLines || 0) + 1;
+  return line.text;
+}
+
+function finishConversation(convo) {
+  state.conversations.delete(convo.systemID);
+  const bots = convo.lines.filter((line) => line.characterID && !line.player);
+  if (bots.length < 2) return;
+  const names = [...new Set(convo.lines.map((line) => line.from))];
+  for (const id of convo.speakers) {
+    const me = convo.lines.find((line) => line.characterID === id);
+    const withWhom = names.filter((name) => !me || name !== me.from);
+    memory.diary(id, `Talked in Local with ${withWhom.join(", ") || "other pilots"}, starting with "${convo.lines[0].text.slice(0, 80)}".`);
+  }
+  state.conversationsDone = (state.conversationsDone || 0) + 1;
+}
+
+// Conversations where players can read Local, a line per system per pass.
 async function banter(snapshot) {
+  state.conversations ||= new Map();
   const playerSystems = new Set((snapshot.players || []).map((p) => p.systemID));
   const bySystem = new Map();
   for (const bot of snapshot.bots || []) {
@@ -748,53 +924,59 @@ async function banter(snapshot) {
     if (!bySystem.has(bot.systemID)) bySystem.set(bot.systemID, []);
     bySystem.get(bot.systemID).push(bot);
   }
+  for (const convo of [...state.conversations.values()]) {
+    if (!bySystem.has(convo.systemID) || convo.ended || convo.lines.filter((line) => !line.player).length >= CONVO_MAX_LINES || Date.now() - convo.lastAt > CONVO_IDLE_MS) finishConversation(convo);
+  }
   for (const [systemID, bots] of bySystem) {
-    // Chatter scales with the pilots in local: a busy system talks more.
-    const every = BANTER_MS * Math.max(0.25, Math.min(2, 4 / Math.max(1, bots.length)));
-    if (bots.length < 2 || Date.now() - Number(state.lastBanterBySystem.get(systemID) || 0) < every) continue;
-    const here = (snapshot.players || []).filter((p) => p.systemID === systemID);
-    // A player who is talking gets answered, not talked over.
-    // (null: that player has not spoken here at all.)
-    if (here.some((p) => p.lastSpokeAgoMs != null && Number.isFinite(Number(p.lastSpokeAgoMs)) && Number(p.lastSpokeAgoMs) < BANTER_QUIET_MS)) continue;
-    state.lastBanterBySystem.set(systemID, Date.now());
-    const [a, b] = bots.sort(() => Math.random() - 0.5);
-    // Half the time, with a player in local, they talk about that player.
-    const subject = here.length && Math.random() < 0.5 ? here[Math.floor(Math.random() * here.length)] : null;
-    const player = subject ? {
-      characterID: subject.characterID,
-      name: memory.preferred(subject.characterID) || subject.name || memory.playerName(subject.characterID) || "that pilot",
-      facts: playerFacts(subject.characterID, [a, b]),
-    } : null;
-    for (const [who, line] of await exchange(a, b, { player })) {
-      state.pending.push({ type: "say", characterID: who.characterID, text: line });
-      remember(state.recentLines, { characterID: who.characterID, name: who.name, kind: player ? "gossip" : "banter", text: line });
+    let convo = state.conversations.get(systemID);
+    if (convo) absorb(convo, snapshot);
+    if (!convo) {
+      // Chatter scales with the pilots in local: a busy system talks more.
+      const every = BANTER_MS * Math.max(0.25, Math.min(2, 4 / Math.max(1, bots.length)));
+      if (bots.length < 2 || Date.now() - Number(state.lastBanterBySystem.get(systemID) || 0) < every) continue;
+      const here = (snapshot.players || []).filter((p) => p.systemID === systemID);
+      // A player who is talking gets answered by the server, not talked over.
+      if (here.some((p) => p.lastSpokeAgoMs != null && Number.isFinite(Number(p.lastSpokeAgoMs)) && Number(p.lastSpokeAgoMs) < BANTER_QUIET_MS)) continue;
+      state.lastBanterBySystem.set(systemID, Date.now());
+      const subject = here.length && Math.random() < 0.5 ? here[Math.floor(Math.random() * here.length)] : null;
+      convo = {
+        systemID, lines: [], speakers: new Set(), startedAt: Date.now(), lastAt: Date.now(), nextAt: 0, ended: false, toPlayer: "",
+        seenAt: Math.max(0, ...(((snapshot.local || {})[systemID]) || []).map((line) => Number(line.at) || 0)),
+        player: subject ? { characterID: subject.characterID, name: memory.preferred(subject.characterID) || subject.name || memory.playerName(subject.characterID) || "that pilot", facts: playerFacts(subject.characterID, bots.slice(0, 2)) } : null,
+      };
+      state.conversations.set(systemID, convo);
     }
+    if (convo.busy || Date.now() < convo.nextAt) continue;
+    convo.busy = true;
+    try {
+      const said = await conversationLine(convo, bots, snapshot);
+      convo.lastAt = Date.now();
+      convo.fails = said ? 0 : (convo.fails || 0) + 1;
+      if (convo.fails >= 2) convo.ended = true;
+      convo.nextAt = Date.now() + CONVO_GAP_MS[0] + Math.floor(Math.random() * (CONVO_GAP_MS[1] - CONVO_GAP_MS[0]));
+    } finally { convo.busy = false; }
   }
 }
 
-// Pilots nobody can hear still talk now and then: one exchange between two
-// of them (same corporation when the sample has a pair) every OFFSTAGE_MS.
-// Nothing is posted in game. Both remember it, so the next time they talk
-// where a player can hear they pick up from it; it counts toward the repeat
-// memory; and it is logged for their corporation, whose guide the brain
-// grows from what its pilots went through.
-async function offstageBanter(snapshot) {
-  const pool = (snapshot.offstage || []).filter((bot) => bot && bot.characterID && bot.name);
-  if (!OFFSTAGE_MS || pool.length < 2 || Date.now() - state.lastOffstageAt < OFFSTAGE_MS) return;
-  state.lastOffstageAt = Date.now();
-  const shuffled = pool.sort(() => Math.random() - 0.5);
-  let pair = null;
-  for (const a of shuffled) {
-    const b = shuffled.find((other) => other !== a && other.corporationID && other.corporationID === a.corporationID);
-    if (b) { pair = [a, b]; break; }
+// What happened to pilots in sight, for their diaries: a new job.
+function noteJobs(snapshot) {
+  state.lastJobs ||= new Map();
+  for (const bot of snapshot.bots || []) {
+    const kind = bot.job ? String(bot.job.kind || "") : "";
+    const before = state.lastJobs.get(bot.characterID);
+    if (before !== undefined && kind && kind !== before) memory.diary(bot.characterID, `Started ${kind} work${bot.ship ? ` in a ${bot.ship}` : ""}.`);
+    state.lastJobs.set(bot.characterID, kind);
   }
-  if (!pair) return;
-  const [a, b] = pair;
-  const spoken = await exchange(a, b, { offstage: true });
-  if (!spoken.length) return;
-  state.offstageBanter += 1;
-  for (const [who, line] of spoken) remember(state.recentLines, { characterID: who.characterID, name: who.name, kind: "off-duty", text: line });
-  memory.corpLog(a.corporationID, `Off duty, ${spoken.map(([who, line]) => `${who.name}: ${line}`).join(" / ")}`);
+  if (state.lastJobs.size > 10_000) state.lastJobs.clear();
+}
+
+// Older memories summed up, a couple a pass, so nothing is forgotten.
+async function summarize(limit = 2) {
+  for (const item of memory.summaryDue(limit)) {
+    const answer = await askJSON(prompts.summaryPrompt(item), 220);
+    const text = answer && typeof answer.summary === "string" ? answer.summary.replace(/\s+/g, " ").trim() : "";
+    if (text && filter.allowed(text)) { memory.applySummary(item, text); state.summaries = (state.summaries || 0) + 1; }
+  }
 }
 
 // What two bots know about a player, in plain words.
@@ -866,6 +1048,7 @@ async function think(snapshot) {
     // Fights and what players can see happen between bursts too: gang
     // calls (only while a gang is fighting) and the odd exchange between
     // bots in a player's local.
+    noteJobs(snapshot);
     await chatIdle();
     await gangCalls(snapshot);
     if ((snapshot.players || []).length) {
@@ -889,7 +1072,7 @@ async function think(snapshot) {
       await corpStrategy(snapshot);
     }
     await chatIdle();
-    await offstageBanter(snapshot);
+    await summarize();
     await chatIdle();
     await growGuides(snapshot);
     // The pilots' own lives fill the rest of the burst (life.js).
@@ -954,7 +1137,7 @@ function overview() {
     speeds: Object.fromEntries(modelCandidates().map((model) => [model, speed.has(model) ? speed.get(model).ms : null])), lineTimeoutMs: cfg.lineTimeoutMs,
     memory: memory.stats(), memoryFile: memory.FILE,
     recentLines: state.recentLines.slice(-25).reverse(),
-    banter: { offDuty: state.offstageBanter, rejected: state.banterRejected, ...banterGuard().stats, remembered: (memory.banterStore().lines || []).length },
+    banter: { conversations: state.conversations.size, lines: state.conversationLines, finished: state.conversationsDone, summaries: state.summaries, rejected: state.banterRejected, ...banterGuard().stats, remembered: (memory.banterStore().lines || []).length },
     recentDecisions: state.recentDecisions.slice(-25).reverse(),
     grudges: memory.topGrudges(20),
     guides: memory.guides().slice(0, 50), guidesGrown: state.guidesGrown, voices: state.voices.size,
@@ -1126,7 +1309,7 @@ const server = http.createServer((request, response) => {
 
 // The life loop (life.js); created here, where its helpers live.
 var life = require("./life").createLife({ askJSON: (...args) => askJSON(...args), chatIdle: (...args) => chatIdle(...args), memory, prompts, filter,
-  clean: (text) => clean(text), state, remember, isPaused: () => isPaused() });
+  clean: (text, max) => clean(text, max), state, remember, isPaused: () => isPaused() });
 
 if (require.main === module) {
   server.listen(PORT, "0.0.0.0", () => console.log(`[brain] listening on ${PORT}, model ${cfg.model} on ${isOllama() ? `${cfg.mode} Ollama` : cfg.provider}`));
@@ -1138,5 +1321,5 @@ if (require.main === module) {
   setInterval(checkPause, 30_000).unref();
 }
 
-module.exports = { prompt, clean, decide, handleEvents, checkPause, chooseJobs, corpStrategy, banter, offstageBanter, exchange, growGuides, playerFacts, overview, learn, memoryFor, state, target, complete, burstWindow, think,
+module.exports = { prompt, clean, decide, handleEvents, checkPause, chooseJobs, corpStrategy, banter, conversationLine, pickSpeaker, summarize, noteJobs, cleanLine, growGuides, playerFacts, overview, learn, memoryFor, state, target, complete, burstWindow, think,
   settings: { cfg, normalizeSettings, defaults, publicSettings, saveSettings, loadSettings, testServer, LOCAL_OLLAMA_URL } };

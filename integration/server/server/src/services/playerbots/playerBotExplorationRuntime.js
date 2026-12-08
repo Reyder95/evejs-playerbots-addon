@@ -141,7 +141,9 @@ function envInt(name, fallback, min, max) {
   return Number.isFinite(value) && value >= min && value <= max ? value : fallback;
 }
 
-function maxJumps() { return envInt("EVEJS_PLAYER_BOTS_EXPLORE_MAX_JUMPS", 6, 1, 20); }
+function maxJumps() {
+  try { return Math.max(1, Math.min(20, Number(require("./playerBotConfigurationRuntime").setting("explorationRangeJumps", 6)))); } catch (_) { return envInt("EVEJS_PLAYER_BOTS_EXPLORE_MAX_JUMPS", 6, 1, 20); }
+}
 function chainDepth() { return envInt("EVEJS_PLAYER_BOTS_EXPLORE_CHAIN_DEPTH", 4, 0, 8); }
 function maxSystemsPerTrip() { return envInt("EVEJS_PLAYER_BOTS_EXPLORE_MAX_SYSTEMS", 8, 1, 20); }
 function returnValue() { return envInt("EVEJS_PLAYER_BOTS_EXPLORE_RETURN_ISK", 25_000_000, 0, 10_000_000_000); }

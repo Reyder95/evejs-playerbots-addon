@@ -235,7 +235,11 @@ async function charge(bot, amount, reason) {
           : typeof corpWallet.adjustCorporationWalletDivisionBalance === "function"
             ? corpWallet.adjustCorporationWalletDivisionBalance(corporationID, 1000, -take, { description: reason.slice(0, 100) })
             : null;
-        if (debit && debit.success !== false) paid += take;
+        if (debit && debit.success !== false) {
+          paid += take;
+          // The pilot repays the corporation from its job profit.
+          try { require("./playerBotCorpEconomyRuntime").addPilotDebt(corporationID, id, take, reason); } catch (_) { /* tracking */ }
+        }
       }
     } catch (_) { /* the corp could not pay the rest; the ship still comes */ }
   }

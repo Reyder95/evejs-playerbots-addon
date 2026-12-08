@@ -2,6 +2,7 @@
 // working.
 
 import { getJSON } from "./api.js";
+import { loadHistory, populationChart, stackedChart } from "./charts.js";
 import { $, esc, num, rel, duration, stateBar, coalesce, replaceKeepingFocus, pageHead, notice, stat, sparkline, icon, emptyState, skeleton, stack, devBlock, devToggle } from "./ui.js";
 import { prefs } from "./prefs.js";
 import { openPilot } from "./drawer.js";
@@ -137,14 +138,16 @@ function directorHtml(summary) {
 const draw = coalesce(async (reloadRoster) => {
   // The summary, the activity breakdown and the pilot list are independent
   // reads; asking for them together saves a full round trip per draw.
-  const [summary, nextActivity, nextProcesses] = await Promise.all([
+  const [summary, nextActivity, nextProcesses, , samples] = await Promise.all([
     ctxRef.loadSummary(false), getJSON("/api/activity"), getJSON("/api/processes").catch(() => null), reloadRoster ? loadRoster(roster) : null,
+    loadHistory(),
   ]);
   activity = nextActivity;
   processes = nextProcesses;
   if (!$("act-roster")) return;
   $("act-head").innerHTML = headerHtml(summary) + noticesHtml(summary) + nowHtml(summary) + statsHtml(summary, ctxRef.store.trend);
   $("act-bar").innerHTML = `<div class="panel-head"><div><h2>${icon("layers")}State of every pilot</h2><p>Click a state to filter the list below</p></div></div><div class="panel-body">${stateBar(activity.states || [], { selected: [...roster.states] })}</div>`;
+  $("act-charts").innerHTML = `<div class="chart-grid">${populationChart(samples)}${stackedChart(samples, "jobs", { title: "Jobs mix, last 24 hours", sub: "Pilots working, by job." })}</div>`;
   $("act-breakdown").innerHTML = breakdownHtml();
   $("act-director").innerHTML = directorHtml(summary) + (prefs().developer ? devBlock("Raw activity data", { activity, summary: { roster: summary.roster, work: summary.work } }) : "");
   const labels = {
@@ -166,7 +169,7 @@ function showRoster() {
 export async function render(ctx) {
   ctxRef = ctx;
   if (ctx.fresh || !$("act-roster")) {
-    $("view").innerHTML = `<div id="act-head">${skeleton(2)}</div><div id="act-bar" class="panel"></div><div id="act-breakdown"></div><div id="act-director"></div><div id="act-roster" class="panel"></div>`;
+    $("view").innerHTML = `<div id="act-head">${skeleton(2)}</div><div id="act-bar" class="panel"></div><div id="act-charts"></div><div id="act-breakdown"></div><div id="act-director"></div><div id="act-roster" class="panel"></div>`;
     bindRoster($("act-roster"), roster, (reload) => draw(reload));
     $("act-bar").addEventListener("click", (event) => {
       const button = event.target.closest("[data-state]");

@@ -2,7 +2,7 @@
 
 The original maintainer's brief: "we want this to feel alive, not
 hard-coded. The universe should feel more alive." These are the answers
-Indra gave on 2026-12-04 when asked how to read that. Build to them; ask
+Luna gave on 2026-12-04 when asked how to read that. Build to them; ask
 before departing from them.
 
 ## What "alive" means here

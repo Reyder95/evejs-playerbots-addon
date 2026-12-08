@@ -1,6 +1,6 @@
 "use strict";
 
-// Convoys: hauling as public courier contracts (Indra, 2026-12-06). The goal
+// Convoys: hauling as public courier contracts (Luna, 2026-12-06). The goal
 // is trackable, gank-able freighter and jump freighter runs players can hunt
 // for real loot.
 //
@@ -20,11 +20,15 @@
 const TABLE = "playerBots";
 const ROW = "/convoys";
 const TICK_MS = 5 * 60_000;
-const MAX_PER_REGION = Math.max(1, Number(process.env.EVEJS_PLAYER_BOTS_CONVOYS_PER_REGION) || 3);
+// Settings > Freight.
+function freightSetting(key, fallback) {
+  try { return require("./playerBotConfigurationRuntime").setting(key, fallback); } catch (_) { return fallback; }
+}
+function maxPerRegion() { return Math.max(0, Number(freightSetting("convoysPerRegion", 3))); }
 const MIN_VALUE_ISK = 25_000_000;
 const MAX_ITEMS = 40;
 const MAX_VOLUME_M3 = 300_000;
-const LEAK_CHANCE = 0.35;
+const leakChance = () => Number(freightSetting("convoyLeakPercent", 35)) / 100;
 const FLAG_HANGAR = 4;
 const FLAG_CORP_HANGAR_1 = 115;
 const INDUSTRY_DIVISION = 3;
@@ -201,7 +205,9 @@ async function post(corporationID, from, to, cargo, route) {
     if (result && result.success) moved.push(item);
   }
   if (!moved.length) return null;
-  const reward = Math.min(50_000_000, Math.max(1_000_000, Math.round(cargo.value * 0.01)));
+  const m = 1_000_000;
+  const reward = Math.min(Number(freightSetting("convoyRewardMaxMillions", 50)) * m,
+    Math.max(Number(freightSetting("convoyRewardMinMillions", 1)) * m, Math.round(cargo.value * Number(freightSetting("convoyRewardPercent", 1)) / 100)));
   const collateral = Math.round(Math.max(cargo.value, 1_000_000));
   const fromPlace = place(from.locationID);
   const toPlace = place(to.locationID);
@@ -252,7 +258,7 @@ function money(isk) {
 }
 
 function leak(convoy, phase) {
-  if (phase === "posted" && deps.random() > LEAK_CHANCE) return;
+  if (phase === "posted" && deps.random() > leakChance()) return;
   const story = deps.story();
   const who = corpName(convoy.corporationID);
   const lines = {
@@ -410,7 +416,7 @@ async function dispatch() {
     if (supply) legs.push(supply);
     for (const leg of legs) {
       const regionID = place(leg.from.locationID).regionID;
-      if ((regions.get(regionID) || 0) >= MAX_PER_REGION) continue;
+      if ((regions.get(regionID) || 0) >= maxPerRegion()) continue;
       const cargo = cargoFor(corporationID, leg.from, leg.to);
       if (!cargo.items.length || cargo.value < MIN_VALUE_ISK) continue;
       const convoy = await post(corporationID, leg.from, leg.to, cargo, leg.route);
@@ -420,7 +426,7 @@ async function dispatch() {
 }
 
 async function tick(now = deps.now()) {
-  if (String(process.env.EVEJS_PLAYER_BOTS_CONVOYS || "1").trim() === "0") return;
+  if (freightSetting("convoysEnabled", String(process.env.EVEJS_PLAYER_BOTS_CONVOYS || "1").trim() !== "0") === false) return;
   if (now - lastTickAt < TICK_MS) return;
   lastTickAt = now;
   try { await reconcile(); } catch (error) { deps.logger().warn(`[PlayerBots] Convoy reconcile: ${String(error && error.message || error).slice(0, 160)}`); }

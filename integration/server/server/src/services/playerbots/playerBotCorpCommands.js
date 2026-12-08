@@ -603,8 +603,34 @@ function startMiningFor(bot, job) {
     });
     if (homed && homed.success) return homed;
   }
-  // The HQ cannot be a mining home (no belts, low security, no quantum core or
-  // no docking right): mine from the nearest safe belt system instead.
+  // A low- or null-security HQ (Luna, 2026-12-06: a null-sec corp's work
+  // order sent 105 miners to high-sec): mine at home, in the corporation's
+  // own space. A live moon field of the corporation or alliance within 3
+  // jumps of the HQ first (mined from its refinery), then the territory's
+  // mining base (an own structure, or a station beside one), then the HQ
+  // itself if it has belts.
+  const territorial = { ...base, autonomous: true, territorialOperation: true };
+  const hqSystemID = positive(job.headquarters && !job.headquarters.error && job.headquarters.systemID);
+  if (hqSystemID) {
+    let field = null;
+    try { field = require("./playerBotMoonMiningRuntime").nearestField(bot, hqSystemID, (() => { try { return Number(require("./playerBotConfigurationRuntime").setting("workOrderMoonRangeJumps", 3)); } catch (_) { return 3; } })()); } catch (_) { field = null; }
+    if (field && positive(field.structureID)) {
+      const atField = operations.startMining(bot.characterName, job.trips, { ...territorial, stationID: positive(field.structureID) });
+      if (atField && atField.success) return atField;
+    }
+  }
+  let territory = null;
+  try { territory = require("./playerBotTerritoryRuntime").findTerritorialMiningBase(bot); } catch (_) { territory = null; }
+  if (territory && positive(territory.stationID)) {
+    const inTerritory = operations.startMining(bot.characterName, job.trips, { ...territorial, stationID: positive(territory.stationID) });
+    if (inTerritory && inTerritory.success) return inTerritory;
+  }
+  if (hqSystemID && positive(job.headquarters.stationID) &&
+      (state.deps.worldData().getAsteroidBeltsForSystem(hqSystemID) || []).length > 0) {
+    const atHq = operations.startMining(bot.characterName, job.trips, { ...territorial, stationID: positive(job.headquarters.stationID) });
+    if (atHq && atHq.success) return atHq;
+  }
+  // No belts or fields of its own anywhere near: the nearest safe belt system.
   return operations.startMining(bot.characterName, job.trips, base);
 }
 
@@ -1595,7 +1621,7 @@ module.exports = {
   configure,
   reset,
   _testing: {
-    parseArguments, advanceRecall, startWorkForBot, tick, state, commandStatus,
+    parseArguments, advanceRecall, startWorkForBot, startMiningFor, tick, state, commandStatus,
     TICK_MS, BATCH_PER_TICK, MAX_RETRIES, STEP_DELAY_MS,
   },
 };

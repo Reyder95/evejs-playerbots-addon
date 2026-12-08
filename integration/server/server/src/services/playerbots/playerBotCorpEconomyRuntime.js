@@ -30,6 +30,10 @@ function option(name, fallback, minimum, maximum) {
 const HUMAN_CEO_PROFIT_SHARE = option("PLAYER_CORP_PROFIT_SHARE_PERCENT", 75, 0, 100) / 100;
 const BOT_CEO_OPERATION_SHARE = option("BOT_CORP_OPERATION_SHARE_PERCENT", 35, 0, 100) / 100;
 const MINIMUM_PROFIT_SHARE = option("CORP_MIN_PROFIT_SHARE_ISK", 1, 1, 1_000_000);
+// A pilot that owes its corporation for injectors, implants or a ship the
+// corporation paid for hands over this share of each job's profit instead,
+// the extra paying the debt down (Luna, 2026-12-07: 70% until repaid).
+const DEBT_SHARE = option("BOT_CORP_DEBT_SHARE_PERCENT", 70, 0, 100) / 100;
 const MAX_LEDGER = 40;
 const repo = createTableRepository("service:playerbots", { strict: true });
 let profitSettlementQueue = Promise.resolve();
@@ -150,6 +154,7 @@ function getCorpEntry(state, corporationID) {
   if (!state.corporations[key].profitTracking || typeof state.corporations[key].profitTracking !== "object") {
     state.corporations[key].profitTracking = {};
   }
+  if (!state.corporations[key].debts || typeof state.corporations[key].debts !== "object") state.corporations[key].debts = {};
   state.corporations[key].policy = { ...DEFAULT_POLICY, ...(state.corporations[key].policy || {}) };
   return state.corporations[key];
 }
@@ -479,7 +484,10 @@ async function payOperationShare(bot, corporationID, profit, reason, paymentKey)
       !require("./playerBotRuntime").hasBotProfile(corporation.ceoID)) return 0;
   const state = readState();
   const entry = getCorpEntry(state, corporationID);
-  const amount = Math.floor(profit * BOT_CEO_OPERATION_SHARE * 100) / 100;
+  const owed = Math.max(0, Number((entry.debts || {})[String(bot.characterID)]) || 0);
+  const base = Math.floor(profit * BOT_CEO_OPERATION_SHARE * 100) / 100;
+  const repay = owed > 0 ? Math.min(owed, Math.floor(profit * Math.max(0, DEBT_SHARE - BOT_CEO_OPERATION_SHARE) * 100) / 100) : 0;
+  const amount = Math.round((base + repay) * 100) / 100;
   if (!(amount >= 1) || (!paymentKey && getBalance(bot.characterID) < amount)) return 0;
   const idempotencyKey = paymentKey
     ? `playerbot:corp-share:${Number(bot.characterID)}:${String(paymentKey).replace(/[^a-zA-Z0-9:._-]/g, "-").slice(0, 180)}`
@@ -500,12 +508,37 @@ async function payOperationShare(bot, corporationID, profit, reason, paymentKey)
     throw new Error(result && result.errorMsg || "PLAYERBOT_CORP_SHARE_TRANSFER_FAILED");
   }
   entry.sharesReceived = Math.round((Number(entry.sharesReceived) + amount) * 100) / 100;
+  if (repay > 0) {
+    const left = Math.round((owed - repay) * 100) / 100;
+    if (left >= 1) entry.debts[String(bot.characterID)] = left;
+    else delete entry.debts[String(bot.characterID)];
+  }
   appendLedger(entry, {
-    type: "share", characterID: Number(bot.characterID), amount, reason,
+    type: "share", characterID: Number(bot.characterID), amount, reason, ...(repay > 0 ? { repaid: repay } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
   });
   saveState(state);
   return amount;
+}
+
+// What the corporation paid for a pilot (injectors, implants, a ship) is the
+// pilot's debt, paid down from its job profit (payOperationShare).
+function addPilotDebt(corporationID, characterID, amount, reason = "") {
+  const corp = Math.trunc(Number(corporationID) || 0);
+  const id = Math.trunc(Number(characterID) || 0);
+  const value = Math.round((Number(amount) || 0) * 100) / 100;
+  if (corp <= 0 || id <= 0 || !(value >= 1)) return 0;
+  const state = readState();
+  const entry = getCorpEntry(state, corp);
+  entry.debts[String(id)] = Math.round(((Number(entry.debts[String(id)]) || 0) + value) * 100) / 100;
+  appendLedger(entry, { type: "debt", characterID: id, amount: value, reason: String(reason).slice(0, 100) });
+  saveState(state);
+  return entry.debts[String(id)];
+}
+
+function pilotDebt(corporationID, characterID) {
+  const entry = readStateSnapshot().corporations[String(Math.trunc(Number(corporationID) || 0))];
+  return Math.max(0, Number(entry && entry.debts && entry.debts[String(Math.trunc(Number(characterID) || 0))]) || 0);
 }
 
 // The CEO bot funds members below the minimum balance from the corp wallet.
@@ -586,6 +619,9 @@ function formatCorpEconomy() {
 
 module.exports = {
   DEFAULT_POLICY,
+  DEBT_SHARE,
+  addPilotDebt,
+  pilotDebt,
   formatCorpEconomy,
   getCumulativeNetProfit,
   fundMembers,

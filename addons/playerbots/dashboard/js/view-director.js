@@ -6,6 +6,7 @@
 
 import { getJSON, postJSON } from "./api.js";
 import { $, esc, icon, num, pageHead, emptyState, stat, notice } from "./ui.js";
+import { loadHistory, populationChart, lineChart } from "./charts.js";
 
 const panel = (iconName, title, text, body) =>
   `<div class="panel"><div class="panel-head"><h2>${icon(iconName)}${esc(title)}</h2><p>${esc(text)}</p></div>${body}</div>`;
@@ -20,7 +21,7 @@ let timer = null;
 
 export async function render(ctx) {
   ctx.setCrumbs([{ label: "Director", href: "#director" }]);
-  const data = await getJSON("/api/director");
+  const [data, samples] = await Promise.all([getJSON("/api/director"), loadHistory()]);
   const worker = data.worker || {};
   const snapshot = data.snapshot || {};
   const batch = data.lastBatch || {};
@@ -31,7 +32,8 @@ export async function render(ctx) {
   const state = !data.enabled ? ["Off", "The in-server director gives out jobs and idle bots rotate online."]
     : data.running ? ["Running", `Process ${data.pid}, up since ${ago(data.startedAt)}; ${data.restarts || 0} restart(s).`]
       : ["Down", `No new jobs until it restarts${data.lastExit ? ` (last exit ${ago(data.lastExit.at)}, code ${data.lastExit.code})` : ""}.`];
-  const action = `<button class="btn" id="director-toggle" data-on="${data.enabled ? "1" : "0"}">${data.enabled ? "Use in-server director" : "Use director process"}</button>`;
+  // Settings live on the Settings page (Work: Director process).
+  const action = `<a class="btn" href="#settings/work">${icon("settings")}<span>Director settings</span></a>`;
   const kinds = Object.entries(snapshot.kinds || {}).sort((a, b) => b[1] - a[1]);
   const assignedKinds = Object.entries(worker.assignedKinds || {});
   $("view").innerHTML = `${pageHead("target", "Director", "The process that gives idle bots work: pace, working cap, job mix and why bots are left idle.", action)}
@@ -44,7 +46,16 @@ export async function render(ctx) {
       ${stat("Working offline", num(snapshot.sleeping || 0), "between steps: docked, simulated or waiting; shown online", "", "moon")}
       ${stat("Working cap", num(worker.cap || 0), "follows server load, up to Work slots", "", "performance")}
     </div>
+    <div class="chart-grid">
+      ${populationChart(samples)}
+      ${lineChart(samples, [
+        { key: "tried", label: "Tried", color: "--st-paused" },
+        { key: "assigned", label: "Got a job", color: "--st-working", area: true },
+        { key: "nothing", label: "Nothing fits", color: "--bad" },
+      ], { title: "Director, per minute", sub: "Pilots tried, given a job, and sent away with nothing." })}
+    </div>
     <div class="stats">
+      ${stat("Living floor", num(snapshot.minWorking || 0), `${num(worker.floorShortfall || 0)} short now`, "", "flag")}
       ${stat("Idle, ready", num(worker.readyIdle || 0), `${num(snapshot.idle || 0)} idle in all`, "", "pause")}
       ${stat("Waiting to retry", num(worker.backingOff || 0), "90 s, doubling on repeat failures", "", "history")}
       ${stat("Tried per tick", num(worker.perTick || 0), `every ${data.tickSeconds || 5} s`, "", "refresh")}
@@ -62,20 +73,12 @@ export async function render(ctx) {
     ${panel("ship", "In space out of sight", `${num(snapshot.unseenTotal || 0)} pilots fly where no player can see them; these jobs and stages still run live there.`, Object.keys(snapshot.unseenInSpace || {}).length ? table(["Job / stage", "Pilots"], Object.entries(snapshot.unseenInSpace).map(([key, n]) => `<tr><td>${esc(key)}</td><td>${num(n)}</td></tr>`))
       : emptyState("ship", "None", "Every pilot out of sight is simulated."))}
     ${panel("layers", "Simulated vs live", "Per job kind and security band: what live runs taught (time, pay, loss rate) and what simulated runs did. Calibrated after 5 live runs; until then pay starts at 70% of the listed value.", (data.calibration || []).length ? table(["Job", "Band", "Live runs", "Live min", "Live ISK", "Live loss", "Sim runs", "Sim min", "Sim ISK", "Sim loss"],
-      data.calibration.map((r) => `<tr><td>${esc(r.kind)}${r.calibrated ? "" : " *"}</td><td>${esc(r.band)}</td><td>${num(r.liveRuns)}</td><td>${num(r.liveMinutes)}</td><td>${num(r.liveIsk)}</td><td>${(r.liveLossRate * 100).toFixed(1)}%</td><td>${num(r.simRuns)}</td><td>${num(r.simMinutesPerRun)}</td><td>${num(r.simIskPerRun)}</td><td>${(r.simLossRate * 100).toFixed(1)}%</td></tr>`))
+      data.calibration.map((r) => `<tr><td>${esc(r.kind)}${r.calibrated ? "" : " *"}</td><td>${esc(({ high: "High-sec", low: "Low-sec", null: "Null-sec", wormhole: "Wormhole" })[r.band] || r.band)}</td><td>${num(r.liveRuns)}</td><td>${num(r.liveMinutes)}</td><td>${num(r.liveIsk)}</td><td>${(r.liveLossRate * 100).toFixed(1)}%</td><td>${num(r.simRuns)}</td><td>${num(r.simMinutesPerRun)}</td><td>${num(r.simIskPerRun)}</td><td>${(r.simLossRate * 100).toFixed(1)}%</td></tr>`))
       : emptyState("layers", "Nothing yet", "Rows appear as jobs run live or on paper. * not yet calibrated."))}
     ${panel("pause", "Why jobs are holding", "Jobs waiting on something, by kind and reason. One stuck on the same reason for 20 minutes is stopped so the pilot can take other work.", Object.keys(snapshot.holdReasons || {}).length ? table(["Kind: reason", "Jobs"], Object.entries(snapshot.holdReasons).map(([reason, n]) => `<tr><td>${esc(reason)}</td><td>${num(n)}</td></tr>`))
       : emptyState("pause", "Nothing holding", ""))}
     ${panel("alert", "Why bots got nothing", "Most common reasons, last 10 minutes.", (worker.topReasons || []).length ? table(["Reason", "Times"], worker.topReasons.map((r) => `<tr><td>${esc(r.reason)}</td><td>${num(r.n)}</td></tr>`))
       : emptyState("alert", "No misses", ""))}`;
-  const button = document.getElementById("director-toggle");
-  if (button) {
-    button.addEventListener("click", async () => {
-      button.disabled = true;
-      try { await postJSON("/api/settings", { directorProcessEnabled: button.dataset.on !== "1" }); } catch (_) { /* shown on refresh */ }
-      render({ ...ctx, fresh: true });
-    });
-  }
   clearTimeout(timer);
   timer = setTimeout(() => { if (location.hash.startsWith("#director")) render(ctx).catch(() => {}); }, 10_000);
 }

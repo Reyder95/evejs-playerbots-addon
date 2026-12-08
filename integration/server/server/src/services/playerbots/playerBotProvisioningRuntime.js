@@ -254,13 +254,14 @@ function doctrineSkillRequirements(bot, maxTier, options = {}) {
     }
   }
   // v19: some veterans fly capitals (one in 15: carrier, force auxiliary or
-  // dreadnought; one in 200: a titan), and one combat pilot in 8 can light a
-  // cynosural field.
+  // dreadnought; one in 100: a supercarrier; one in 200: a titan), and one
+  // combat pilot in 8 can light a cynosural field.
   const id = Math.trunc(Number(bot.characterID) || 0);
   try {
     const capitals = require("./playerBotCapitalRuntime");
     const kinds = [];
     if (maxTier >= 5 && id % 15 === 0) kinds.push(["carrier", "fax", "dread"][Math.floor(id / 15) % 3]);
+    if (maxTier >= 5 && id % 100 === 0) kinds.push("super");
     if (maxTier >= 5 && id % 200 === 0) kinds.push("titan");
     for (const kind of kinds) {
       const rung = capitals.capitalRung(kind);
@@ -345,6 +346,45 @@ function buildSkillProfile(bot) {
       // The upgrade path still checks skills before buying a hull.
     }
   }
+  // Miners can be a mining fleet's ore hauler (a Miasmos); the twelfth who
+  // command fleets fly the whole mining command ladder: bursts, industrial
+  // core and compressors (Luna, 2026-12-07).
+  if (!["security", "piracy", "trade", "sovereignty"].includes(bot.specialty)) {
+    try {
+      const operations = require("./playerBotOperationRuntime");
+      const roles = ["ore-hauler"];
+      let commander = false;
+      try { commander = require("./playerBotGmOutfitRuntime")._testing.roleFor(bot) === "mining-command"; } catch (_) { commander = false; }
+      if (commander) roles.push("mining-command");
+      const visit = (typeID, depth) => {
+        if (depth > 6) return;
+        for (const [skillTypeID, level] of operations.requiredSkillsForType(typeID)) {
+          if ((levels.get(skillTypeID) || 0) >= level) continue;
+          levels.set(skillTypeID, level);
+          visit(skillTypeID, depth + 1);
+        }
+      };
+      for (const role of roles) {
+        for (const rung of operations.roleLadder(role, bot) || []) {
+          for (const typeID of [rung.hullTypeID, ...(rung.moduleTypeIDs || []), ...(rung.droneTypeIDs || []), ...(rung.fitCargoPlan || []).map((entry) => entry.typeID)]) visit(Number(typeID), 0);
+        }
+      }
+    } catch (_) { /* the upgrade path still checks skills */ }
+  }
+  // Anyone can be called to salvage a cleared anomaly (playerBotSalvageRuntime).
+  try {
+    const operations = require("./playerBotOperationRuntime");
+    const visit = (typeID, depth) => {
+      if (depth > 6) return;
+      for (const [skillTypeID, level] of operations.requiredSkillsForType(typeID)) {
+        if ((levels.get(skillTypeID) || 0) >= level) continue;
+        levels.set(skillTypeID, level);
+        visit(skillTypeID, depth + 1);
+      }
+    };
+    const first = (operations.roleLadder("salvage", bot) || [])[0];
+    if (first) for (const typeID of [first.hullTypeID, ...(first.moduleTypeIDs || [])]) visit(Number(typeID), 0);
+  } catch (_) { /* the upgrade path still checks skills */ }
   if (bot.specialty === "sovereignty") {
     levels.set(SKILL.gallenteFrigate, Math.max(1, levels.get(SKILL.gallenteFrigate) || 0));
     levels.set(SKILL.infomorphPsychology, Math.max(2, levels.get(SKILL.infomorphPsychology) || 0));
@@ -376,6 +416,9 @@ function trimSkills(bot, skills, profile, entry = null) {
   const size = current ? (typeof current.size === "number" ? current.size : Object.keys(current).length) : 0;
   if (size <= TRIM_ABOVE_SKILLS || typeof skills.removeCharacterSkillTypes !== "function") return 0;
   const keep = new Set([...profile.keys()].map(Number));
+  // The core fitting skills a pilot was made ready with stay
+  // (playerBotShipReadinessRuntime).
+  try { for (const typeID of require("./playerBotShipReadinessRuntime").coreSkillIDs()) keep.add(Number(typeID)); } catch (_) { /* readiness off */ }
   const cs = require("../character/characterState");
   const readChar = cs.peekCharacterRecord || cs.readSharedCharacterRecord || cs.getCharacterRecord;
   const record = (typeof readChar === "function" ? readChar(bot.characterID) : null) || {};
@@ -540,6 +583,9 @@ async function provisionRoster(bots = []) {
   // crashed (database locked). The rest are done on later passes.
   let sliceAt = Date.now();
   let skillGrantsThisPass = 0;
+  // Pilots handled this pass; every 16th yields to the game loop (kroryan#50:
+  // the declaration was lost in a merge and the pass threw after one pilot).
+  let provisionedCount = 0;
   for (const bot of bots) {
     if (Date.now() - sliceAt > PROVISION_SLICE_MS) {
       await new Promise((resolve) => setImmediate(resolve));

@@ -330,27 +330,25 @@ function buildCatalog() {
   return memory.catalog;
 }
 
-// The corporation's fits: the ship ladder rungs its pilots fly now (hull,
-// modules and drones), so a whole fit can be queued at once.
+// The corporation's fits: every rung of the ladders its pilots fly (hull,
+// modules, drones and charges), flown rungs first, so a whole fit can be
+// queued at once.
 function corpFits(corporationID) {
-  const ladder = (deps.operations()._testing || {}).combatShipLadder || {};
-  const flown = new Set();
-  for (const bot of corpMembers(corporationID)) {
-    const character = deps.character().getCharacterRecord(bot.characterID) || {};
-    if (positive(character.shipTypeID)) flown.add(positive(character.shipTypeID));
+  return corpLadderRungs(corporationID, corpMembers(corporationID)).slice(0, 60).map(({ key, role, rung }) => ({
+    key, role, name: String(rung.name || typeLabel(rung.hullTypeID)), hullTypeID: positive(rung.hullTypeID), hullName: typeLabel(rung.hullTypeID),
+    moduleTypeIDs: (rung.moduleTypeIDs || []).map(positive).filter(Boolean), droneTypeIDs: (rung.droneTypeIDs || []).map(positive).filter(Boolean),
+    charges: chargesOf(rung),
+  }));
+}
+
+function chargesOf(rung) {
+  const counts = new Map();
+  for (const entry of rung.fitCargoPlan || []) {
+    const id = positive(entry && entry.typeID);
+    if (id) counts.set(id, (counts.get(id) || 0) + Math.max(0, Math.trunc(Number(entry.quantity) || 0)));
   }
-  const fits = [];
-  for (const [role, rungs] of Object.entries(ladder)) {
-    for (const rung of rungs || []) {
-      if (!flown.has(positive(rung.hullTypeID))) continue;
-      const key = `${role}:${positive(rung.hullTypeID)}:${String(rung.name || "")}`;
-      if (fits.some((fit) => fit.key === key)) continue;
-      fits.push({ key, role, name: String(rung.name || typeLabel(rung.hullTypeID)), hullTypeID: positive(rung.hullTypeID), hullName: typeLabel(rung.hullTypeID),
-        moduleTypeIDs: (rung.moduleTypeIDs || []).map(positive).filter(Boolean), droneTypeIDs: (rung.droneTypeIDs || []).map(positive).filter(Boolean) });
-      if (fits.length >= 40) return fits;
-    }
-  }
-  return fits;
+  for (const typeID of rung.cargoTypeIDs || []) if (positive(typeID)) counts.set(positive(typeID), (counts.get(positive(typeID)) || 0) + 1);
+  return [...counts].filter(([, quantity]) => quantity > 0).map(([typeID, quantity]) => ({ typeID, quantity }));
 }
 
 // A whole corporation fit: the hull and every module and drone, times count.
@@ -363,7 +361,7 @@ function queueAddFit(corporationID, fitKey, count) {
     if (!fit) return { success: false, message: "That community fit could not be read." };
   } else {
     fit = corpFits(corporationID).find((entry) => entry.key === key);
-    if (!fit) return { success: false, message: "That fit is not flown in this corporation any more." };
+    if (!fit) return { success: false, message: "That fit is not on this corporation's ladders any more." };
   }
   const copies = Math.max(1, Math.min(50, Math.trunc(Number(count) || 1)));
   const wanted = new Map();
@@ -481,7 +479,7 @@ function headquarters(corporationID) {
   }
 }
 
-// Where a corporation's industry works (Indra, 2026-12-06): a bot-run
+// Where a corporation's industry works (Luna, 2026-12-06): a bot-run
 // corporation builds at its own engineering complex nearest headquarters
 // (none yet: nowhere, and it builds one); a player corporation's queue is
 // built at its headquarters as before.
@@ -589,31 +587,86 @@ function readCharacter(characterID) {
   return (typeof fn === "function" ? fn(characterID) : null) || {};
 }
 
-// The ship ladder rungs a corp's members fly, kept stocked for replacements.
-function doctrineTargets(corporationID, members) {
-  const ladder = deps.operations()._testing.combatShipLadder || {};
-  const counts = new Map();
+// Every ladder of the roles a corp's members fly (the corporation's own fits
+// from Settings > Ship fits merged with the usual ladder), hull and modules
+// (Luna, 2026-12-07: "Every ladder hull and its modules"). Flown rungs are
+// kept stocked for replacements first, then the next rung up, then the rest
+// of the ladder one hull at a time. Capitals the corporation may not add
+// (playerBotCapitalRuntime gates) are left out.
+const LADDER_ROLES = Object.freeze(["mining", "mining-command", "ore-hauler", "salvage", "trade", "exploration", "security", "piracy", "sovereignty", "logistics"]);
+
+function roleRungs(bot, role, memo = null) {
+  const key = `${role}:${positive(bot && bot.corporationID)}:${role === "trade" ? positive(bot && (bot.raceID || bot.characterID)) : ""}`;
+  if (memo && memo.has(key)) return memo.get(key);
+  const rungs = roleRungsUncached(bot, role);
+  if (memo) memo.set(key, rungs);
+  return rungs;
+}
+
+function roleRungsUncached(bot, role) {
+  try {
+    const own = require("./playerBotCorpDoctrineRuntime").ladderFor(bot, role) || [];
+    if (own.length) return own;
+  } catch (_) { /* usual ladder */ }
+  const operations = deps.operations();
+  try { if (typeof operations.roleLadder === "function") return operations.roleLadder(role, bot) || []; } catch (_) { /* combat ladder */ }
+  return ((operations._testing || {}).combatShipLadder || {})[role] || [];
+}
+
+function capitalOk(corporationID, hullTypeID) {
+  try {
+    const capitals = require("./playerBotCapitalRuntime");
+    const kind = capitals._testing.kindOfHull(hullTypeID);
+    return !kind || !capitals.NEEDS[kind] || capitals.allowed(corporationID, kind).ok;
+  } catch (_) { return true; }
+}
+
+const rungKey = (role, rung) => `${role}:${positive(rung.hullTypeID)}:${String(rung.name || "")}`;
+
+// The corporation's ladders as [{ key, role, rung, pilots, order }].
+function corpLadderRungs(corporationID, members) {
+  const rows = new Map();
+  const put = (role, rung, order, pilots = 0) => {
+    if (!positive(rung && rung.hullTypeID) || !capitalOk(corporationID, rung.hullTypeID)) return;
+    const key = rungKey(role, rung);
+    const row = rows.get(key);
+    if (!row) rows.set(key, { key, role, rung, pilots, order });
+    else { row.pilots += pilots; row.order = Math.min(row.order, order); }
+  };
+  const ladders = new Map(); // role -> ladder (from the first pilot who flies it)
+  const memo = new Map(); // one ladder per role (and race, for traders) per pass
   for (const bot of members) {
-    const character = readCharacter(bot.characterID);
-    for (const rungs of Object.values(ladder)) {
-      const rung = (rungs || []).find((entry) => positive(entry.hullTypeID) === positive(character.shipTypeID));
-      if (!rung) continue;
-      counts.set(rung, (counts.get(rung) || 0) + 1);
+    const hull = positive(readCharacter(bot.characterID).shipTypeID);
+    if (!hull) continue;
+    for (const role of LADDER_ROLES) {
+      const ladder = roleRungs(bot, role, memo);
+      const index = ladder.findIndex((rung) => positive(rung.hullTypeID) === hull);
+      if (index < 0) continue;
+      put(role, ladder[index], 0, 1);
+      if (ladder[index + 1]) put(role, ladder[index + 1], 1);
+      if (!ladders.has(role)) ladders.set(role, ladder);
       break;
     }
   }
+  for (const [role, ladder] of ladders) for (const rung of ladder) put(role, rung, 2);
+  return [...rows.values()].sort((a, b) => a.order - b.order || b.pilots - a.pilots);
+}
+
+function doctrineTargets(corporationID, members, stock = {}) {
   const targets = new Map();
   const add = (typeID, quantity) => {
     const id = positive(typeID);
     if (id) targets.set(id, (targets.get(id) || 0) + quantity);
   };
-  for (const [rung, pilots] of counts) {
-    const hulls = Math.max(1, Math.ceil(pilots * DOCTRINE_SHARE));
-    add(rung.hullTypeID, hulls);
-    for (const moduleTypeID of rung.moduleTypeIDs || []) add(moduleTypeID, hulls);
-    for (const droneTypeID of rung.droneTypeIDs || []) add(droneTypeID, hulls);
+  for (const row of corpLadderRungs(corporationID, members)) {
+    const hulls = row.pilots ? Math.max(1, Math.ceil(row.pilots * DOCTRINE_SHARE)) : 1;
+    add(row.rung.hullTypeID, hulls);
+    for (const moduleTypeID of row.rung.moduleTypeIDs || []) add(moduleTypeID, hulls);
+    for (const droneTypeID of row.rung.droneTypeIDs || []) add(droneTypeID, hulls);
   }
-  return [...targets].map(([typeID, quantity]) => ({ typeID, units: quantity, reason: "doctrine" }));
+  // Already in the hangar or on sale: the next item gets the build slot.
+  return [...targets].filter(([typeID, quantity]) => Number(stock[String(typeID)] || 0) < quantity)
+    .map(([typeID, quantity]) => ({ typeID, units: quantity, reason: "doctrine" }));
 }
 
 // The most profitable of a rotating sample of buildable products.
@@ -729,7 +782,7 @@ function planCorporation(corporationID, options = {}) {
   // (or hauled in by its freighters) where it cannot.
   let shipStock = [];
   try { shipStock = botRun ? require("./playerBotCorpShipStockRuntime").stockTargets(corp, members) : []; } catch (_) { shipStock = []; }
-  const targets = botRun ? [...queued, ...shipStock, ...doctrineTargets(corp, members)] : [...queued];
+  const targets = botRun ? [...queued, ...shipStock, ...doctrineTargets(corp, members, stock)] : [...queued];
   const budget = corpBalance(corp) * CORP_BUDGET_SHARE;
   const profit = botRun ? profitTarget(graph, budget, isBuildable) : null;
   if (profit) targets.push(profit);
@@ -1703,6 +1756,7 @@ module.exports = {
     claimJob,
     priceOf,
     doctrineTargets,
+    corpLadderRungs,
     filetimeToMs,
     memory,
     deps,

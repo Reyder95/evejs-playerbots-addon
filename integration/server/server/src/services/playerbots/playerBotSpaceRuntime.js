@@ -896,15 +896,25 @@ function workingIDs() {
 // Shown online to players: a registered session, work under way (a pilot
 // sleeping between steps of its job is still at work), or an idle pilot in
 // its play hours (playerBotOnlineCurveRuntime: no session, no cost).
+// The pilot's session when it is in sight, without creating one: listed in
+// Local, or flying in space where a player can see it (a pilot over the
+// connection limit is in space but not listed). null for pilots on paper.
+function peekSightSession(characterID) {
+  const id = normalizePositiveID(characterID);
+  const registered = registeredActors.get(id);
+  if (registered) return registered;
+  const session = actorSessions.get(id);
+  return session && session._space ? session : null;
+}
+
 function isShownOnline(characterID) {
   const id = normalizePositiveID(characterID);
   if (!id) return false;
   if (registeredActors.has(id)) return true;
-  try { if (workingIDs().has(id)) return true; } catch (_) { /* fall through */ }
-  try {
-    if (!playerBots.getBotByCharacterID(id)) return false;
-    return require("./playerBotOnlineCurveRuntime").inPlayHours(id);
-  } catch (_) { return false; }
+  // Online is real: a session, or a job under way (Luna, 2026-12-06). An idle
+  // pilot is not shown online, even in its play hours; the director gives
+  // every pilot in its play hours a job instead.
+  try { return workingIDs().has(id); } catch (_) { return false; }
 }
 
 // The pilot's work sleeps until its next step: drop the admission that kept
@@ -2335,6 +2345,7 @@ function start() {
   try { require("./playerBotProfilerRuntime").startWatch(); } catch (_) { /* profiling is optional */ }
   try { require("../_shared/guestLists").addListedGuestProvider(dockedDataGuests); } catch (_) { /* guest lists show sessions only */ }
   try { require("./playerBotPerfLogRuntime").start(); } catch (_) { /* the record is optional */ }
+  try { require("./playerBotHistoryRuntime").start(); } catch (_) { /* the graphs are optional */ }
   try { require("./playerBotCorpMixRuntime").start(); } catch (_) { /* corporations stay as they are */ }
   try { require("./playerBotHqStewardRuntime").start(); } catch (_) { /* no HQ stewards */ }
   try { require("./playerBotCorpSkinsRuntime").start(); } catch (_) { /* ships stay plain */ }
@@ -2396,6 +2407,7 @@ async function shutdown() {
   arrivalTimer = null;
   try { require("./playerBotProfilerRuntime").stopWatch(); } catch (_) { /* profiling is optional */ }
   try { require("./playerBotPerfLogRuntime").stop(); } catch (_) { /* the record is optional */ }
+  try { require("./playerBotHistoryRuntime").stop(); } catch (_) { /* the graphs are optional */ }
   if (corporationBotPresenceTimer) clearInterval(corporationBotPresenceTimer);
   corporationBotPresenceTimer = null;
   await require("./playerBotPortraitRuntime").stopPortraitRepair();
@@ -2502,6 +2514,7 @@ module.exports = {
   findStargateRoute,
   getBotLocation,
   getBotPresenceInfo,
+  peekSightSession,
   getConnectedBotCharacterIDs,
   getConnectionPlan: (bots, options) => buildConnectionPlan(bots || playerBots.listBots(), options || {}),
   isBotConnectedForWork,

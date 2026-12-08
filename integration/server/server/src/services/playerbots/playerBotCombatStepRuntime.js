@@ -168,7 +168,7 @@ function classify(modules, profile) {
   if (has(/Warp Scrambler|Warp Disruptor|Stasis Webifier/) && (!weapons.length || (profile.weaponOptimal || 0) < 15_000)) return "tackle";
   if (!weapons.length) {
     // No range could be read (no charges anywhere): judge by the module names.
-    if (!has(/Launcher|Blaster|Railgun|Rail Gun|AutoCannon|Autocannon|Artillery|Pulse Laser|Beam Laser|Disintegrator|Entropic/)) return "drone";
+    if (!has(/Launcher|Blaster|Railgun|Rail Gun|AutoCannon|Autocannon|Artillery|Pulse Laser|Beam Laser|Disintegrator|Entropic|Vorton/)) return "drone";
     return has(/Microwarpdrive|MicroWarpdrive/) ? "kiter" : "brawler";
   }
   if ((profile.weaponOptimal || 0) >= 30_000) return "sniper";
@@ -441,6 +441,9 @@ function stepInner(bot, targetEntityID, options = {}) {
     const role = roleOf(bot, attached.entity.itemID, profile);
     const verdict = stayVerdict(bot, attached);
     if (verdict.action !== "continue") {
+      // Withdrawing: tackle and combat modules off, the micro jump drive and
+      // ECM burst on (playerBotModuleUseRuntime).
+      try { require("./playerBotModuleUseRuntime").useModules(bot, attached, { target, mode: options.mode, withdrawing: true, force: true }); } catch (_) { /* modules */ }
       try { deps.operations().requestThreatRetreat(positive(bot.characterID), targetID, `combat: ${verdict.reason}`); } catch (_) { /* no job to retreat */ }
       return { handled: true, role, withdraw: verdict.reason };
     }
@@ -481,6 +484,12 @@ function stepInner(bot, targetEntityID, options = {}) {
     }
     const orbit = orbitFor(role, profile, modules);
     runModules(attached, modules, role, targetID, distance, orbit);
+    // Every other active module for the situation: EWAR, boosts, capacitor,
+    // siege and bastion, smartbombs, remote assistance (playerBotModuleUseRuntime).
+    try {
+      require("./playerBotModuleUseRuntime").useModules(bot, attached, { target, distance, mode: options.mode || (target && target.session ? "war" : "security"),
+        weaponReach: profile && (profile.weaponRange || profile.weaponOptimal) || 0 });
+    } catch (_) { /* modules */ }
     let fired = 0;
     const onlyMissiles = profile && profile.weapons.length && profile.weapons.every((weapon) => weapon.missile);
     if (!onlyMissiles || missileWillReach(attached, target, profile, distance)) {

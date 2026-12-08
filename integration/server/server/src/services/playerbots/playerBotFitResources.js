@@ -3,7 +3,7 @@
 // Whether the fit's modules all go online on the hull with this pilot's
 // skills and implants (CPU and powergrid), read by the game's own fitting
 // engine on a fit that exists only on paper. A pilot whose fit does not fit
-// takes its plain-module twin where one exists (Indra, 2026-12-05).
+// takes its plain-module twin where one exists (Luna, 2026-12-05).
 // Unknown (no fitting data) counts as fitting: onlining checks it again.
 const deps = {
   fitting: () => require("../fitting/liveFittingState"),

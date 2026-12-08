@@ -12,18 +12,30 @@
 //                       pilots do not repeat themselves (banter.js)
 //   players[characterID] name, what they like to be called, and what bots
 //                       said about them to each other
+//   bots[id].diary       what happened to the pilot (jobs, fights, losses),
+//                       the last MAX_DIARY in detail; older ones are summed up
+//                       by the brain into bots[id].past (summaryDue/applySummary)
+//   bots[id].summaries   per player or bot it talked with: older lines summed up
+//   bots[id].lastSaid    its own last lines anywhere, so it does not repeat itself
+// Nothing is forgotten: what falls out of the detailed lists waits in a
+// backlog until the brain sums it up (Luna, 2026-12-06).
 // Saved at most every 30 s, and on shutdown.
 
 const fs = require("node:fs");
 const path = require("node:path");
 
 const FILE = process.env.BRAIN_MEMORY_FILE || "/data/brain-memory.json";
-const MAX_CONVERSATION = 6;
+const MAX_CONVERSATION = 16;
+const MAX_DIARY = 24;
+const MAX_SAID = 12;
+const SUMMARY_BATCH = 8; // backlog lines that make a summary due
+const MAX_BACKLOG = 60;
+const MAX_SUMMARY = 600;
 const MAX_SIGHTINGS = 60;
 const MAX_GRUDGES = 40;
 const GRUDGE_FORGET_MS = 30 * 24 * 60 * 60_000;
 const MAX_GOSSIP = 8;
-const MAX_PARTNERS = 30;
+const MAX_PARTNERS = 60;
 const MAX_CORP_LOG = 40;
 const MAX_LESSONS = 8;
 
@@ -178,18 +190,86 @@ function killed(botID, playerID, name) {
   dirty = true;
 }
 
-function said(botID, playerID, from, text) {
+function said(botID, playerID, from, text, name = "") {
   if (!botID || !playerID || !text) return;
   const record = bot(botID);
   const key = String(playerID);
   const list = record.conversations[key] || [];
-  list.push({ from, text: String(text).slice(0, 200), at: Date.now() });
+  list.push({ from, text: String(text).slice(0, 300), at: Date.now() });
   delete record.conversations[key];
   record.conversations[key] = list.slice(-MAX_CONVERSATION);
-  // Keep the most recent partners only (players and bantering bots).
+  // Older lines wait to be summed up, never just dropped.
+  if (list.length > MAX_CONVERSATION) {
+    record.backlog ||= {};
+    record.backlog[key] = [...(record.backlog[key] || []), ...list.slice(0, list.length - MAX_CONVERSATION)].slice(-MAX_BACKLOG);
+  }
+  if (name) { record.names ||= {}; record.names[key] = String(name).slice(0, 60); }
+  // Keep the most recent partners only (players and bots); a partner dropped
+  // keeps its summary.
   const partners = Object.keys(record.conversations);
   if (partners.length > MAX_PARTNERS) for (const drop of partners.slice(0, partners.length - MAX_PARTNERS)) delete record.conversations[drop];
   dirty = true;
+}
+
+// Something that happened to the pilot, for its diary.
+function diary(botID, text) {
+  if (!Number(botID) || !text) return;
+  const record = bot(botID);
+  const list = [...(record.diary || []), { at: Date.now(), text: String(text).slice(0, 200) }];
+  if (list.length > MAX_DIARY) record.diaryBacklog = [...(record.diaryBacklog || []), ...list.slice(0, list.length - MAX_DIARY)].slice(-MAX_BACKLOG);
+  record.diary = list.slice(-MAX_DIARY);
+  dirty = true;
+}
+
+// A line the pilot said, anywhere.
+function spoke(botID, text) {
+  if (!Number(botID) || !text) return;
+  const record = bot(botID);
+  record.lastSaid = [...(record.lastSaid || []), String(text).slice(0, 300)].slice(-MAX_SAID);
+  dirty = true;
+}
+
+// The summaries the brain owes: [{ botID, kind: "diary" | "talk", key, name, past, lines }].
+function summaryDue(limit = 2) {
+  const due = [];
+  for (const [botID, record] of Object.entries(data.bots)) {
+    if ((record.diaryBacklog || []).length >= SUMMARY_BATCH) due.push({ botID: Number(botID), kind: "diary", key: "", past: record.past || "", lines: record.diaryBacklog.map((row) => row.text) });
+    for (const [key, lines] of Object.entries(record.backlog || {})) {
+      if (lines.length >= SUMMARY_BATCH) due.push({ botID: Number(botID), kind: "talk", key, name: (record.names || {})[key] || playerName(key) || "", past: (record.summaries || {})[key] || "", lines: lines.map((row) => `${row.from}: ${row.text}`) });
+    }
+    if (due.length >= limit) break;
+  }
+  return due.slice(0, limit);
+}
+
+function applySummary(item, text) {
+  const record = bot(item.botID);
+  const summary = String(text || "").trim().slice(0, MAX_SUMMARY);
+  if (!summary) return;
+  if (item.kind === "diary") { record.past = summary; record.diaryBacklog = []; }
+  else {
+    record.summaries ||= {};
+    record.summaries[item.key] = summary;
+    if (record.backlog) delete record.backlog[item.key];
+  }
+  dirty = true;
+}
+
+// Everything a pilot remembers that bears on a talk with these others
+// ([{ id, name }]): its past, its diary, each other's summary and last lines,
+// and what it said lately.
+function recall(botID, others = []) {
+  const record = bot(botID);
+  return {
+    past: record.past || "",
+    diary: (record.diary || []).slice(-8),
+    people: others.filter((other) => Number(other && other.id) && Number(other.id) !== Number(botID)).slice(0, 6).map((other) => ({
+      name: other.name || (record.names || {})[String(other.id)] || playerName(other.id) || "",
+      summary: (record.summaries || {})[String(other.id)] || "",
+      lines: ((record.conversations || {})[String(other.id)] || []).slice(-6),
+    })).filter((row) => row.summary || row.lines.length),
+    lastSaid: (record.lastSaid || []).slice(-MAX_SAID),
+  };
 }
 
 function sighting(corporationID, playerID, name, systemID) {
@@ -249,6 +329,7 @@ function stats() {
 module.exports = {
   FILE, attacked, callMe, conversation, corpGuide, corpIntel, corpLog, forgetCorpGuide, gossip, gossipAbout, guides,
   killed, killedBy, load, notePlayer, playerName, preferred, relation, said, save, setCorpLessons,
+  diary, spoke, summaryDue, applySummary, recall,
   setPersona, sighting, stats, topGrudges,
   persona: (botID) => bot(botID).persona,
   // The banter guard's store (banter.js); touch() after changing it.

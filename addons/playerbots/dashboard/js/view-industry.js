@@ -32,8 +32,9 @@ async function loadCatalog() {
   return catalog;
 }
 
-// Fits: ship class > hull > fit. The first class lists the fits this
-// corporation's pilots fly now; the rest is every hull with a community fit.
+// Fits: ship class > hull > fit. The first class lists the fits on this
+// corporation's ladders (flown rungs first); the rest is every hull with a
+// community fit.
 const fitPick = { group: "", hull: 0, key: "" };
 let corpFitList = [];
 function fitGroups() {
@@ -44,7 +45,7 @@ function fitGroups() {
       if (!hulls.has(fit.hullName)) hulls.set(fit.hullName, { typeID: fit.hullName, name: fit.hullName, fits: [] });
       hulls.get(fit.hullName).fits.push({ key: fit.key, name: `${fit.name} (${fit.role})` });
     }
-    groups.push({ name: "Flown by this corporation", hulls: [...hulls.values()] });
+    groups.push({ name: "This corporation's ladders", hulls: [...hulls.values()] });
   }
   return [...groups, ...((catalog && catalog.fits) || [])];
 }
@@ -150,7 +151,7 @@ async function draw(fresh = false) {
     </div>
     ${panel("cargo", "Build queue", industry.botRun ? "Items this corporation builds before anything else. The brain adds what the corporation needs, or profitable products when it needs nothing, once an hour." : "Items this player corporation's bot members build, with its wallet and hangars.", queueHtml(industry), "industry-queue")}
     ${industry.botRun ? `<div class="grid-2 top">
-      ${panel("users", "Needed", "Ships and modules its own pilots fly, still to build.", (industry.needs || []).length ? table(["Item", "Units"], industry.needs.map((row) => `<tr><td>${esc(row.name)}</td><td>${num(row.units)}</td></tr>`)) : `<p class="muted">Nothing needed.</p>`)}
+      ${panel("users", "Needed", "Ships and modules on its pilots' ladders, still to build.", (industry.needs || []).length ? table(["Item", "Units"], industry.needs.map((row) => `<tr><td>${esc(row.name)}</td><td>${num(row.units)}</td></tr>`)) : `<p class="muted">Nothing needed.</p>`)}
       ${panel("target", "Profitable products", "The brain picks from these when nothing is needed.", (industry.shortlist || []).length ? table(["Item", "Margin", "Unit cost"], industry.shortlist.map((row) => `<tr><td>${esc(row.name)}</td><td>${Math.round((row.margin || 0) * 100)}%</td><td>${num(row.unitCost)}</td></tr>`)) : `<p class="muted">Not priced yet.</p>`)}
     </div>` : ""}
     ${panel("target", "Targets", "What the current plan builds and why: queue, doctrine (members' ships) or profit.",

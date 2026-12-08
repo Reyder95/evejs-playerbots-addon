@@ -37,6 +37,10 @@ function beat() {
   if (state.ticks % 15 === 0) {
     try { require("./playerBotStructureDefenseRuntime").tickTimers(now); } catch (error) { state.lastError = `timers: ${error.message}`; }
   }
+  // Salvage calls after cleared anomalies get a salvager.
+  try { require("./playerBotSalvageRuntime").dispatch(now); } catch (error) { state.lastError = `salvage: ${error.message}`; }
+  // Combat modules off for pilots whose fight is over.
+  try { require("./playerBotModuleUseRuntime").sweep(now); } catch (error) { state.lastError = `modules: ${error.message}`; }
   try { require("./playerBotBrainBridge").pollKillmails(now); } catch (error) { state.lastError = `killmails: ${error.message}`; }
   if (state.ticks % 15 === 0) {
     try { require("./playerBotGangRuntime").maintain(now); } catch (error) { state.lastError = `gangs: ${error.message}`; }
@@ -46,6 +50,8 @@ function beat() {
       const bots = require("./playerBotRuntime");
       const roster = typeof bots.getPlanningRoster === "function" ? bots.getPlanningRoster() : bots.listBots();
       require("./playerBotCapitalRuntime").buyCapitals(roster, now);
+      // Idle carriers and supercarriers rat around home.
+      require("./playerBotCapitalRuntime").ratCapitals(now);
       // Structure fights bring capitals (dreadnoughts siege structures).
       const operations = require("./playerBotOperationRuntime");
       const active = typeof operations.listActiveOperationRecords === "function" ? operations.listActiveOperationRecords() : [];

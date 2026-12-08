@@ -1,8 +1,8 @@
 "use strict";
 
 // Territory Map claims: null-sec only, anchored at an Upwell station, then
-// stargate-adjacent, at most five, contested when shared, and bot-run
-// corporations expand on their own.
+// stargate-adjacent, at most five from the operator, contested when shared,
+// and corporations claim every capturable system one jump out on their own.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
@@ -99,20 +99,30 @@ test("unclaiming drops claims cut off from the anchor claim", () => {
   assert.deepEqual(territory.unclaim(10, 2).systems, [], "nothing anchors 3 any more");
 });
 
-test("bot-run corporations claim around their station, one system per interval", () => {
+test("corporations claim every capturable system one jump out, at once, with no free hub", () => {
   reset();
-  const bots = [{ characterID: 1001 }];
-  let now = 1_000_000;
-  const clock = { now: () => now };
-  assert.equal(territory.reconcileClaims(bots, clock).claimed, 1);
-  assert.deepEqual(territory.getClaims(), { 10: [1] }, "the player corporation does not auto-claim");
-  assert.equal(territory.reconcileClaims(bots, clock).claimed, 0, "waits for the interval");
-  now += 31 * 60 * 1000;
-  assert.equal(territory.reconcileClaims(bots, clock).claimed, 1);
-  assert.deepEqual(territory.getClaims()[10], [1, 2], "high-sec neighbour 8 is skipped");
-  now += 31 * 60 * 1000;
-  territory.reconcileClaims(bots, clock);
-  assert.deepEqual(territory.getClaims()[10], [1, 2, 3]);
+  const bots = [{ characterID: 1001, corporationID: 10 }];
+  const pass = territory.reconcileClaims(bots, {});
+  assert.equal(pass.claimed, 2);
+  assert.deepEqual(territory.getClaims(), { 10: [1, 2] }, "the station system and its null-sec neighbour; high-sec 8 is skipped");
+  assert.deepEqual(hubsAnchored, [], "automatic claims wait for a launched hub");
+  assert.equal(territory.reconcileClaims(bots, {}).claimed, 0, "nothing new one jump out");
+  sovereignty = [{ solarSystemID: 2, corporationID: 10, allianceID: 99 }];
+  territory.reconcileClaims(bots, {});
+  assert.deepEqual(territory.getClaims()[10], [1, 3], "holding 2 reaches 3; 2 is spent");
+});
+
+test("a player corporation claims only in an alliance and with bot members", () => {
+  reset();
+  const corps = stubs["../corporation/corporationState"];
+  const original = corps.getCorporationRecord;
+  corps.getCorporationRecord = (id) => ({ 10: { corporationID: 10, ceoID: 1001 }, 20: { corporationID: 20, ceoID: 2002, allianceID: 77 } })[id] || null;
+  territory.reconcileClaims([{ characterID: 1001, corporationID: 10 }], {});
+  assert.equal(territory.getClaims()[20], undefined, "no bot members");
+  territory.reconcileClaims([{ characterID: 1001, corporationID: 10 }, { characterID: 5005, corporationID: 20 }], {});
+  assert.deepEqual(territory.getClaims()[20], [2, 3, 4], "its station system and both neighbours");
+  assert.deepEqual(territory.getContested(), { 2: [10, 20] }, "2 is claimed by a rival too: contested");
+  corps.getCorporationRecord = original;
 });
 
 test("losing the anchor station moves or drops the claims", () => {

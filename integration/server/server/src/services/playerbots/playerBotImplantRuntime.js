@@ -52,11 +52,16 @@ function shortageOf(error) {
   return null;
 }
 
-// Returns how many implants went in.
-function fitImplants(bot, kind, stationID) {
+// Returns how many implants went in. options.force: a pilot made ready for
+// its ship (playerBotShipReadinessRuntime) gets them whatever the GM
+// assistance setting, and again for a new ship; options.onInstalled(typeID)
+// hears of each one, so it can be paid for.
+function fitImplants(bot, kind, stationID, options = {}) {
   const id = positive(bot && bot.characterID);
   const key = `${id}:${kind}`;
-  if (!id || !IMPLANTS[kind] || !gmAssist() || helped.has(key) || !positive(stationID)) return 0;
+  const force = options.force === true;
+  if (!id || !IMPLANTS[kind] || !positive(stationID)) return 0;
+  if (!force && (!gmAssist() || helped.has(key))) return 0;
   helped.set(key, Date.now());
   if (helped.size > 5_000) helped.delete(helped.keys().next().value);
   const itemStore = require("../inventory/itemStore");
@@ -88,7 +93,11 @@ function fitImplants(bot, kind, stationID) {
     })();
     if (!itemID) continue;
     const result = implants.installImplantItem(id, itemID);
-    if (result && result.success) { installed += 1; usedSlots.add(info.slot); }
+    if (result && result.success) {
+      installed += 1;
+      usedSlots.add(info.slot);
+      if (typeof options.onInstalled === "function") { try { options.onInstalled(typeID); } catch (_) { /* paid for or not */ } }
+    }
   }
   return installed;
 }

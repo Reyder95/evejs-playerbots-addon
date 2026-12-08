@@ -1,6 +1,6 @@
 "use strict";
 
-// Where a bot corporation's builders work (Indra, 2026-12-06): the
+// Where a bot corporation's builders work (Luna, 2026-12-06): the
 // corporation's own engineering complex (Raitaru, Azbel, Sotiyo) nearest its
 // headquarters, with a manufacturing service module online. The complex is
 // the industry hub: blueprints, materials and deliveries go to the

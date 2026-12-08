@@ -46,7 +46,7 @@ function positive(value) {
   return number > 0 ? number : 0;
 }
 
-// Autoscale (Indra, 2026-12-05): as many pilots work as the server keeps up
+// Autoscale (Luna, 2026-12-05): as many pilots work as the server keeps up
 // with: player lag (event loop p95) under EVEJS_PLAYER_BOTS_AUTOSCALE_LAG_MS
 // (100) and bot jobs starting within EVEJS_PLAYER_BOTS_AUTOSCALE_LATENESS_MS
 // (60 s) of when they are due. The planner moves the working cap; when work
@@ -60,7 +60,7 @@ const CUT_PER_TICK = 10;
 const CUT_AFTER_TICKS = 3;
 const resting = new Map(); // characterID -> until (ms)
 let overCapTicks = 0;
-// The living floor: half the roster works at all times (Indra, 2026-12-06:
+// The living floor: half the roster works at all times (Luna, 2026-12-06:
 // 500 is nowhere near enough). Half is about the share of pilots inside
 // their play hours at any moment (54% measured with 5,028 pilots), so every
 // pilot awake works and each corporation keeps about half its pilots busy.
@@ -71,6 +71,10 @@ let overCapTicks = 0;
 // EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR / EVEJS_PLAYER_BOTS_MIN_WORKING.
 const LIVING_SHARE_DEFAULT = 0.5;
 let lastRoster = 0;
+// Pilots inside their play hours at the last snapshot: every one of them
+// should be working (Luna, 2026-12-06: "all pilots online should be
+// assigned work"), so the living floor covers them all.
+let lastInHours = 0;
 // The share comes from the dashboard setting "Living floor (% of roster)"
 // (livingSharePercent); EVEJS_PLAYER_BOTS_LIVING_SHARE sets its default.
 function livingShare() {
@@ -81,7 +85,8 @@ function livingShare() {
   return Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : LIVING_SHARE_DEFAULT;
 }
 function livingFloor(roster = lastRoster) {
-  return Math.ceil(Math.max(0, Number(roster) || 0) * livingShare());
+  const total = Math.max(0, Number(roster) || 0);
+  return Math.min(total, Math.max(Math.ceil(total * livingShare()), lastInHours));
 }
 function autoscale(roster = lastRoster) {
   const env = process.env;
@@ -94,6 +99,11 @@ function autoscale(roster = lastRoster) {
     lagMs: number("EVEJS_PLAYER_BOTS_AUTOSCALE_LAG_MS", 100),
     latenessMs: number("EVEJS_PLAYER_BOTS_AUTOSCALE_LATENESS_MS", 60_000),
     floor: number("EVEJS_PLAYER_BOTS_AUTOSCALE_FLOOR", Math.max(500, livingFloor(roster))),
+    // Settings > Population: below the floor, fill it within this long.
+    floorFillSeconds: 60 * (Number(settings().floorFillMinutes) || 10),
+    // Settings > Advanced (director pace).
+    maxPerTick: Number(settings().directorMaxPerTick) || 120,
+    lagHalveFactor: Number(settings().directorLagHalveFactor) || 3,
   };
 }
 function minWorking(roster = lastRoster) {
@@ -216,8 +226,8 @@ function send(message) {
 // else it holds is off its job. EVEJS_PLAYER_BOTS_COMBAT_JOBS_ONLY=0 keeps
 // every job.
 const FIGHTER_JOBS = new Set(["combat", "fleet-duty", "fleet-attack", "fleet-follow", "upgrade", "relocate", "gm-outfit",
-  "agent-mission", "hunt", "capital", "local-defense", "gang", "escort"]);
-const SOVEREIGNTY_JOBS = new Set(["sovereignty", "alliance-founding", "upgrade", "relocate", "gm-outfit", "fleet-duty", "fleet-attack", "fleet-follow"]);
+  "agent-mission", "hunt", "capital", "local-defense", "gang", "escort", "salvage"]);
+const SOVEREIGNTY_JOBS = new Set(["sovereignty", "sov-hub", "alliance-founding", "upgrade", "relocate", "gm-outfit", "fleet-duty", "fleet-attack", "fleet-follow"]);
 function offJobForFighter(specialty, entry) {
   if (String(process.env.EVEJS_PLAYER_BOTS_COMBAT_JOBS_ONLY || "1").trim() === "0") return false;
   const kind = String(entry && entry.kind || "");
@@ -265,12 +275,13 @@ function buildSnapshot(now = Date.now()) {
     if (!near && isResting(id, now)) { restingCount += 1; reserve.push({ id, specialty, corporationID: positive(bot.corporationID) }); continue; }
     idle.push({ id, specialty, corporationID: positive(bot.corporationID), ...(near ? { near: true } : {}) });
   }
-  // At least the living floor works at all times (half the roster; Indra,
+  // At least the living floor works at all times (half the roster; Luna,
   // 2026-12-05/06: corporations populated and working when no player is on).
   // Short of that, pilots outside their play hours or resting from a cut
   // are called in, from the corporations with the smallest share of their
   // pilots working first.
   lastRoster = bots.length;
+  lastInHours = Math.max(0, bots.length - offHours);
   // Counted against working only, not idle pilots too: most idle pilots try
   // and find nothing (live 2026-12-06: ~2,200 idle, 450 working, none called
   // in), so the reserve is offered to the director as well, after them.
@@ -300,7 +311,7 @@ function buildSnapshot(now = Date.now()) {
     holdReasons[key] = (holdReasons[key] || 0) + 1;
     const row = holding.get(id);
     if (!row || row.reason !== reason) holding.set(id, { since: now, reason });
-    else if (now - row.since > HOLD_LIMIT_MS && release.length < RELEASE_PER_TICK) {
+    else if (now - row.since > (60_000 * (Number(settings().directorHoldLimitMinutes) || 20)) && release.length < RELEASE_PER_TICK) {
       // An installed build is left to finish: stopping it would strand the job.
       const building = entry.source === "cycle" && positive(work.jobID) && ["manufacturing", "deliver"].includes(String(work.stage || ""));
       if (building) row.since = now;
