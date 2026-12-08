@@ -56,6 +56,8 @@ the Windows launcher package adds a fourth number for its own releases.
   and lists it at the hub price plus 5% and half a percent a jump (15% at
   most). Its pilots buy upgrades and industry materials there before flying
   to a hub. `EVEJS_PLAYER_BOTS_CORP_MARKETS=0` turns it off.
+- **Fixed: a planetary collection ship outside its colony's system held for
+  good.** It flies back to the colony's system first.
 - **Corporation markets, the rest.** A restock now takes what the
   corporation's builders made from its office at the market station first,
   puts ships and modules still short on the builders' queue (once a day per

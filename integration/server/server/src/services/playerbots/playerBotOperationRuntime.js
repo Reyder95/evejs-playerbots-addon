@@ -5617,6 +5617,9 @@ async function advancePIExportLaunch(operation, bot, state, inventory) {
   const planetary = require("./playerBotPlanetaryRuntime");
   const itemStore = require("../inventory/itemStore");
   if (Number(state.systemID) !== Number(request.solarSystemID)) {
+    // Out of the colony's system (moved, or a resumed trip): fly back first.
+    const step = Number(request.solarSystemID) > 0 ? await travelToSystem(operation, bot, Number(request.solarSystemID)) : null;
+    if (step) return step;
     return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", "PI collection ship is in system " + (state.systemID || "?") +
       ", not colony system " + request.solarSystemID + ". No launch was created.");
   }
