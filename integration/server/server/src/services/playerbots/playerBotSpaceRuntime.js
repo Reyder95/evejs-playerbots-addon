@@ -503,9 +503,15 @@ function unregisterPresence(session, characterID) {
   const xmpp = require("../chat/xmppStubServer");
   if (session && session._playerBotLocalRoom) {
     xmpp.broadcastPlayerBotLocalPresence(session._playerBotLocalRoom, characterID, false);
+    try {
+      require("../../_secondary/chat/chatRuntime").unregisterSession(session);
+    } catch (error) {
+      log.debug(`[PlayerBots] Local gateway leave failed char=${characterID}: ${error.message}`)
+    }
     session._playerBotLocalRoom = "";
   }
   if (session) {
+    session._playerBotLocalSystemID = 0;
     for (const roomName of session._playerBotScopedPresenceRooms || []) {
       xmpp.broadcastPlayerBotScopedPresence(roomName, characterID, false);
     }
