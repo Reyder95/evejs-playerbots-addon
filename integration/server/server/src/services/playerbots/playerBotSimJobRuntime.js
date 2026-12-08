@@ -17,6 +17,18 @@ const CALIBRATED_AFTER = 5;
 const PRIOR_SHARE = 0.7;
 const ALPHA = 0.2;
 const SAVE_MS = 60_000;
+// Learned loss rates stay near the prior: at most LOSS_CAP_FACTOR times it
+// (never below LOSS_CAP_FLOOR) and never above LOSS_CAP_HARD. One unlucky
+// live run used to set a 100% loss rate, and a 30% loss on every null-sec
+// patrol (2026-12-08: about 100 ships lost to NPCs overnight).
+const LOSS_CAP_FACTOR = 3;
+const LOSS_CAP_FLOOR = 0.08;
+const LOSS_CAP_HARD = 0.15;
+// A live run longer than this many times its job's prior (and at least
+// LIVE_MINUTES_FLOOR minutes) was not timed as one trip (a pilot stranded in
+// space or waiting hours for a step) and is not learned from.
+const LIVE_MINUTES_FACTOR = 6;
+const LIVE_MINUTES_FLOOR = 120;
 
 // Priors: minutes, ISK and loss rate per job kind (before any live run).
 const PRIORS = Object.freeze({
@@ -33,7 +45,9 @@ const PRIORS = Object.freeze({
   "combat-nullsec-conflict": { minutes: 25, isk: 0, lossRate: 0.03 },
   "combat-piracy": { minutes: 25, isk: 400_000, lossRate: 0.02 },
   "fleet-follow": { minutes: 10, isk: 0, lossRate: 0.002 },
-  mining: { minutes: 15, isk: 0, lossRate: 0.002, lossByBand: { low: 0.02, null: 0.04 } },
+  // Mining fleets fly with a security guard (and fight back), so a barge is
+  // rarely lost on one trip (was 2% low-sec, 4% null-sec).
+  mining: { minutes: 15, isk: 0, lossRate: 0.002, lossByBand: { low: 0.005, null: 0.01 } },
   default: { minutes: 15, isk: 0, lossRate: 0.005 },
 });
 
@@ -65,7 +79,49 @@ function load() {
     const result = repo.read("playerBots", ROW);
     if (result && result.success && result.data && typeof result.data === "object") data = result.data;
   } catch (_) { data = {}; }
+  if (sanitize(data)) save();
   return data;
+}
+
+function priorFor(kind, securityBand) {
+  const base = PRIORS[kind] || PRIORS.default;
+  const lossRate = base.lossByBand && base.lossByBand[securityBand] !== undefined ? base.lossByBand[securityBand] : base.lossRate;
+  return { ...base, lossRate };
+}
+
+// The most a learned loss rate may be for a job whose prior is `priorLoss`.
+function lossCap(priorLoss) {
+  return Math.min(LOSS_CAP_HARD, Math.max(LOSS_CAP_FACTOR * Math.max(0, Number(priorLoss) || 0), LOSS_CAP_FLOOR));
+}
+
+function clampLoss(rate, priorLoss) {
+  const value = Number(rate);
+  return Math.max(0, Math.min(lossCap(priorLoss), Number.isFinite(value) ? value : 0));
+}
+
+function maxLiveMinutes(kind) {
+  return Math.max(LIVE_MINUTES_FLOOR, (PRIORS[kind] || PRIORS.default).minutes * LIVE_MINUTES_FACTOR);
+}
+
+// Rows saved before the caps (or timed badly): a live part with an
+// implausible trip length is forgotten, and loss rates are held under the cap.
+// Returns true when a row changed.
+function sanitize(all) {
+  let changed = false;
+  for (const [key, entry] of Object.entries(all || {})) {
+    if (!entry || typeof entry !== "object") continue;
+    const cut = key.lastIndexOf(":");
+    const kind = cut > 0 ? key.slice(0, cut) : key;
+    const securityBand = cut > 0 ? key.slice(cut + 1) : "high";
+    const prior = priorFor(kind, securityBand);
+    if ((Number(entry.liveRuns) || 0) > 0 && !(Number(entry.minutes) > 0 && Number(entry.minutes) <= maxLiveMinutes(kind))) {
+      Object.assign(entry, { liveRuns: 0, minutes: 0, isk: 0, lossRate: 0 });
+      changed = true;
+    }
+    const clamped = clampLoss(entry.lossRate, prior.lossRate);
+    if (clamped !== Number(entry.lossRate)) { entry.lossRate = clamped; changed = true; }
+  }
+  return changed;
 }
 
 function save() {
@@ -99,20 +155,19 @@ function row(key) {
 // The job's numbers now: learned when calibrated, else the prior (pay at 70%,
 // or the listed pay given as `listedIsk`) blended with what live runs taught.
 function numbers(kind, systemID, { listedIsk = null, minutes = null } = {}) {
-  const base = PRIORS[kind] || PRIORS.default;
   const securityBand = band(systemID);
-  const prior = base.lossByBand && base.lossByBand[securityBand] !== undefined ? { ...base, lossRate: base.lossByBand[securityBand] } : base;
+  const prior = priorFor(kind, securityBand);
   const learned = row(keyOf(kind, systemID));
   const priorMinutes = Number(minutes) > 0 ? Number(minutes) : prior.minutes;
   const priorIsk = (Number(listedIsk) >= 0 && listedIsk !== null ? Number(listedIsk) : prior.isk) * PRIOR_SHARE;
   if (learned.liveRuns >= CALIBRATED_AFTER) {
-    return { minutes: learned.minutes, isk: learned.isk, lossRate: learned.lossRate, calibrated: true };
+    return { minutes: learned.minutes, isk: learned.isk, lossRate: clampLoss(learned.lossRate, prior.lossRate), calibrated: true };
   }
   const weight = learned.liveRuns / CALIBRATED_AFTER;
   return {
     minutes: learned.liveRuns ? priorMinutes * (1 - weight) + learned.minutes * weight : priorMinutes,
     isk: learned.liveRuns ? priorIsk * (1 - weight) + learned.isk * weight : priorIsk,
-    lossRate: learned.liveRuns ? prior.lossRate * (1 - weight) + learned.lossRate * weight : prior.lossRate,
+    lossRate: learned.liveRuns ? clampLoss(prior.lossRate * (1 - weight) + learned.lossRate * weight, prior.lossRate) : prior.lossRate,
     calibrated: false,
   };
 }
@@ -126,7 +181,7 @@ function plan(kind, systemID, options = {}) {
     systemID: positive(systemID),
     durationMs: Math.max(30_000, Math.round(n.minutes * 60_000 * jitter)),
     isk: Math.max(0, Math.round(n.isk * jitter)),
-    lost: deps.random() < Math.max(0, Math.min(0.5, n.lossRate)),
+    lost: deps.random() < Math.max(0, Math.min(LOSS_CAP_HARD, n.lossRate)),
     calibrated: n.calibrated,
   };
 }
@@ -134,22 +189,27 @@ function plan(kind, systemID, options = {}) {
 // A live run of the same job, to learn from.
 // `lost` is learned only where the caller knows whether a live run lost its
 // ship (lost: true/false); otherwise the loss rate keeps its prior.
+// Returns false when the run was not learned from (no or implausible timing).
 function observeLive(kind, systemID, { seconds = 0, isk = 0, lost = null } = {}) {
-  if (!(Number(seconds) > 0)) return;
-  const entry = row(keyOf(kind, systemID));
+  if (!(Number(seconds) > 0)) return false;
   const minutes = Number(seconds) / 60;
+  if (minutes > maxLiveMinutes(kind)) return false;
+  const entry = row(keyOf(kind, systemID));
   const pay = Math.max(0, Number(isk) || 0);
-  const prior = PRIORS[kind] || PRIORS.default;
-  const priorLoss = prior.lossByBand && prior.lossByBand[band(systemID)] !== undefined ? prior.lossByBand[band(systemID)] : prior.lossRate;
-  if (!entry.liveRuns) Object.assign(entry, { minutes, isk: pay, lossRate: lost === null ? priorLoss : (lost ? 1 : 0) });
+  const priorLoss = priorFor(kind, band(systemID)).lossRate;
+  // The first run starts from the prior, like every later one: one lost ship
+  // is a 20% step toward "always lost", not the whole way.
+  const start = entry.liveRuns ? Number(entry.lossRate) || 0 : priorLoss;
+  if (!entry.liveRuns) Object.assign(entry, { minutes, isk: pay });
   else {
     entry.minutes += ALPHA * (minutes - entry.minutes);
     entry.isk += ALPHA * (pay - entry.isk);
-    if (lost !== null) entry.lossRate += ALPHA * ((lost ? 1 : 0) - entry.lossRate);
   }
+  entry.lossRate = clampLoss(lost === null ? start : start + ALPHA * ((lost ? 1 : 0) - start), priorLoss);
   entry.liveRuns += 1;
   entry.lastLiveAt = new Date().toISOString();
   save();
+  return true;
 }
 
 function noteSimulated(kind, systemID, { isk = 0, lost = false, durationMs = 0 } = {}) {
@@ -360,4 +420,4 @@ function status() {
 }
 
 module.exports = { plan, numbers, observeLive, noteSimulated, paperLoss, dropCount, realLosses, chargedFor, pay, earnings, status, band,
-  _testing: { deps, reset: () => { data = {}; }, PRIORS, CALIBRATED_AFTER } };
+  _testing: { deps, reset: () => { data = {}; }, PRIORS, CALIBRATED_AFTER, sanitize, lossCap, maxLiveMinutes, unload: () => { data = null; } } };

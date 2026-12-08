@@ -1515,8 +1515,17 @@ function getMutableState() {
   return state;
 }
 
-function persistState(state) {
-  return repo.write(MISSION_RUNTIME_TABLE, "/", state);
+// changedPaths, when given, names every row the caller may have changed, so
+// the save diffs those rows instead of the whole table (Playerbots add-on:
+// thousands of mission pilots made every save a 250 ms whole-table diff that
+// usually wrote nothing).
+function persistState(state, changedPaths = null) {
+  if (!Array.isArray(changedPaths) || changedPaths.length === 0) {
+    return repo.write(MISSION_RUNTIME_TABLE, "/", state);
+  }
+  return repo.write(MISSION_RUNTIME_TABLE, "/", state, {
+    knownChangedPaths: [...new Set(changedPaths)],
+  });
 }
 
 function getStateSnapshot() {
@@ -1554,7 +1563,11 @@ function mutateState(mutator, options = {}) {
     ? detachForCharacter(getMutableState(), String(onlyCharacterID))
     : cloneValue(getMutableState());
   const result = typeof mutator === "function" ? mutator(state) : state;
-  const writeResult = persistState(state);
+  // One character's change touches its own row and the root counters only;
+  // the others are shared, unchanged objects (detachForCharacter).
+  const writeResult = persistState(state, onlyCharacterID
+    ? [`/charactersByID/${onlyCharacterID}`, "/nextMissionSequence", "/version"]
+    : null);
   if (!writeResult.success) {
     return {
       success: false,

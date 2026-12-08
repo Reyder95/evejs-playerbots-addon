@@ -1397,9 +1397,19 @@ function salvagePatrolWrecks(operation, bot, kit) {
 }
 
 // A live patrol reports what it earned so simulated patrols replay it.
+// The live trip's length: from undock to turning home (or losing the hull).
+function liveTripSeconds(operation, now = Date.now()) {
+  const started = Number(operation.tripStartedAt) || 0;
+  if (!started) return 0;
+  const ended = Number(operation.tripEndedAt) || now;
+  return Math.max(0, (Math.min(ended, now) - started) / 1000);
+}
+
 function observeLivePatrol(operation, bot, kit) {
   const baseline = operation.liveTripBaseline;
   delete operation.liveTripBaseline;
+  const seconds = liveTripSeconds(operation);
+  delete operation.tripEndedAt;
   if (operation.simulatedTrip) {
     delete operation.simulatedTrip;
     return;
@@ -1408,7 +1418,7 @@ function observeLivePatrol(operation, bot, kit) {
     try {
       require("./playerBotSimJobRuntime").observeLive(
         `combat-${operation.miningEscortBeltID || operation.miningEscortGroupKey ? "escort" : operation.mode}`, operation.targetSystemID,
-        { seconds: (Date.now() - Number(operation.tripStartedAt || Date.now())) / 1000, lost: operation.combatHullLost === true,
+        { seconds, lost: operation.combatHullLost === true,
           isk: operation.combatHullLost === true ? 0 : Math.max(0, require("./playerBotSimJobRuntime").earnings(bot.characterID) - (Number(baseline.earnings) || 0)) });
     } catch (_) { /* learning only */ }
   }
@@ -1426,7 +1436,7 @@ function observeLivePatrol(operation, bot, kit) {
       if (gained > 0) loot[typeID] = gained;
     }
     require("./playerBotFidelityRuntime").observeCombatTrip(patrolKey(operation), {
-      seconds: (Date.now() - Number(operation.tripStartedAt || Date.now())) / 1000,
+      seconds,
       kills,
       isk: kills * perKill,
       loot,
@@ -1643,6 +1653,7 @@ async function advanceCombatInner(operation, bot, kit) {
 
   if (capsule && !capsuleSafeStages.has(operation.stage)) {
     operation.combatHullLost = true;
+    if (operation.liveTripBaseline && !operation.tripEndedAt) operation.tripEndedAt = Date.now();
     operation.siteIncomplete = Boolean(operation.siteInstanceID && operation.siteCompleted !== true);
     operation.siteFailureReason ||= "combat-hull-lost";
     operation.stage = "return";
@@ -1741,6 +1752,7 @@ async function advanceCombatInner(operation, bot, kit) {
       : kit.block(operation, "blocked", undocked.message);
     operation.beltID = belt ? Number(belt.itemID) : null;
     operation.tripStartedAt = Date.now();
+    operation.tripEndedAt = null;
     operation.emptySinceAt = 0;
     if (isSimulatablePatrol(operation)) {
       operation.liveTripBaseline = { kills: Number(operation.kills || 0), cargo: cargoCounts(inventory, bot),
@@ -2524,6 +2536,9 @@ async function advanceCombatInner(operation, bot, kit) {
   }
 
   if (operation.stage === "return") {
+    // The live trip ends when the pilot turns for home: the flight back (on
+    // paper, possibly hours with a busy scheduler) is not part of it.
+    if (operation.liveTripBaseline && !operation.tripEndedAt) operation.tripEndedAt = Date.now();
     const session = space.getActorSession(bot);
     const isCapsule = Number(session.shipTypeID || character.shipTypeID) === 670;
     const characterState = readCharacterRecord(bot.characterID);
@@ -2789,6 +2804,7 @@ module.exports = {
     return operation;
   },
   _testing: {
+    liveTripSeconds,
     estimateEffectiveHitPoints,
     selectAvailableAnomaly,
     resolveSiteDifficulty,

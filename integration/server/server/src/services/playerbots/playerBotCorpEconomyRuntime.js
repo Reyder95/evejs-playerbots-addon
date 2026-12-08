@@ -487,8 +487,11 @@ async function payOperationShare(bot, corporationID, profit, reason, paymentKey)
   const owed = Math.max(0, Number((entry.debts || {})[String(bot.characterID)]) || 0);
   const base = Math.floor(profit * BOT_CEO_OPERATION_SHARE * 100) / 100;
   const repay = owed > 0 ? Math.min(owed, Math.floor(profit * Math.max(0, DEBT_SHARE - BOT_CEO_OPERATION_SHARE) * 100) / 100) : 0;
-  const amount = Math.round((base + repay) * 100) / 100;
-  if (!(amount >= 1) || (!paymentKey && getBalance(bot.characterID) < amount)) return 0;
+  // Never more than the pilot holds: a keyed share used to ask for the whole
+  // cut after the pilot had spent part of it, and the transfer was refused
+  // (PLAYERBOT_CORP_SHARE_TRANSFER_FAILED) on every retry.
+  const amount = Math.min(Math.round((base + repay) * 100) / 100, Math.floor(Math.max(0, Number(getBalance(bot.characterID)) || 0) * 100) / 100);
+  if (!(amount >= 1)) return 0;
   const idempotencyKey = paymentKey
     ? `playerbot:corp-share:${Number(bot.characterID)}:${String(paymentKey).replace(/[^a-zA-Z0-9:._-]/g, "-").slice(0, 180)}`
     : null;
@@ -505,7 +508,7 @@ async function payOperationShare(bot, corporationID, profit, reason, paymentKey)
     },
   );
   if (!result || (!Array.isArray(result) && result.success !== true)) {
-    throw new Error(result && result.errorMsg || "PLAYERBOT_CORP_SHARE_TRANSFER_FAILED");
+    throw new Error(result && result.errorMsg || `PLAYERBOT_CORP_SHARE_TRANSFER_FAILED (${amount} ISK to corporation ${corporationID})`);
   }
   entry.sharesReceived = Math.round((Number(entry.sharesReceived) + amount) * 100) / 100;
   if (repay > 0) {

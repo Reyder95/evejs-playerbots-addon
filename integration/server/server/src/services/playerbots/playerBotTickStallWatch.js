@@ -19,6 +19,20 @@ function thresholdFromEnvironment(env = process.env) {
   return Number.isFinite(numeric) && numeric >= 100 ? numeric : DEFAULT_THRESHOLD_MS;
 }
 
+function roundParts(parts) {
+  if (!parts || typeof parts !== "object") return null;
+  const out = {};
+  for (const [name, value] of Object.entries(parts)) out[name] = Math.round((Number(value) || 0) * 10) / 10;
+  return out;
+}
+
+function describeParts(parts) {
+  if (!parts) return "";
+  const listed = Object.entries(parts).filter(([, value]) => value >= 1).sort((left, right) => right[1] - left[1])
+    .map(([name, value]) => `${name} ${value} ms`);
+  return listed.length ? ` (${listed.join(", ")})` : "";
+}
+
 function createTickStallWatch(options = {}) {
   const thresholdMs = options.thresholdMs === undefined ? thresholdFromEnvironment() : Math.max(0, Number(options.thresholdMs) || 0);
   const isBotSession = options.isBotSession ||
@@ -78,6 +92,9 @@ function createTickStallWatch(options = {}) {
       // Structure upkeep, hazard recovery and scene collection run outside
       // any one scene's tick.
       outsideScenesMs: Math.round(Math.max(0, durationMs - sceneWorkMs) * 10) / 10,
+      // The named parts of it (spaceRuntime/tick.js); sceneFeatures is part
+      // of sceneWorkMs, listed for the docking and feature hooks.
+      outsideParts: roundParts(summary && summary.outsideMs),
       slowestScenes: rows.slice(0, MAX_SCENES_PER_REPORT).map(sceneRow),
     };
     reports.push(report);
@@ -87,6 +104,7 @@ function createTickStallWatch(options = {}) {
       const top = report.slowestScenes[0];
       logger.warn(`[PlayerBots] Space tick held the server for ${report.durationMs} ms across ${report.scenesTicked} systems` +
         (top ? `; slowest system ${top.solarSystemID} took ${top.workMs} ms (${top.entities} entities, ${top.botSessions} bots, ${top.humanSessions} humans)` : "") +
+        `; outside the systems ${report.outsideScenesMs} ms` + describeParts(report.outsideParts) +
         `; ${totals.stalls} such ticks since start.`);
     }
     return report;
@@ -117,4 +135,4 @@ function getTickStallWatch() {
   return shared;
 }
 
-module.exports = { DEFAULT_THRESHOLD_MS, createTickStallWatch, getTickStallWatch, thresholdFromEnvironment };
+module.exports = { DEFAULT_THRESHOLD_MS, createTickStallWatch, getTickStallWatch, thresholdFromEnvironment, _testing: { roundParts, describeParts } };

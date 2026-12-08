@@ -2427,6 +2427,98 @@ function dockUnseenIdle(watched, working, now = Date.now()) {
   return docked;
 }
 
+// Working pilots left in space out of sight. A live trip lasts minutes; a
+// pilot still in space with no player near after staleSpaceMinutes() (default
+// 45, EVEJS_PLAYER_BOTS_STALE_SPACE_MINUTES, 0 off) is stuck there: its scene
+// keeps ticking for nobody and NPCs grind its ship down (2026-12-08: bot
+// sessions in space grew 8 -> 35 and scenes 22 -> 44 overnight with nobody
+// online, and the space tick held the game loop for seconds). It is docked at
+// a station in its system, like an idle pilot; its job carries on from the
+// station (undocking again, or going on paper, out of sight).
+const STALE_DOCKS_PER_SWEEP = 10;
+const unseenSince = new Map(); // characterID -> first seen in space out of sight
+const staleStats = { docked: 0, lastAt: null };
+function staleSpaceMinutes() {
+  const raw = process.env.EVEJS_PLAYER_BOTS_STALE_SPACE_MINUTES;
+  const value = raw === undefined || raw === "" ? 45 : Number(raw);
+  return Number.isFinite(value) && value >= 0 ? Math.min(24 * 60, value) : 45;
+}
+
+function dockStaleUnseen(watched, now = Date.now()) {
+  const minutes = staleSpaceMinutes();
+  const inSpace = inSpaceActors();
+  for (const id of [...unseenSince.keys()]) {
+    const systemID = inSpace.get(id);
+    if (!systemID || watched.has(systemID)) unseenSince.delete(id);
+  }
+  if (!(minutes > 0) || process.env.EVEJS_PLAYER_BOTS_OFFLINE_SIM === "0") return 0;
+  let humanControlled = new Set();
+  try { humanControlled = require("./playerBotCapacityRuntime").getHumanControlledBotIDs(); } catch (_) { humanControlled = new Set(); }
+  const quiet = require("./playerBotQuietTravelRuntime");
+  let docked = 0;
+  for (const [id, systemID] of inSpace) {
+    if (!systemID || watched.has(systemID) || humanControlled.has(id)) continue;
+    if (!unseenSince.has(id)) { unseenSince.set(id, now); continue; }
+    if (docked >= STALE_DOCKS_PER_SWEEP || now - unseenSince.get(id) < minutes * 60_000) continue;
+    try {
+      if (require("./playerBotFleetCommandRuntime").isEnrolled(id)) continue;
+      if (require("./playerBotLocalDefenseAdapter").hasLease(id)) continue;
+    } catch (_) { continue; }
+    const bot = playerBots.getBotByCharacterID(id);
+    if (!bot || bot.status === "paused") continue;
+    const session = actorSessions.get(id);
+    if (!session || isDockedSession(session) || session._transitionState) continue;
+    let shipTypeID = 0;
+    try {
+      if (!session._space) continue;
+      const scene = spaceRuntime.getSceneForSession(session);
+      const entity = scene && scene.getShipEntityForSession(session);
+      if (!entity) continue;
+      // Tackled or mid-warp: next sweep.
+      if (Number(entity.warpScrambleStatus) > 0 || entity.mode === "WARP" || entity.pendingWarp) continue;
+      shipTypeID = Number(entity.typeID) || 0;
+      const drones = require("./playerBotCombatRuntime").getControlledDrones(scene, entity.itemID);
+      if (drones.length > 0) {
+        // Drones are scooped by their own job; recall them and try again.
+        try { require("../drone/droneRuntime").commandReturnBay?.(session, drones.map((drone) => Number(drone.itemID))); } catch (_) { /* next sweep */ }
+        continue;
+      }
+    } catch (_) { continue; }
+    const corporationID = normalizePositiveID(session.corporationID || session.corpid || bot.corporationID);
+    const dockableID = quiet._testing.dockableIn(systemID, corporationID);
+    if (!dockableID) continue;
+    try {
+      const moved = require("../../space/transitions").jumpSessionToDockableLocation(session, dockableID);
+      if (moved && moved.success === false) continue;
+      docked += 1;
+      const outOfSightMinutes = Math.round((now - unseenSince.get(id)) / 60_000);
+      unseenSince.delete(id);
+      try { require("./playerBotFeatureLog").note("sight", "stale-docked", `${bot.characterName || id} (ship type ${shipTypeID}) in system ${systemID} after ${outOfSightMinutes} min in space out of sight`); } catch (_) { /* log is a bonus */ }
+    } catch (_) { /* next sweep */ }
+  }
+  if (docked) {
+    staleStats.docked += docked;
+    staleStats.lastAt = new Date(now).toISOString();
+    invalidateWorkSplit();
+    log.info(`[PlayerBots] Docked ${docked} working pilot(s) left in space out of sight for over ${minutes} min.`);
+  }
+  return docked;
+}
+
+// Scene and bot-session counts for the 30-minute [FeatureSummary] line.
+function spaceGauges() {
+  let scenes = 0;
+  let emptyScenes = 0;
+  try {
+    for (const scene of spaceRuntime.scenes.values()) {
+      scenes += 1;
+      if (!(scene && scene.sessions instanceof Map && scene.sessions.size > 0)) emptyScenes += 1;
+    }
+  } catch (_) { /* no runtime yet */ }
+  return { scenes, emptyScenes, botSessions: actorSessions.size, botsInSpace: inSpaceActors().size,
+    staleDocked: staleStats.docked, staleWatching: unseenSince.size };
+}
+
 let arrivalTimer = null;
 let lastPlayerSystems = new Set();
 let lastSleeping = new Map();
@@ -2452,6 +2544,7 @@ function checkArrivals() {
     }
     lastSleeping = split.sleeping;
     try { dockUnseenIdle(watched, split.all); } catch (error) { log.warn(`[PlayerBots] Idle docking failed: ${error.message}`); }
+    try { dockStaleUnseen(watched); } catch (error) { log.warn(`[PlayerBots] Stale space docking failed: ${error.message}`); }
     try { releaseBotSkillCaches(); } catch (error) { log.warn(`[PlayerBots] Skill cache release failed: ${error.message}`); }
     const systems = playerSystemIDs();
     const arrived = [...systems].some((systemID) => !lastPlayerSystems.has(systemID));
@@ -2584,7 +2677,12 @@ function releaseActor(characterID) {
   return true;
 }
 
+try { require("./playerBotFeatureLog").gauge("space", spaceGauges); } catch (_) { /* the summary is a bonus */ }
+
 module.exports = {
+  dockStaleUnseen,
+  spaceGauges,
+  staleSpaceMinutes,
   routeOptionsFor,
   allianceBridgeEdges,
   listedLocalPilots,

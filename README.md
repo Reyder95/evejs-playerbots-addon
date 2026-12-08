@@ -484,6 +484,7 @@ and so on; see [Roster and population](GUIDE.md#roster-and-population)).
 | `EVEJS_SCHEDULER_URGENT_EXTRA_SLOTS` | 8 | Extra slots for steps of bots near players |
 | `EVEJS_SCHEDULER_HANDLER_ENTRY_BUDGET_MS` | 25 | Time per game-loop turn for starting bot steps (5-200; more = more steps, a little more lag) |
 | `EVEJS_SCHEDULER_IDLE_ENTRY_BUDGET_MS` | 100 | The same while no player is online (0 keeps the normal budget) |
+| `EVEJS_SCHEDULER_LEASE_MS` | 120000 | How long a running bot step keeps its scheduler lease (30000 to 600000). Longer than a held game loop, so a slow step is not handed out again as a second copy |
 | `EVEJS_SCHEDULER_MAX_PENDING` | 256 | Requests the scheduler may queue before refusing new ones; refused ones are retried |
 | `EVEJS_PLAYER_BOTS_ROUTE_REPAIR_MS` | 180000 | How often routes left without a next step are re-queued |
 | `EVEJS_PLAYER_BOTS_CORP_MIX` | 1 | `0` turns off the job mix (every job staffed, the rest by standing orders and priorities) |
@@ -640,6 +641,7 @@ guide).
 | `EVEJS_PLAYER_BOTS_ONLINE_MIN` / `_MAX` | `30` / `70` | Share of idle bots online at the quietest (08:00) and busiest (20:00) hour, percent |
 | `EVEJS_PLAYER_BOTS_JOB_HULLS` | `1` | `0` lets combat pilots climb tiers regardless of their job |
 | `EVEJS_PLAYER_BOTS_IDLE_DOCK` | `1` | `0` leaves idle pilots in space to the director's stranded-pilot pass |
+| `EVEJS_PLAYER_BOTS_STALE_SPACE_MINUTES` | `45` | A working pilot still in space with no player near after this many minutes is docked at a station in its system, so its system stops ticking for nobody; `0` turns it off |
 | `EVEJS_PLAYER_BOTS_NAP` | `1` | `0` keeps docked pilots online between steps unless the job itself sleeps |
 | `EVEJS_PLAYER_BOTS_BOOT_NAP_HOURS` | `6` | After a restart, how long a docked pilot may wait offline for its first step before it is logged in anyway (0.5 to 24 hours) |
 | `EVEJS_PLAYER_BOTS_HEAP_SAMPLING` | `1` | `0` turns off the sampling heap profile behind the hourly "Heap" log lines and `heap-*.json` files |

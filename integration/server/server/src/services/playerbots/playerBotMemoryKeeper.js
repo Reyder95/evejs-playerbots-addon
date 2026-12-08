@@ -18,6 +18,14 @@
 
 const CHECK_MS = 2 * 60_000;
 const TRIM_EVERY_MS = 10 * 60_000;
+// Hysteresis: a trim that leaves the heap above TRIM_AT did not help (the
+// heap is live data, not cache), so the next waits twice as long, up to
+// MAX_TRIM_EVERY_MS; rebuilding the dropped caches costs CPU (2026-12-08: a
+// trim every 10 minutes all night at 71-76%). Back under TRIM_AT - RESET_BELOW
+// the wait returns to TRIM_EVERY_MS; above EMERGENCY_AT it trims anyway.
+const MAX_TRIM_EVERY_MS = 80 * 60_000;
+const RESET_BELOW = 5;
+const EMERGENCY_AT = 88;
 const SNAPSHOT_SLICE = 4_000;
 
 const lazy = (path) => { let cached; return () => (cached ||= require(path)); };
@@ -37,7 +45,9 @@ const deps = {
 let timer = null;
 let lastTrimAt = 0;
 let cursor = 0;
-const stats = { checks: 0, trims: 0, snapshotsDropped: 0, lastPercent: 0, lastNote: "" };
+let trimEveryMs = TRIM_EVERY_MS;
+let judgePending = false;
+const stats = { checks: 0, trims: 0, snapshotsDropped: 0, lastPercent: 0, lastNote: "", waitMinutes: TRIM_EVERY_MS / 60_000 };
 
 function enabled() {
   return String(process.env.EVEJS_PLAYER_BOTS_MEMORY_KEEPER || "1").trim() !== "0";
@@ -85,8 +95,19 @@ function check(now = Date.now()) {
   let percent = 0;
   try { percent = deps.heap(); } catch (_) { return false; }
   stats.lastPercent = percent;
-  if (percent < trimAt() || now - lastTrimAt < TRIM_EVERY_MS) return false;
+  const limit = trimAt();
+  // The first check after a trim judges it.
+  if (judgePending) {
+    judgePending = false;
+    if (percent >= limit) trimEveryMs = Math.min(MAX_TRIM_EVERY_MS, trimEveryMs * 2);
+  }
+  if (percent < limit - RESET_BELOW) trimEveryMs = TRIM_EVERY_MS;
+  stats.waitMinutes = trimEveryMs / 60_000;
+  if (percent < limit) return false;
+  const wait = percent >= EMERGENCY_AT ? TRIM_EVERY_MS : trimEveryMs;
+  if (now - lastTrimAt < wait) return false;
   trim(percent, now);
+  judgePending = true;
   return true;
 }
 
@@ -101,4 +122,4 @@ function stop() {
   timer = null;
 }
 
-module.exports = { check, start, stop, status: () => ({ enabled: enabled(), trimAt: trimAt(), ...stats }), _testing: { deps, stats, reset() { lastTrimAt = 0; cursor = 0; } } };
+module.exports = { check, start, stop, status: () => ({ enabled: enabled(), trimAt: trimAt(), ...stats }), _testing: { deps, stats, reset() { lastTrimAt = 0; cursor = 0; trimEveryMs = TRIM_EVERY_MS; judgePending = false; } } };

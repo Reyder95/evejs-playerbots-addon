@@ -13,6 +13,13 @@ const PER_MINUTE = 30;
 const counts = new Map(); // feature -> Map(event -> count)
 const minute = new Map(); // feature -> { at, lines, held }
 let lastSummaryAt = Date.now();
+// Gauges: numbers read at summary time (scene and bot-session counts), so the
+// overnight review sees them trend. name -> () => object
+const gauges = new Map();
+
+function gauge(name, read) {
+  if (typeof read === "function") gauges.set(String(name).slice(0, 40), read);
+}
 
 function logger() {
   try { return require("../../utils/logger"); } catch (_) { return null; }
@@ -50,6 +57,9 @@ function snapshot() {
     const held = (minute.get(feature) || {}).held || 0;
     if (held) out[feature]["(not logged, rate limit)"] = held;
   }
+  for (const [name, read] of gauges) {
+    try { out[`gauge:${name}`] = read(); } catch (_) { /* a gauge is a bonus */ }
+  }
   return out;
 }
 
@@ -65,4 +75,4 @@ function maybeSummarize(now = Date.now()) {
   if (now - lastSummaryAt >= SUMMARY_MS) summarize(now);
 }
 
-module.exports = { note, snapshot, summarize, maybeSummarize, _testing: { reset() { counts.clear(); minute.clear(); lastSummaryAt = Date.now(); } } };
+module.exports = { note, gauge, snapshot, summarize, maybeSummarize, _testing: { reset() { counts.clear(); minute.clear(); gauges.clear(); lastSummaryAt = Date.now(); } } };

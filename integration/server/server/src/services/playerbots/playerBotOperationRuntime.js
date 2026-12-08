@@ -4302,6 +4302,11 @@ async function advanceUpgrade(operation, bot) {
     const fitted = itemStore.listCharacterItems(bot.characterID, { locationID: shipID })
       .filter((item) => fitting.isFittedModuleItem(item));
     let fittedNow = 0;
+    // Where each saved slot's module really went: a saved slot that is taken
+    // or not on this hull moves to a free slot of the same kind, or the module
+    // is left out when there is none (the final check follows these).
+    const placedFlag = new Map();
+    const leftOut = new Set();
     const plannedSlots = Array.isArray(operation.fitSlotPlan)
       ? [...operation.fitSlotPlan].sort((left, right) =>
         Number(right.family === "subsystem") - Number(left.family === "subsystem"))
@@ -4333,6 +4338,7 @@ async function advanceUpgrade(operation, bot) {
         // hangar and the pilot flies without it instead of waiting for good.
         const index = (operation.moduleTypeIDs || []).findIndex((id) => Number(id) === typeID);
         if (index >= 0) operation.moduleTypeIDs.splice(index, 1);
+        leftOut.add(planned);
         record(operation, `No free ${family} slot for ${itemType && itemType.name || typeID} on ${operation.name}; flying without it.`);
         require("./playerBotFeatureLog").note("fitting", "no-slot-skip", `${itemType && itemType.name || typeID} on ${operation.name}`);
         continue;
@@ -4388,6 +4394,7 @@ async function advanceUpgrade(operation, bot) {
         const installedItem = itemStore.listCharacterItems(bot.characterID, { locationID: shipID })
           .find((item) => fitting.isFittedModuleItem(item) && Number(item.typeID) === Number(typeID) && Number(item.flagID) === flag);
         if (installedItem) fitted.push(installedItem);
+        placedFlag.set(planned, flag);
         fittedNow += 1;
       } catch (error) {
         const reason = getSpace().describeError(error);
@@ -4410,8 +4417,20 @@ async function advanceUpgrade(operation, bot) {
     if (plannedSlots) {
       const placed = itemStore.listCharacterItems(bot.characterID, { locationID: shipID })
         .filter((item) => fitting.isFittedModuleItem(item));
-      for (const planned of plannedSlots) {
-        if (!placed.some((item) => Number(item.typeID) === Number(planned.typeID) && Number(item.flagID) === Number(planned.flagID))) {
+      // Each saved module must be fitted: in its saved slot, in the slot it
+      // moved to, or (fitted by an earlier attempt) in any slot of its kind.
+      const unclaimed = placed.slice();
+      const claim = (planned, test) => {
+        const index = unclaimed.findIndex((item) => Number(item.typeID) === Number(planned.typeID) && test(item));
+        if (index < 0) return false;
+        unclaimed.splice(index, 1);
+        return true;
+      };
+      const pending = plannedSlots.filter((planned) => !leftOut.has(planned) &&
+        !claim(planned, (item) => Number(item.flagID) === Number(planned.flagID)) &&
+        !claim(planned, (item) => Number(item.flagID) === Number(placedFlag.get(planned) || 0)));
+      for (const planned of pending) {
+        if (!claim(planned, () => true)) {
           return failFit("holding", `Saved module ${planned.typeID} is not fitted in slot ${planned.flagID}.`);
         }
       }
@@ -8958,6 +8977,8 @@ module.exports = {
   startAllianceFounding,
   startMining,
   roleLadder,
+  // The corporation market stocks what a rung's package needs.
+  getUpgradePackageNeeds,
   requiredSkillsForType,
   startIndustryChain,
   startCapital,

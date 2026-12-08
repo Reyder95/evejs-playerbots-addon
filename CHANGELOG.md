@@ -3,6 +3,47 @@
 Newest first. The Docker add-on keeps the upstream version number (0.2.152);
 the Windows launcher package adds a fourth number for its own releases.
 
+## Unreleased: fewer NPC deaths, a lighter server overnight
+
+- **Bots stop dying to NPCs every few minutes.** Out of sight, a patrol's
+  chance of losing its ship is learned from the same patrol flown live near
+  you. One unlucky live run used to count as "always lost", and in null-sec
+  about one piracy patrol in three ended in a lost ship (about 100 ships
+  overnight, mostly Punishers in 9ES-SI and Guristas space). One loss now only
+  nudges the odds from the starting guess, the learned odds can never go far
+  above it (at most three times the guess, and never above 15%), and live runs
+  that were timed over hours are ignored. Odds learned the old way are cleaned
+  up when the server starts. Mining fleets fly with a guard now, so null-sec
+  and low-sec miners lose far fewer barges.
+- **Live patrols are timed properly.** A patrol near you is timed from undock
+  until it turns for home or loses its ship, not until it docks hours later.
+- **Pilots no longer get stuck in space with nobody around.** A working pilot
+  still in space 45 minutes after you left its area docks at a station in its
+  system, so empty systems stop being simulated for nobody. Overnight these
+  piled up and slowed the whole server down. Setting:
+  `EVEJS_PLAYER_BOTS_STALE_SPACE_MINUTES`.
+- **Bot steps are not run twice when the server is busy.** A step now holds
+  its place for two minutes instead of 30 seconds, so a slow moment doesn't
+  hand the same step out again. Setting: `EVEJS_SCHEDULER_LEASE_MS`.
+- **Lighter saves.** A change to one pilot's agent missions saves that pilot,
+  not every mission pilot.
+- **Memory relief backs off.** When dropping caches doesn't bring memory down,
+  the server waits longer before trying again instead of rebuilding them every
+  ten minutes.
+- **Fixed:** corporation markets couldn't work out what to stock ("getUpgradePackageNeeds
+  is not a function"); ship upgrades held on "Saved module is not fitted in
+  slot 11" when a module had moved to another free slot; agent mission pilots
+  held on a corporation share bigger than their wallet.
+- **Clearer diagnostics.** A slow space tick now says where the time went, the
+  30-minute feature summary counts systems and bot sessions, the alliances
+  page shows each member's application and when it joins (alliance membership
+  takes the game's usual 24 hours), and PlayerbotsLogs.bat also saves a day of
+  feature lines and server health lines.
+- Settle time is unchanged: about an hour after a restart before bots look
+  busy, and up to a day for a large roster.
+- For the love of the Emperor, please open an issue on the linked github if
+  something is not working as intended, rather than reporting it in discord.
+
 ## Unreleased: combat pilots stick to their job
 
 - **Corporations claim their neighbourhood and bring their own hubs.** Every

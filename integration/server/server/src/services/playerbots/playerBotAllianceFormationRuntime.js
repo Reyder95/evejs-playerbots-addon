@@ -633,11 +633,15 @@ async function recruit(design, corps) {
       const application = deps.applications().getAllianceApplication(design.allianceID, corporationID);
       if (!application) {
         deps.corpRegistry().Handle_ApplyToJoinAlliance([design.allianceID, `${design.name} welcomes its allies.`], deps.space().getActorSession(member.ceo));
+        require("./playerBotFeatureLog").note("alliances", "applied", `corporation ${corporationID} to ${design.name} (${design.allianceID})`);
       }
       let current = deps.applications().getAllianceApplication(design.allianceID, corporationID);
       if (current && Number(current.state) === 1 && founder && founder.ceo) {
         deps.allianceRegistry().Handle_UpdateApplication([corporationID, "Accepted.", APPLICATION_ACCEPTED], deps.space().getActorSession(founder.ceo));
         current = deps.applications().getAllianceApplication(design.allianceID, corporationID);
+        if (current && Number(current.state) === APPLICATION_ACCEPTED) {
+          require("./playerBotFeatureLog").note("alliances", "accepted", `corporation ${corporationID} into ${design.name}; joins ${current.effectiveAtMs ? new Date(Number(current.effectiveAtMs)).toISOString() : "after the waiting period"}`);
+        }
       }
       // The first alliance's members join at once rather than in 24 hours.
       if (design.immediate && current && Number(current.state) === APPLICATION_ACCEPTED) {
@@ -710,6 +714,22 @@ function describeCorporation(corporationID) {
   };
 }
 
+// Where a member's application stands, for the dashboard: membership takes
+// effect after the game's waiting period (24 hours), so a news coalition's
+// members show as accepted with the time they join.
+function applicationOf(design, corporationID) {
+  if (!design.allianceID) return {};
+  try {
+    const application = deps.applications().getAllianceApplication(design.allianceID, corporationID);
+    if (!application) return { application: "none" };
+    const state = Number(application.state);
+    return {
+      application: state === APPLICATION_ACCEPTED ? "accepted" : state === 1 ? "applied" : `state ${state}`,
+      ...(Number(application.effectiveAtMs) > 0 ? { joinsAt: new Date(Number(application.effectiveAtMs)).toISOString() } : {}),
+    };
+  } catch (_) { return {}; }
+}
+
 function getOverview() {
   let bots = [];
   try { bots = deps.playerBots().listBots(); } catch { bots = []; }
@@ -719,7 +739,7 @@ function getOverview() {
     designs: load().designs.map((design) => ({
       ...design,
       founder: describeCorporation(design.founderCorporationID),
-      members: design.memberCorporationIDs.map(describeCorporation),
+      members: design.memberCorporationIDs.map((id) => ({ ...describeCorporation(id), ...applicationOf(design, id) })),
     })),
     corporations: [...corps.values()].map((entry) => describeCorporation(entry.corporationID))
       .sort((left, right) => left.name.localeCompare(right.name)),

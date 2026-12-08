@@ -499,8 +499,22 @@ async function advance(operation, bot, kit) {
   }
 
   if (operation.stage === "share") {
-    const share = await kit.payCorpShare(bot, operation.proceeds, `Agent mission ${operation.missionTitle}`,
-      `agent-mission:${operation.agentID}:${operation.sequence}`);
+    let share = 0;
+    try {
+      share = await kit.payCorpShare(bot, operation.proceeds, `Agent mission ${operation.missionTitle}`,
+        `agent-mission:${operation.agentID}:${operation.sequence}`);
+    } catch (error) {
+      // The corporation's cut is not worth holding the pilot for: a few
+      // retries (a busy wallet authority times out), then the mission ends
+      // without it.
+      operation.shareAttempts = (Number(operation.shareAttempts) || 0) + 1;
+      if (operation.shareAttempts < 3) {
+        try { await saveMissionKit(kit, operation); } catch (_) { /* counted again next time */ }
+        throw error;
+      }
+      try { require("./playerBotFeatureLog").note("corp-share", "skipped", `pilot ${bot.characterID}: ${String(error && error.message || error).slice(0, 160)}`, "warn"); } catch (_) { /* log is a bonus */ }
+      share = 0;
+    }
     operation.corpShare = share;
     return await finishMissionKit(operation ? kit : kit, operation, `${operation.missionTitle} turned in. Native net wallet reward ${operation.proceeds.toFixed(2)} ISK; corporation contribution ${Number(share || 0).toFixed(2)} ISK.`);
   }
