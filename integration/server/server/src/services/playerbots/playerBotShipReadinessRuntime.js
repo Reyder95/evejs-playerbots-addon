@@ -219,6 +219,8 @@ async function prepareSkills(bot, rung) {
   const cost = injectors * priceOf(LARGE_SKILL_INJECTOR);
   const paid = cost >= 1 ? await pay(bot, cost, `Skill injectors (${injectors}) for ${rung.name || "a ship"}`) : null;
   deps.skills().grantCharacterSkillLevels(id, gap.map(({ typeID, level }) => ({ typeID, level })));
+  // The new skills can make the docked fit ready: check it afresh.
+  try { deps.operations().forgetFitReadiness?.(id); } catch (_) { /* not loaded */ }
   stats.levels += gap.length;
   stats.injectors += injectors;
   if (paid && paid.free > 0) stats.granted += 1;
@@ -274,9 +276,39 @@ function pickable(bot, rung) {
 // The best ship for the pilot's job that it can fly now, bought (corp, then
 // pilot) else free, given into its hangar and boarded through the normal
 // upgrade. Returns the started operation's result, or null.
+// Replacement ships are paced server-wide like readiness itself: each picks
+// the best flyable rung (a ladder scan) and grants items; after a restart
+// they came in a burst (3.6% of the game thread, profile 2026-12-08). At most
+// EVEJS_PLAYER_BOTS_READINESS_PER_MINUTE a minute (default 6; 0 lifts it);
+// the rest wait a minute or two, once per pilot.
+const fallbackPace = { windowAt: 0, used: 0 };
+const fallbackWaiting = new Set();
+function fallbackSlot(now = Date.now()) {
+  if (now - fallbackPace.windowAt >= 60_000) { fallbackPace.windowAt = now; fallbackPace.used = 0; }
+  const raw = typeof process !== "undefined" && process.env ? process.env.EVEJS_PLAYER_BOTS_READINESS_PER_MINUTE : undefined;
+  const parsed = raw === undefined || String(raw).trim() === "" ? 6 : Math.trunc(Number(raw));
+  const limit = Number.isFinite(parsed) && parsed >= 0 ? parsed : 6;
+  if (limit > 0 && fallbackPace.used >= limit) return false;
+  fallbackPace.used += 1;
+  return true;
+}
+
 async function fallbackShip(bot, role, failedHullTypeID, stationID) {
   const operations = deps.operations();
   if (!positive(stationID)) return null;
+  if (!fallbackSlot()) {
+    const id = positive(bot && bot.characterID);
+    if (id && !fallbackWaiting.has(id) && fallbackWaiting.size < 5_000) {
+      fallbackWaiting.add(id);
+      const later = setTimeout(() => {
+        fallbackWaiting.delete(id);
+        fallbackShip(bot, role, failedHullTypeID, stationID).catch(() => {});
+      }, 60_000 + Math.floor(Math.random() * 60_000));
+      if (later.unref) later.unref();
+    }
+    stats.fallbacksWaiting = fallbackWaiting.size;
+    return null;
+  }
   let rung = null;
   try { rung = operations.bestFlyableRung(bot, role, { exceptHullTypeID: failedHullTypeID }); } catch (_) { rung = null; }
   if (!rung) return null;

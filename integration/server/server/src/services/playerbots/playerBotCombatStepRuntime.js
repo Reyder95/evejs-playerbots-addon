@@ -441,8 +441,13 @@ function stepInner(bot, targetEntityID, options = {}) {
     const role = roleOf(bot, attached.entity.itemID, profile);
     const verdict = stayVerdict(bot, attached);
     if (verdict.action !== "continue") {
-      // Withdrawing: tackle and combat modules off, the micro jump drive and
-      // ECM burst on (playerBotModuleUseRuntime).
+      // Withdrawing: drones home while the ship aligns (the retreat waits
+      // for them a few seconds when it can), tackle and combat modules off,
+      // the micro jump drive and ECM burst on (playerBotModuleUseRuntime).
+      try {
+        const out = deps.combat().getControlledDrones(attached.scene, attached.entity.itemID);
+        if (out.length) deps.drones().commandReturnBay(attached.session, out.map((drone) => Number(drone.itemID)));
+      } catch (_) { /* best effort */ }
       try { require("./playerBotModuleUseRuntime").useModules(bot, attached, { target, mode: options.mode, withdrawing: true, force: true }); } catch (_) { /* modules */ }
       try { deps.operations().requestThreatRetreat(positive(bot.characterID), targetID, `combat: ${verdict.reason}`); } catch (_) { /* no job to retreat */ }
       return { handled: true, role, withdraw: verdict.reason };

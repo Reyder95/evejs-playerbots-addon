@@ -3,6 +3,46 @@
 Newest first. The Docker add-on keeps the upstream version number (0.2.152);
 the Windows launcher package adds a fourth number for its own releases.
 
+## Unreleased: a smoother first hour, and helpers that shoot
+
+After a restart the game could stutter for a long while, and security pilots
+who came to help in a fight only used drones.
+
+**A smoother first hour after a restart**
+
+- **A docked pilot's ship check is remembered for 2 minutes.** Each check
+  works out the whole fit (guns, drones, tank), and the bots' director asked
+  several times per pilot on every pass. The answer is now kept per pilot and
+  ship. A refit, a new ship, new drones or ammunition, or new skills (from
+  injectors or a grant) check again at once. In space, the ship is always
+  checked live.
+- **Less copying of saved data.** The director's settings are read from a
+  copy refreshed every 5 seconds; the local defence checks read their state
+  without copying it; and a pilot's provisioning record is read on its own,
+  not with every other pilot's.
+- **Faster patrol planning.** Picking a null-sec patrol system checked
+  docking rights at every structure in every system on the way, even where
+  an NPC station was the answer. It now only checks structures in systems
+  with no NPC station.
+- **Replacement ships come a few at a time.** When a ship can't be made
+  ready, the pilot's replacement ship now waits its turn like injectors do
+  (`EVEJS_PLAYER_BOTS_READINESS_PER_MINUTE`, 6 a minute by default).
+
+**Helpers fire their guns and keep their drones**
+
+- **Security pilots who come to help now fire their guns.** Pilots answering
+  a call for help (yours or a corpmate's) only sent drones: they kept closing
+  to drone range and never reached the part that fires guns. They now fight
+  like every other bot fight: lock, guns, tackle, drones, and an orbit at
+  their weapons' range. A pilot with guns and no drones helps too, instead of
+  giving up.
+- **Retreating pilots take their drones with them.** A helper that has to
+  leave calls its drones home and waits up to 8 seconds for them, unless it is
+  warp-scrambled or deep in its armor, in which case it leaves at once.
+
+No new settings. Like every restart, expect about an hour before the bots look
+busy again, and up to a day for a new or large roster.
+
 ## Unreleased: combat pilots back at work
 
 Only about 10 of some 1,700 security and piracy pilots were out fighting. The

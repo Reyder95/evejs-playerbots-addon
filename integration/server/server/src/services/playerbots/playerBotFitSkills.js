@@ -316,6 +316,10 @@ function consumeHangarInjectors(characterID, stationID, session, evoState) {
     }
     if (consumedCount >= MAX_INJECTORS_PER_STOP) break;
   }
+  // New skills can make a docked fighter's fit ready: check it afresh.
+  if (injectedSp > 0) {
+    try { require("./playerBotOperationRuntime").forgetFitReadiness(characterID); } catch (_) { /* not loaded */ }
+  }
   return { consumedCount, injectedSp };
 }
 

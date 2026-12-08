@@ -128,6 +128,21 @@ function persistCoordinatorSnapshot(repo, state) {
     }
   }
 }
+// How long a retreating pilot waits for its drones, and when it may.
+const DRONE_GRACE_MS = 8000;
+function canWaitForDrones(entity, state) {
+  const condition = (entity && entity.conditionState) || {};
+  if (Number(condition.damage || 0) > 0) return false; // into the hull
+  if (Number(condition.armorDamage || 0) > 0.6) return false;
+  return !(Number(state && state.warpScrambleStatus) > 0);
+}
+// Whether the ship has any gun or launcher fitted.
+function hasWeapons(modules) {
+  const fitting = require("../fitting/liveFittingState");
+  return (modules || []).some((item) =>
+    fitting.typeHasEffectName(Number(item.typeID), "turretFitted") ||
+    fitting.typeHasEffectName(Number(item.typeID), "launcherFitted"));
+}
 let coordinator;
 function core() {
   if (!coordinator) {
@@ -159,14 +174,19 @@ function core() {
   }
   return coordinator;
 }
+// Read-only checks look without copying the whole defence state.
+function view() {
+  const c = core();
+  return typeof c.peek === "function" ? c.peek() : c.snapshot();
+}
 function hasLease(id) {
-  return Boolean(core().snapshot().leases[id]);
+  return Boolean(view().leases?.[id]);
 }
 function hasLiveAttack(characterID, target, scene) {
   const settings = config.get();
   if (!settings.enabled || !localDefenseCovers(settings, Number(scene.systemID)))
     return false;
-  const snapshot = core().snapshot(),
+  const snapshot = view(),
     actor = attached(characterID);
   if (!actor) return false;
   return Object.values(snapshot.events).some(
@@ -184,7 +204,7 @@ function supportFor(bot, target, scene) {
   let onGridEffectiveHP = 0,
     reinforcementAccepted = false,
     acceptedEtaMs = null;
-  const snapshot = core().snapshot();
+  const snapshot = view();
   const events = Object.values(snapshot.events).filter(
     (e) =>
       e.attackerID === Number(target?.itemID) &&
@@ -620,6 +640,19 @@ async function advance(characterID, options = {}) {
             session,
             controlled.map((d) => Number(d.itemID)),
           );
+        // A player scoops their drones before warping off when there is time:
+        // up to DRONE_GRACE_MS, unless the ship is scrambled or nearly dead.
+        if (
+          emergency &&
+          connected &&
+          controlled.length &&
+          canWaitForDrones(entity, state)
+        ) {
+          if (!lease.cleanupAt)
+            c.annotate(characterID, lease.token, { cleanupAt: Date.now() });
+          if (Date.now() - Number(lease.cleanupAt || Date.now()) < DRONE_GRACE_MS)
+            return { delayMs: 1000 };
+        }
         c.update(characterID, lease.token, "resumed", {
           safeToResume: true,
           reason: emergency
@@ -749,7 +782,14 @@ async function advance(characterID, options = {}) {
       );
       return { delayMs: 1000 };
     }
-    let active = controlled;
+    // Guns, tackle, drones and the orbit: the combat step every other fight
+    // uses. It orbits at the weapons' reach, so the guns fire; the drone
+    // range below only moves a pilot the step did not (Luna, 2026-12-08: two
+    // Enforcers chased a rat to drone range and never fired a gun).
+    let stepped = { handled: false };
+    try { stepped = require("./playerBotCombatStepRuntime").step(bot, event.attackerID) || stepped; } catch (_) { stepped = { handled: false }; }
+    const moving = stepped.handled === true || stepped.throttled === true;
+    let active = combat().getControlledDrones(scene, entity.itemID);
     if (!active.length) {
       const launched = combat().launchDrones(
         bot,
@@ -757,38 +797,40 @@ async function advance(characterID, options = {}) {
         scene,
         entity.itemID,
       );
-      if (!launched.success) {
+      if (launched.success) active = launched.drones;
+      else if (!hasWeapons(modules)) {
+        // No drones and no guns: nothing to fight with.
         c.update(characterID, lease.token, "disengaging", {
           reason: launched.message,
         });
         return { delayMs: 1000 };
       }
-      active = launched.drones;
     }
-    // Drone ranges come from the fit; build it only once the pilot engages.
-    const fit =
-      require("./playerBotCombatFitRuntime").buildCombatFitSnapshot(
-        bot,
-        entity,
-        { ...state, deployedDrones: controlled },
-      ).fit || {};
-    const range = Math.min(
-      15000,
-      Number(fit.droneAttackRange) || 0,
-      Number(fit.droneControlRange) || 0,
-    );
-    if (distance(entity.position, target.position) > range * 0.8) {
-      space().approach(bot, target.itemID, Math.max(1000, range * 0.6));
-      return { delayMs: 1000 };
+    if (!moving && active.length) {
+      // Drone ranges come from the fit; build it only once the pilot engages.
+      const fit =
+        require("./playerBotCombatFitRuntime").buildCombatFitSnapshot(
+          bot,
+          entity,
+          { ...state, deployedDrones: controlled },
+        ).fit || {};
+      const range = Math.min(
+        15000,
+        Number(fit.droneAttackRange) || 15000,
+        Number(fit.droneControlRange) || 15000,
+      );
+      if (distance(entity.position, target.position) > range * 0.8) {
+        space().approach(bot, target.itemID, Math.max(1000, range * 0.6));
+        return { delayMs: 1000 };
+      }
     }
-    try { require("./playerBotFightBackRuntime").gunSupport(bot, event.attackerID); } catch (_) { /* drones still fight */ }
-    if (!active.some((d) => Number(d.targetID) === event.attackerID))
+    if (active.length && !active.some((d) => Number(d.targetID) === event.attackerID))
       drones().commandEngage(
         session,
         active.map((d) => Number(d.itemID)),
         event.attackerID,
       );
-    const engaged = combat()
+    const engaged = Number(stepped.fired) > 0 || combat()
       .getControlledDrones(scene, entity.itemID)
       .some((d) => Number(d.targetID) === event.attackerID);
     if (engaged)
@@ -822,7 +864,7 @@ module.exports = {
   scopeKey,
   supportFor,
   cancelIncident,
-  _testing: { persistCoordinatorSnapshot, candidates, responderPool, undockedToHelp },
+  _testing: { persistCoordinatorSnapshot, candidates, responderPool, undockedToHelp, canWaitForDrones, hasWeapons, DRONE_GRACE_MS },
 };
 
 // Local defense applies in every system unless a list of systems is set.

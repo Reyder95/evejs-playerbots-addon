@@ -352,6 +352,17 @@ function countPatrolPresenceBySystem(excludeCharacterID = 0) {
 // Breadth-first search for pirate systems with a base station and belts. Hop
 // counts come from the search itself; routes are previewed only for the
 // destination that is finally chosen.
+// The system's NPC station with the lowest ID (getCombatBaseLocations' first
+// pick whenever the system has one), or null.
+function firstNpcStation(systemID) {
+  let best = null;
+  for (const station of worldData.getStationsForSystem(systemID) || []) {
+    const stationID = normalizeID(station && (station.stationID || station.itemID));
+    if (stationID > 0 && (!best || stationID < best.stationID)) best = { ...station, stationID, kind: "station" };
+  }
+  return best;
+}
+
 function listPirateBaseCandidates(bot, maxHops = 64, options = {}) {
   const rotation = require("./playerBotPatrolRotation");
   const limit = Math.max(1, Math.trunc(Number(options.maxCandidates) || rotation.DEFAULTS.maxCandidates));
@@ -370,7 +381,10 @@ function listPirateBaseCandidates(bot, maxHops = 64, options = {}) {
     if (system && Number(system.security) <= 0 && !piratePolicy.isSpecialSpaceSystem(current.systemID, system) &&
         !piratePolicy.isWormholeSpaceSystem(current.systemID)) {
       const faction = piratePolicy.resolvePirateFactionForSystem(current.systemID);
-      const station = getCombatBaseLocations(bot, current.systemID)[0];
+      // NPC stations sort before structures (their IDs are smaller), so the
+      // structure docking checks only matter in a system without one; they
+      // were 5% of the game thread after a restart (profile 2026-12-08).
+      const station = firstNpcStation(current.systemID) || getCombatBaseLocations(bot, current.systemID)[0];
       const belts = worldData.getAsteroidBeltsForSystem(current.systemID) || [];
       if (faction.supportedLocalFaction && station && belts.length) {
         candidates.push({

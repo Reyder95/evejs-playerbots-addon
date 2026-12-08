@@ -150,8 +150,12 @@ function pickCuts(entries, { cap, humanControlled, protectedIDs, now }) {
   return out;
 }
 
+// Read on every work split: the 5-second cached copy, never a fresh parse.
 function settings() {
-  try { return deps.config().getSettings(); } catch (_) { return {}; }
+  try {
+    const config = deps.config();
+    return typeof config.cachedSettings === "function" ? config.cachedSettings() : config.getSettings();
+  } catch (_) { return {}; }
 }
 
 // The process owns job assignment unless the setting turns it off.

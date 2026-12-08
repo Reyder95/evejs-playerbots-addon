@@ -3564,6 +3564,14 @@ function hasRoleShipFit(bot, role, options = {}) {
     if (options.allowPartialDrones === true) {
       for (const [typeID, quantity] of requiredDroneTypes) requiredDroneTypes.set(typeID, Math.min(quantity, droneCounts.get(typeID) || 0));
     }
+    // Docked, the full fit check (a Dogma graph per call) is remembered for a
+    // short while. The key holds the modules, drones and charges, so a
+    // refit, a new ship or a restock asks again at once.
+    const docked = !entity;
+    const fitReadiness = docked ? fitReadinessCache() : null;
+    const readinessKey = docked ? fitReadiness.key(bot, shipID, role, rung, fitted, requiredDroneTypes, totalChargeCounts) : "";
+    const remembered = docked ? fitReadiness.remembered(readinessKey) : undefined;
+    if (remembered !== undefined) return remembered;
     const shipItem = itemStore.findItemById(shipID) || {};
     entity ||= {
       itemID: shipID,
@@ -3577,9 +3585,23 @@ function hasRoleShipFit(bot, role, options = {}) {
       droneDamageTypeByID: rung.droneDamageTypeByID,
       deployedDrones,
     });
-    if (!fitResult.success || fitResult.fit.ready !== true) return false;
+    const ready = Boolean(fitResult.success && fitResult.fit.ready === true);
+    if (docked) fitReadiness.remember(readinessKey, ready);
+    if (!ready) return false;
   }
   return true;
+}
+
+// Docked fighters' fit verdicts (playerBotFitReadinessCache.js). The director
+// asks several times per pilot per pass; after a restart that was the
+// busiest thing on the game thread.
+// Loaded on first use, like the other helpers hasRoleShipFit reaches.
+function fitReadinessCache() {
+  return require("./playerBotFitReadinessCache");
+}
+// New skills can make a docked fit ready: injectors and grants call this.
+function forgetFitReadiness(characterID) {
+  fitReadinessCache().forget(characterID);
 }
 
 function getRoleShipFitProfile(bot, role) {
@@ -8910,6 +8932,7 @@ function fleetCommanderShouldWait(characterID, phase) {
 
 module.exports = {
   retireOperationForRemovedPilot,
+  forgetFitReadiness,
   _testingUnsellableStock: {
     markUnsellableStock,
     clearUnsellableStock,
