@@ -785,6 +785,8 @@ function status() {
 }
 
 module.exports = {
+  requestCyno,
+  ensureFleet,
   advanceCapital,
   advanceCyno,
   allowed,

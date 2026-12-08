@@ -345,6 +345,7 @@ async function advance(operation, bot, kit) {
     entry.bids = {};
     entry.movedAt = deps.now();
     save();
+    require("./playerBotFeatureLog").note("corp-market", "moved", `corporation ${corp} to ${stationID}`);
   }
   if (operation.stage === "to-home") {
     const step = await kit.travelToStation(operation, bot, stationID);
@@ -370,6 +371,7 @@ async function advance(operation, bot, kit) {
       entry.types = stock.map(([typeID]) => typeID);
       save();
       kit.record(operation, `Stocked the corporation market at ${stationID} with ${granted} kind(s) of goods (one-time stock).`);
+      require("./playerBotFeatureLog").note("corp-market", "seeded", `corporation ${corp} at ${stationID}: ${granted} kind(s)`);
     }
     operation.stage = "list";
     operation.listed = 0;
@@ -405,7 +407,9 @@ async function advance(operation, bot, kit) {
     // short is put on the builders' queue, then bought at the hub.
     const fromOffice = takeFromOffice(corp, stationID, bot, short);
     if (fromOffice) kit.record(operation, `Took ${fromOffice} stack(s) from the corporation hangar for the market.`);
-    queueBuilds(corp, entry, short);
+    if (fromOffice) require("./playerBotFeatureLog").note("corp-market", "office-stock", `corporation ${corp}: ${fromOffice} stack(s)`);
+    const builds = queueBuilds(corp, entry, short);
+    if (builds) require("./playerBotFeatureLog").note("corp-market", "builds-queued", `corporation ${corp}: ${builds} item(s)`);
     for (let index = short.length - 1; index >= 0; index -= 1) if (short[index].quantity <= 0) short.splice(index, 1);
     cost = short.reduce((total, need) => total + hubPrice(need.typeID) * need.quantity, 0);
     operation.restockList = short;
@@ -417,6 +421,7 @@ async function advance(operation, bot, kit) {
     operation.hubStationID = positive(deps.economy().getHubStationIDForBot(bot));
     operation.stage = "to-hub";
     kit.record(operation, `Restocking ${short.length} kind(s) of goods for the corporation market (the corporation put in ${Math.round(funded).toLocaleString("en-US")} ISK).`);
+    require("./playerBotFeatureLog").note("corp-market", "restock", `corporation ${corp}: ${short.length} kind(s), ${Math.round(funded)} ISK`);
     kit.save(operation);
     return { delayMs: 2_000 };
   }
@@ -488,6 +493,7 @@ async function advance(operation, bot, kit) {
     }
     entry.restockAt = deps.now();
     save();
+    require("./playerBotFeatureLog").note("corp-market", "open", `corporation ${corp} at ${stationID}: ${operation.listed || 0} sell order(s), ${placed} buy order(s)`);
     return done(`Corporation market at ${stationID}: ${operation.listed || 0} sell order(s) listed${placed ? `, ${placed} buy order(s) for ore and ice` : ""}.`);
   }
   if (operation.stage === "list") {

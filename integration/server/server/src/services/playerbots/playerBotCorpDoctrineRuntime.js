@@ -163,6 +163,7 @@ function checkBrainFit(rung, pilot, styles) {
       fits = deps.fitResources().fitsResources(pilot, { hullTypeID: typeID(kept.hull, "hull"), moduleTypeIDs: kept.modules.map((name) => typeID(name, "module")) }) === true;
     } catch (_) { fits = null; }
   }
+  if (leftOut.length) require("./playerBotFeatureLog").note("brain-fits", "left-out", `${kept.hull}: ${leftOut.join(", ")}`);
   return { ...kept, leftOut, unknown: checked.unknown, fitsCpuPg: fits, matchesStyle: checked.ok ? matchesStyle(styles || [], kept) : null };
 }
 

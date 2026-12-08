@@ -24,6 +24,7 @@ function load(env = {}) {
     require: (id) => {
       if (id === "../../space/worldData") return worldData;
       if (id === "../structure/structureState") return { peekStructuresForSystem: () => [] };
+      if (id === "./playerBotFeatureLog") return { note() {} };
       throw new Error(`unexpected require ${id}`);
     },
   };
@@ -118,6 +119,8 @@ test("a docked jump freighter jumps to a corpmate's cyno even where players are;
       require: (id) => {
         if (id === "../../space/worldData") return worldData;
         if (id === "../structure/structureState") return { peekStructuresForSystem: () => [] };
+        if (id === "./playerBotFeatureLog") return { note() {} };
+      if (id === "./playerBotFeatureLog") return { note() {} };
         if (id === "../inventory/itemTypeRegistry") return { resolveItemByTypeID: (typeID) => ({ groupID: groupOf[typeID] || 0 }) };
         if (id === "../structure/structureJumpBridgeCapacitor") return { getClientLightYearDistance: () => 6 };
         if (id === "../character/characterState") return { getCharacterRecord: (cid) => records[cid] || {} };

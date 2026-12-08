@@ -151,10 +151,12 @@ async function tick(allianceIDs = [], now = deps.now(), options = {}) {
     if (!first || !first.success || !second || !second.success) {
       stats.lastNote = `Ansiblex pair ${pair.a.systemID}-${pair.b.systemID} refused: ${(first && first.errorMsg) || (second && second.errorMsg) || "unknown"}`;
       try { deps.logger().warn(`[PlayerBots] ${stats.lastNote}.`); } catch (_) { /* quiet */ }
+      require("./playerBotFeatureLog").note("ansiblex", "refused", stats.lastNote, "warn");
       continue;
     }
     pairs += 1;
     stats.pairs += 1;
+    require("./playerBotFeatureLog").note("ansiblex", "linked", `alliance ${allianceID}: ${pair.a.systemID} <-> ${pair.b.systemID} (${pair.jumps} jumps, ${pair.ly.toFixed(1)} ly)`);
     stats.lastNote = `Ansiblex pair ${pair.a.systemID}-${pair.b.systemID} (${pair.jumps} jumps saved)`;
     try { deps.logger().info(`[PlayerBots] Alliance ${allianceID} linked systems ${pair.a.systemID} and ${pair.b.systemID} with Ansiblex Jump Bridges (${pair.jumps} jumps, ${pair.ly.toFixed(1)} ly).`); } catch (_) { /* quiet */ }
     try {

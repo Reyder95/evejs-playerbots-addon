@@ -339,6 +339,7 @@ function planAutomatic(corps) {
       createdAt: new Date().toISOString(),
     });
     info(`${name.name} [${name.ticker}] planned for corporations ${candidates.join(", ")}.`);
+    require("./playerBotFeatureLog").note("alliances", group.coalitionName ? "news-coalition" : "planned", `${name.name} [${name.ticker}]: ${candidates.length} corporation(s)`);
   }
 }
 

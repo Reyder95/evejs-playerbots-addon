@@ -510,6 +510,7 @@ async function payOperationShare(bot, corporationID, profit, reason, paymentKey)
   entry.sharesReceived = Math.round((Number(entry.sharesReceived) + amount) * 100) / 100;
   if (repay > 0) {
     const left = Math.round((owed - repay) * 100) / 100;
+    require("./playerBotFeatureLog").note("corp-debt", "repaid", `pilot ${bot.characterID} repaid ${repay} ISK; ${Math.max(0, left)} left`);
     if (left >= 1) entry.debts[String(bot.characterID)] = left;
     else delete entry.debts[String(bot.characterID)];
   }
@@ -532,6 +533,7 @@ function addPilotDebt(corporationID, characterID, amount, reason = "") {
   const entry = getCorpEntry(state, corp);
   entry.debts[String(id)] = Math.round(((Number(entry.debts[String(id)]) || 0) + value) * 100) / 100;
   appendLedger(entry, { type: "debt", characterID: id, amount: value, reason: String(reason).slice(0, 100) });
+  require("./playerBotFeatureLog").note("corp-debt", "added", `pilot ${id} owes corporation ${corp} ${value} ISK more (${String(reason).slice(0, 60)})`);
   saveState(state);
   return entry.debts[String(id)];
 }

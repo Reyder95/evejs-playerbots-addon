@@ -969,6 +969,7 @@ function politics() {
       const target = absorberFor(corporationID);
       if (target && !busy.has(target.id)) {
         queue.push({ fromID: corporationID, into: target.id, at: deps.now(), idle: 0 });
+        require("./playerBotFeatureLog").note("absorb", "queued", `corporation ${corporationID} into ${target.id}`);
         busy.add(corporationID); busy.add(target.id);
         absorbed += 1;
         save();
@@ -1003,7 +1004,7 @@ function continueAbsorbing(now = deps.now()) {
   nextAbsorbAt = now + ABSORB_STEP_MS;
   const window = absorbWindow();
   stats.absorbWaiting = window.open ? "" : window.why;
-  if (!window.open) return null;
+  if (!window.open) { require("./playerBotFeatureLog").note("absorb", "waiting", window.why || "window closed"); return null; }
   const entry = queue[0];
   const fromID = positive(entry.fromID);
   const from = fromID ? deps.corporations().getCorporationRecord(fromID) : null;
@@ -1011,6 +1012,7 @@ function continueAbsorbing(now = deps.now()) {
     queue.shift();
     save();
     if (why) deps.logger().warn(`[PlayerBots] Absorbing corporation ${fromID} into ${positive(entry.into)} stopped: ${why}`);
+    if (why) require("./playerBotFeatureLog").note("absorb", "stopped", `corporation ${fromID}: ${why}`, "warn");
     return { fromID, dropped: true, why };
   };
   if (!from || from.deleted || !membersOf(fromID).length) return drop("");
@@ -1022,6 +1024,7 @@ function continueAbsorbing(now = deps.now()) {
   }
   // A slow step waits longer before the next one.
   nextAbsorbAt = now + Math.max(ABSORB_STEP_MS, (Date.now() - startedAt) * 20);
+  require("./playerBotFeatureLog").note("absorb", "step", `corporation ${fromID} into ${positive(entry.into)}: ${out && out.moved || 0} moved in ${Date.now() - startedAt} ms${out && out.closed ? ", closed" : ""}`);
   if (out && out.closed) { drop(""); return out; }
   entry.idle = out && out.moved > 0 ? 0 : (Number(entry.idle) || 0) + 1;
   save();

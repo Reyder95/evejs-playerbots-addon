@@ -456,6 +456,7 @@ async function simulateMiningSite(operation, bot, kit, native, record) {
   }
   try { native.markMissionObjectiveComplete(Number(bot.characterID), { agentID: operation.agentID }); } catch (_) { /* the ore is in the hangar */ }
   operation.deliveredOre = kit.inventory.countHangar(bot, operation.dropoffID, typeID);
+  require("./playerBotFeatureLog").note("missions", "paper-mining", `${bot.characterName}: ${needed} unit(s) of ${typeID}`);
   return await setStageDurable(operation, kit, "turn-in", `Mission ore mined on paper and stored at ${operation.dropoffID}.`);
 }
 
@@ -587,7 +588,10 @@ async function advance(operation, bot, kit) {
     let pickup = Number(record.pickupLocation.locationID);
     const agentStationID = Number(agent.stationID) || 0;
     if (!inventory.listHangar(bot, pickup, typeID)[0] && agentStationID && agentStationID !== pickup &&
-        inventory.listHangar(bot, agentStationID, typeID)[0]) pickup = agentStationID;
+        inventory.listHangar(bot, agentStationID, typeID)[0]) {
+      pickup = agentStationID;
+      require("./playerBotFeatureLog").note("missions", "courier-at-agent", `${bot.characterName} picks up at ${agentStationID}`);
+    }
     const travel = await kit.travelToStation(operation, bot, pickup);
     if (travel) return travel;
     const remaining = quantity - inventory.countCargo(bot, typeID);

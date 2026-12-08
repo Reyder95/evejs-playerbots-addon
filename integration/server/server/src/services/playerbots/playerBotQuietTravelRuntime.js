@@ -282,10 +282,19 @@ function step(bot, task, deps = {}) {
   // (in plain view), then jumps docked.
   if (!docked && watched.has(currentID)) {
     const jumpPlan = planJumpTrip(session, currentID, destinationID, corporationID, positiveID(bot.characterID), watched, nowMs);
+    // Live first: a lit corporation cyno and the jump drive (or a black ops
+    // bridge), in plain view (playerBotLiveJumpRuntime); docking and jumping
+    // out of sight when that is refused or the cyno does not come.
+    if (jumpPlan && !dronesOut(bot, space)) {
+      let live = null;
+      try { live = (deps.liveJump || require("./playerBotLiveJumpRuntime")).step(bot, session, currentID, destinationID, corporationID, jumpPlan.bridged ? "bridge" : "jump"); } catch (_) { live = null; }
+      if (live) return live;
+    }
     const hereID = jumpPlan ? dockableIn(currentID, corporationID) : 0;
     if (hereID && !dronesOut(bot, space) && typeof space.dock === "function") {
       const result = space.dock(bot, hereID);
       if (result && result.success) {
+        require("./playerBotFeatureLog").note("jumps", "dock-to-jump", `${bot.characterName} in ${currentID}`);
         return { success: true, deferred: true, delayMs: 10_000, progress: { stage: "docking-to-jump" },
           message: `${bot.characterName} is docking to ${jumpPlan.bridged ? "take a black ops bridge" : "jump to a corporation cyno"}.` };
       }
@@ -294,6 +303,7 @@ function step(bot, task, deps = {}) {
   const trip = (docked && planJumpTrip(session, currentID, destinationID, corporationID, positiveID(bot.characterID), watched, nowMs)) ||
     planQuietTrip(route.systemIDs, { watched, corporationID, nowMs });
   if (!trip) return null;
+  if (trip.jump) require("./playerBotFeatureLog").note("jumps", trip.bridged ? "bridge-trip" : "jump-trip", `${bot.characterName} ${currentID} -> ${trip.systemID}`);
   // A ship already in space where no player can see it leaves space at once
   // (docked in its current system, unseen) and makes the trip on paper, so
   // nobody flies gates out of sight. Drones out keep it flying until they

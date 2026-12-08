@@ -56,6 +56,16 @@ the Windows launcher package adds a fourth number for its own releases.
   and lists it at the hub price plus 5% and half a percent a jump (15% at
   most). Its pilots buy upgrades and industry materials there before flying
   to a hub. `EVEJS_PLAYER_BOTS_CORP_MARKETS=0` turns it off.
+- **Cynos and bridges in plain view.** A jump freighter or black ops ship in
+  space where a player can see it asks its corporation for a cyno (a corp
+  cyno pilot lights one in the destination) and jumps to it with the jump
+  drive; a covert hull warps to a corporation black ops ship in space, which
+  opens its jump portal, and jumps through. A refusal, or a cyno that does
+  not come within 5 minutes, falls back to docking and jumping unseen.
+- **Feature log for overnight reviews.** Every feature from today writes one
+  tagged line per event (`[PlayerBots] [Feature:<name>] <event>: ...`, at
+  most 30 a minute per feature) and a summary of all counts every 30 minutes
+  (`[PlayerBots] [FeatureSummary] {...}`).
 - **Black ops bridges and jumps in view.** A pilot in a covert-capable hull
   (stealth bomber, covert ops, force recon, black ops, strategic cruiser,
   blockade runner) is bridged up to 8 ly to a corpmate's covert cyno when a

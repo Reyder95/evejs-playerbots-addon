@@ -1890,8 +1890,10 @@ function jumpAnsiblex(bot, attached, bridge, route, currentSystemID, destination
     Promise.resolve(new Bridges().Handle_CmdJumpThroughStructureStargate([bridge.itemID], attached.session)).catch((error) => {
       bridgeRefused.set(normalizePositiveID(bot.characterID), Date.now() + 60 * 60_000);
       log.info(`[PlayerBots] Ansiblex jump refused char=${bot.characterID} bridge=${bridge.itemID}: ${describeError(error)}.`);
+      require("./playerBotFeatureLog").note("ansiblex", "jump-refused", `${bot.characterName}: ${describeError(error)}`, "warn");
     });
     log.info(`[PlayerBots] Actor Ansiblex jump char=${bot.characterID} from=${bridge.itemID} to=${bridge.destinationID} destinationSystem=${bridge.destinationSolarSystemID}.`);
+    require("./playerBotFeatureLog").note("ansiblex", "jump", `${bot.characterName} to ${bridge.destinationSolarSystemID}`);
     return { success: true, deferred: true, delayMs: 5_000, message: `${bot.characterName} is jumping through the Ansiblex to system ${bridge.destinationSolarSystemID}.`, progress };
   } catch (error) {
     return refuse(describeError(error));
@@ -2207,6 +2209,7 @@ async function mineNearestAsteroid(bot, miningModules, approachMeters, marketSta
         if (!/TARGET_INVALID_FOR_MODULE/.test(describeError(error))) throw error;
         if (incompatibleMining.size > 2_000) incompatibleMining.clear();
         incompatibleMining.add(pairKey);
+        require("./playerBotFeatureLog").note("mining", "laser-skip", `module type ${Number(module.typeID) || module.itemID} cannot mine yield ${yieldTypeID}`);
         continue;
       }
       activatedModuleIDs.push(Number(module.itemID));
@@ -2218,6 +2221,7 @@ async function mineNearestAsteroid(bot, miningModules, approachMeters, marketSta
       const yieldTypeID = Number(target.state && target.state.yieldTypeID) || 0;
       if (yieldTypeID) unmineableYield.set(`${bot.characterID}:${yieldTypeID}`, Date.now() + 6 * 60 * 60_000);
       if (unmineableYield.size > 5_000) unmineableYield.clear();
+      require("./playerBotFeatureLog").note("mining", "rock-skipped", `${bot.characterName}: nothing fitted mines type ${yieldTypeID}`);
       return { success: false, message: `No fitted mining module can mine asteroid ${asteroid.itemID} (type ${yieldTypeID}); another rock is chosen.` };
     }
   } catch (error) {

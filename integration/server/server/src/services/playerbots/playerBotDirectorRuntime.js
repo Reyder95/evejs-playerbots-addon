@@ -2515,6 +2515,9 @@ async function runDirectorInternal(bots = [], options = {}) {
         ? await territory.reconcileClaimsDurable(allRosterBots)
         : territory.reconcileClaims(allRosterBots);
       if (claimPass.claimed) summary.territoryClaimsMade = claimPass.claimed;
+      if (claimPass.claimed) require("./playerBotFeatureLog").note("sov-claims", "claimed", `${claimPass.claimed} system(s)`);
+      if (claimPass.dropped) require("./playerBotFeatureLog").note("sov-claims", "dropped", `${claimPass.dropped} system(s)`);
+      require("./playerBotFeatureLog").maybeSummarize();
       if (claimPass.dropped) summary.territoryClaimsDropped = claimPass.dropped;
       // Sovereignty alliances link their systems with Ansiblex bridges
       // (once every 30 minutes; playerBotAnsiblexRuntime).

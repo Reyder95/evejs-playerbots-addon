@@ -3996,12 +3996,14 @@ async function advanceUpgrade(operation, bot) {
     try { ready = await readiness.prepare(bot, operation, { stationID }); } catch (error) { ready = { ready: false, why: getSpace().describeError(error) }; }
     if (ready && ready.ready) {
       record(operation, `Made ready for ${operation.name}: ${ready.levels} skill level(s) from ${ready.injectors} injector(s)${ready.paid && ready.paid.free > 0 ? " (part granted)" : ""}${ready.implants ? `, ${ready.implants} fitting implant(s)` : ""}.`);
+      require("./playerBotFeatureLog").note("ship-readiness", "made-ready", `${bot.characterName} for ${operation.name}: ${ready.levels} level(s), ${ready.injectors} injector(s), ${ready.implants || 0} implant(s)`);
       await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
     } else if (operation.kind !== "fit" && stationID) {
       const role = operation.role || "security";
       const failedHull = Number(operation.hullTypeID) || 0;
       if (typeof noteDoctrineMiss === "function") noteDoctrineMiss(bot.characterID, failedHull);
       const outcome = await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", `${operation.name} could not be made to fit (${ready && ready.why || "unknown"}); a ship the pilot can fly comes instead.`);
+      require("./playerBotFeatureLog").note("ship-readiness", "fallback-ship", `${bot.characterName}: ${operation.name} (${ready && ready.why || "unknown"})`, "warn");
       const later = setTimeout(() => { readiness.fallbackShip(bot, role, failedHull, stationID).catch(() => {}); }, 5_000);
       if (later.unref) later.unref();
       return outcome;
@@ -4118,6 +4120,7 @@ async function advanceUpgrade(operation, bot) {
         const subID = (typeof fitDoctrines === "function" && fitDoctrines()?.trySubstituteModule(operation, typeID)) || 0;
         if (subID > 0) {
           record(operation, `Module ${typeID} is out of stock; substituting compatible module ${subID}.`);
+          require("./playerBotFeatureLog").note("fitting", "substitute", `${typeID} -> ${subID} for ${operation.name}`);
           await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
           return { delayMs: STEP_DELAY_MS };
         }
@@ -4331,6 +4334,7 @@ async function advanceUpgrade(operation, bot) {
         const index = (operation.moduleTypeIDs || []).findIndex((id) => Number(id) === typeID);
         if (index >= 0) operation.moduleTypeIDs.splice(index, 1);
         record(operation, `No free ${family} slot for ${itemType && itemType.name || typeID} on ${operation.name}; flying without it.`);
+        require("./playerBotFeatureLog").note("fitting", "no-slot-skip", `${itemType && itemType.name || typeID} on ${operation.name}`);
         continue;
       }
       if (inventory.countCargo(bot, typeID) > 0) {
@@ -4551,6 +4555,7 @@ async function advanceUpgrade(operation, bot) {
           if (!retried && /MaxGroupOnline/i.test(getSpace().describeError(error))) {
             operation.offlineTypeIDs = [...new Set([...(operation.offlineTypeIDs || []), Number(typeID)])];
             record(operation, `Module ${typeID} stays offline: only so many of its kind can be online.`);
+            require("./playerBotFeatureLog").note("fitting", "offline-group", `module ${typeID} on ${operation.name}`);
             continue;
           }
           if (!retried) return failFit("holding", `Could not online required module ${typeID}: ${getSpace().describeError(error)}.`);
@@ -4803,6 +4808,7 @@ async function advanceSell(operation, bot) {
         operation.marketStationID = home;
         operation.optimizeMarketDestination = false;
         record(operation, `The corporation market at ${home} buys these goods; selling there.`);
+        require("./playerBotFeatureLog").note("corp-market", "sell-at-home", `${bot.characterName} sells at ${home}`);
       }
     } catch (_) { /* the usual market */ }
   }
@@ -5618,6 +5624,7 @@ async function advancePIExportLaunch(operation, bot, state, inventory) {
   const itemStore = require("../inventory/itemStore");
   if (Number(state.systemID) !== Number(request.solarSystemID)) {
     // Out of the colony's system (moved, or a resumed trip): fly back first.
+    require("./playerBotFeatureLog").note("pi", "back-to-colony", `${bot.characterName} from ${state.systemID} to ${request.solarSystemID}`);
     const step = Number(request.solarSystemID) > 0 ? await travelToSystem(operation, bot, Number(request.solarSystemID)) : null;
     if (step) return step;
     return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "holding", "PI collection ship is in system " + (state.systemID || "?") +

@@ -106,6 +106,7 @@ async function tick(now = Date.now(), options = {}) {
   if (paid) {
     save();
     try { deps.logger().info(`[PlayerBots] Corporation stimulus: ${paid} corporation(s) got ${Math.round(amount / 1e6)}M ISK each.`); } catch (_) { /* quiet */ }
+    require("./playerBotFeatureLog").note("stimulus", "paid", `${paid} corporation(s), ${Math.round(amount / 1e6)}M ISK each`);
   }
   return { paid };
 }

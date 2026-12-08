@@ -243,7 +243,10 @@ async function advanceSupply(operation, bot, kit) {
   if (!enabled()) return done("Sovereignty Hub supply is switched off.");
   if (!systemID || hasHub(systemID)) return done(`System ${systemID} has a hub already.`);
   // One or two pilots per corporation buy hubs; the rest stand down.
-  if (!claimBuyer(corp, bot.characterID, systemID)) return kit.finish(operation, "Corpmates are already getting the corporation's Sovereignty Hubs.");
+  if (!claimBuyer(corp, bot.characterID, systemID)) {
+    require("./playerBotFeatureLog").note("sov-hub", "stand-down", `${bot.characterName} (corporation ${corp})`);
+    return kit.finish(operation, "Corpmates are already getting the corporation's Sovereignty Hubs.");
+  }
   if (operation.stage === "source") {
     // Built by the corporation already: a freighter takes it from the office.
     const taken = new Set(load().hubs.map((entry) => positive(entry.itemID)).filter(Boolean));
@@ -264,6 +267,7 @@ async function advanceSupply(operation, bot, kit) {
         newRecord({ corporationID: corp, systemID, status: "queued", source: "build" });
         stats.queued += 1;
       }
+      require("./playerBotFeatureLog").note("sov-hub", "queued-build", `corporation ${corp} for system ${systemID}`);
       return done(`No Sovereignty Hub is for sale; one is on the corporation's build queue for system ${systemID}.`);
     }
     let stationID = 0;
@@ -302,6 +306,7 @@ async function advanceSupply(operation, bot, kit) {
         return { delayMs: 5_000 };
       }
       if (!bought || bought.error || bought.unavailable || Number(bought.bought) < 1) {
+        require("./playerBotFeatureLog").note("sov-hub", "buy-failed", `${bot.characterName} at ${stationID}: ${(bought && bought.error) || "none for sale or not enough ISK"}`, "warn");
         return kit.block(operation, "holding", `Could not buy a Sovereignty Hub at ${stationID}: ${(bought && bought.error) || "none for sale or not enough ISK"}.`);
       }
     }
@@ -310,6 +315,7 @@ async function advanceSupply(operation, bot, kit) {
     newRecord({ corporationID: corp, systemID, status: "ready", itemID: positive(hub.itemID), stationID, ownerID: positive(bot.characterID), source: "market" });
     stats.bought += 1;
     try { dispatch(deps.now(), { force: true }); } catch (_) { /* next pass */ }
+    require("./playerBotFeatureLog").note("sov-hub", "bought", `${bot.characterName} for system ${systemID} at ${stationID}`);
     return done(`Bought a Sovereignty Hub at ${stationID}; a corporation freighter takes it to claimed system ${systemID}.`);
   }
   return kit.block(operation, "blocked", `Unknown Sovereignty Hub stage ${operation.stage}.`);
@@ -496,6 +502,7 @@ async function advanceDelivery(operation, bot, kit) {
     // The launch is only done when the system shows the hub. A refused or
     // pending launch stays this freighter's delivery: the hub is aboard.
     if (!hasHub(systemID)) {
+      require("./playerBotFeatureLog").note("sov-hub", "launch-pending", `system ${systemID}`, "warn");
       return kit.block(operation, "holding", `The Sovereignty Hub launch in ${systemID} was accepted but no hub shows there yet; it is checked again.`);
     }
     close("launched");
@@ -511,6 +518,7 @@ async function advanceDelivery(operation, bot, kit) {
       const step = await kit.travelToStation(operation, bot, home);
       if (step) return step;
     }
+    require("./playerBotFeatureLog").note("sov-hub", "launched", `${bot.characterName} in system ${systemID}`);
     return kit.finish(operation, `Delivered and launched the Sovereignty Hub for ${systemID}.`);
   }
   return kit.block(operation, "blocked", `Unknown hub delivery stage ${operation.stage}.`);
