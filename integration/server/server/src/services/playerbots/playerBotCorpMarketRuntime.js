@@ -28,6 +28,9 @@ const deps = {
   trade: lazy("./playerBotTradeRuntime"),
   inventory: lazy("./playerBotInventoryRuntime"),
   repo: lazy("../../gameStore/tableRepository"),
+  corpWallet: lazy("../corporation/corpWalletState"),
+  wallet: lazy("../account/walletState"),
+  corpEconomy: lazy("./playerBotCorpEconomyRuntime"),
   logger: lazy("../../utils/logger"),
   now: () => Date.now(),
 };
@@ -42,6 +45,16 @@ const MAX_TYPES = 160;
 const RUNGS_PER_ROLE = 4;
 const ROLES = Object.freeze(["mining", "security", "piracy", "trade", "exploration", "sovereignty", "logistics", "salvage"]);
 // Minerals for the corporation's builders, and how many units to stock.
+// Phase 2: restock runs every RESTOCK_MS, a type restocked when under a third
+// of its stock; buy orders for ore and ice at 95% of the hub price, funded by
+// the corporation (at most BID_SHARE of its wallet per run).
+const RESTOCK_MS = 6 * 60 * 60_000;
+const RESTOCK_TYPES = 15;
+const BID_SHARE = 0.05;
+const CORP_RESERVE = 0.2;
+const ORE_BIDS = Object.freeze([[1230, 400_000], [1228, 300_000], [1224, 150_000], [18, 150_000], [1227, 100_000], [20, 80_000], [1226, 50_000],
+  [1231, 40_000], [21, 40_000], [1229, 30_000], [1232, 30_000], [19, 20_000], [1225, 20_000], [1223, 20_000], [22, 20_000], [11396, 5_000],
+  [16262, 3_000], [16264, 3_000], [16265, 3_000], [16263, 3_000]]);
 const MINERALS = Object.freeze([[34, 400_000], [35, 150_000], [36, 40_000], [37, 10_000], [38, 3_000], [39, 1_200], [40, 500], [11399, 100]]);
 
 const positive = (value) => { const n = Math.trunc(Number(value)); return Number.isSafeInteger(n) && n > 0 ? n : 0; };
@@ -156,11 +169,63 @@ function planFor(bot) {
   const corp = positive(bot.corporationID);
   const market = marketFor(corp);
   if (!market) return null;
-  if (load().corps[String(corp)] && load().corps[String(corp)].seededAt) return null;
+  const entry = load().corps[String(corp)];
+  // Opened already: a restock run (phase 2) when it is due.
+  const restock = Boolean(entry && entry.seededAt);
+  if (restock && (!entry.listedAt || deps.now() - Math.max(Number(entry.restockAt) || 0, Number(entry.listedAt) || 0) < RESTOCK_MS)) return null;
   const keeper = keeperOf(corp);
   if (keeper && keeper !== positive(bot.characterID)) return null;
   keepers.set(corp, { characterID: positive(bot.characterID), until: deps.now() + KEEPER_MS });
-  return { kind: "corp-market", stationID: market.stationID };
+  return { kind: "corp-market", stationID: market.stationID, restock };
+}
+
+// What is left on the home market's shelves, per type.
+function onShelf(stationID, typeID) {
+  try {
+    return (deps.economy().listSellOffers(typeID) || []).filter((offer) => positive(offer.stationID) === stationID)
+      .reduce((total, offer) => total + (Number(offer.quantity) || 0), 0);
+  } catch (_) { return 0; }
+}
+
+// The corporation pays the market pilot (the payment is the pilot's debt,
+// repaid from its sales like any corp-funded purchase).
+async function fundFromCorporation(bot, amount, reason) {
+  const corp = positive(bot.corporationID);
+  const id = positive(bot.characterID);
+  if (!corp || !(amount >= 1)) return 0;
+  try {
+    const corpWallet = deps.corpWallet();
+    const balance = Number(corpWallet.getCorporationWalletBalance(corp, 1000)) || 0;
+    const take = Math.round(Math.min(amount, Math.max(0, balance * (1 - CORP_RESERVE))) * 100) / 100;
+    if (!(take >= 1)) return 0;
+    const key = `${corp}:${id}:${deps.now()}`;
+    const debit = typeof corpWallet.adjustCorporationWalletDivisionBalanceAsync === "function"
+      ? await corpWallet.adjustCorporationWalletDivisionBalanceAsync(corp, 1000, -take, { description: reason.slice(0, 100) },
+        { source: "playerbot-corp-market", idempotencyKey: `playerbots.corp-market-corp:${key}` })
+      : corpWallet.adjustCorporationWalletDivisionBalance(corp, 1000, -take, { description: reason.slice(0, 100) });
+    if (!debit || debit.success === false) return 0;
+    const wallet = deps.wallet();
+    const credit = typeof wallet.adjustCharacterBalanceAsync === "function"
+      ? await wallet.adjustCharacterBalanceAsync(id, take, { description: reason.slice(0, 100) },
+        { source: "playerbot-corp-market", idempotencyKey: `playerbots.corp-market:${key}` })
+      : wallet.adjustCharacterBalance(id, take, { description: reason.slice(0, 100) });
+    if (!credit || credit.success === false) return 0;
+    try { deps.corpEconomy().addPilotDebt(corp, id, take, reason); } catch (_) { /* tracking */ }
+    return take;
+  } catch (_) { return 0; }
+}
+
+function hubPrice(typeID) {
+  try { return Number(deps.outfit().priceOf(typeID)) || 0; } catch (_) { return 0; }
+}
+
+// The home market's buy orders take this pilot's goods: its station, or 0.
+function buysAt(bot, typeIDs = []) {
+  const stationID = stationFor(bot);
+  if (!stationID) return 0;
+  const entry = load().corps[String(positive(bot.corporationID))] || {};
+  const bids = entry.bids || {};
+  return (Array.isArray(typeIDs) ? typeIDs : []).some((typeID) => bids[String(positive(typeID))]) ? stationID : 0;
 }
 
 // Stages: to-home, seed, list. kit: travelToStation, record, save, block, finish.
@@ -203,6 +268,106 @@ async function advance(operation, bot, kit) {
     kit.save(operation);
     return { delayMs: 2_000 };
   }
+  // Phase 2, a restock run: what is short, bought at the pilot's hub with
+  // the corporation's money, flown home and listed.
+  if (operation.stage === "check") {
+    const short = [];
+    let volume = 0;
+    let cost = 0;
+    let free = Infinity;
+    try { free = Number(kit.inventory.getCargoBayFree(bot)); } catch (_) { free = Infinity; }
+    if (!(free > 0)) free = Infinity;
+    const stock = new Map(stockList(corp));
+    for (const typeID of (entry.types || []).map(positive)) {
+      if (short.length >= RESTOCK_TYPES) break;
+      const target = stock.get(typeID) || 0;
+      if (!target || MINERALS.some(([id]) => id === typeID)) continue;
+      const left = onShelf(stationID, typeID);
+      if (left >= target / 3) continue;
+      const quantity = target - left;
+      let unit = 0;
+      try { unit = Number(kit.inventory.getUnitVolume({ typeID })) || 0; } catch (_) { unit = 0; }
+      if (volume + unit * quantity > free) continue;
+      volume += unit * quantity;
+      cost += hubPrice(typeID) * quantity;
+      short.push({ typeID, quantity });
+    }
+    operation.restockList = short;
+    if (!short.length) { operation.stage = "bids"; kit.save(operation); return { delayMs: 2_000 }; }
+    const funded = await fundFromCorporation(bot, cost * 1.1, "Corporation market restock");
+    if (!(funded > 0)) { operation.stage = "bids"; kit.record(operation, "The corporation cannot pay for a restock right now."); kit.save(operation); return { delayMs: 2_000 }; }
+    operation.spent = Number(operation.spent) || 0;
+    operation.maxSpend = operation.spent + funded;
+    operation.hubStationID = positive(deps.economy().getHubStationIDForBot(bot));
+    operation.stage = "to-hub";
+    kit.record(operation, `Restocking ${short.length} kind(s) of goods for the corporation market (the corporation put in ${Math.round(funded).toLocaleString("en-US")} ISK).`);
+    kit.save(operation);
+    return { delayMs: 2_000 };
+  }
+  if (operation.stage === "to-hub") {
+    const step = await kit.travelToStation(operation, bot, positive(operation.hubStationID));
+    if (step) return step;
+    operation.stage = "buy";
+    kit.save(operation);
+    return { delayMs: 2_000 };
+  }
+  if (operation.stage === "buy") {
+    const next = (operation.restockList || []).shift();
+    if (next) {
+      try {
+        const bought = await kit.buyMarketUnits(operation, bot, next.typeID, next.quantity, positive(operation.hubStationID));
+        if (bought && bought.bought > 0) {
+          for (const stack of kit.inventory.listHangar(bot, positive(operation.hubStationID), next.typeID)) kit.inventory.loadToCargo(bot, stack.itemID);
+        }
+      } catch (_) { /* that item is skipped this run */ }
+      kit.save(operation);
+      return { delayMs: 3_000 };
+    }
+    operation.stage = "home";
+    kit.save(operation);
+    return { delayMs: 2_000 };
+  }
+  if (operation.stage === "home") {
+    const step = await kit.travelToStation(operation, bot, stationID);
+    if (step) return step;
+    try { kit.inventory.unloadCargo(bot); } catch (_) { /* listed from the hangar */ }
+    operation.stage = "list";
+    operation.listed = 0;
+    operation.afterList = "bids";
+    kit.save(operation);
+    return { delayMs: 2_000 };
+  }
+  if (operation.stage === "bids") {
+    const step = await kit.travelToStation(operation, bot, stationID);
+    if (step) return step;
+    entry.bids ||= {};
+    const wanted = ORE_BIDS.filter(([typeID]) => !entry.bids[String(typeID)]).slice(0, 8);
+    let budget = 0;
+    try { budget = (Number(deps.corpWallet().getCorporationWalletBalance(corp, 1000)) || 0) * BID_SHARE; } catch (_) { budget = 0; }
+    const plan = [];
+    let total = 0;
+    for (const [typeID, quantity] of wanted) {
+      const price = Math.round(hubPrice(typeID) * 0.95 * 100) / 100;
+      if (!(price > 0)) continue;
+      const units = Math.min(quantity, Math.floor((budget - total) / price));
+      if (units < 100) continue;
+      plan.push({ typeID, units, price });
+      total += units * price;
+    }
+    const funded = plan.length ? await fundFromCorporation(bot, total, "Corporation market buy orders") : 0;
+    let placed = 0;
+    if (funded >= total * 0.99) {
+      for (const bid of plan) {
+        try {
+          const result = await deps.trade().placeBuyOrder(bot.characterName, bid.typeID, bid.units, bid.price, 30);
+          if (result && result.success) { entry.bids[String(bid.typeID)] = deps.now(); placed += 1; }
+        } catch (_) { /* placed next run */ }
+      }
+    }
+    entry.restockAt = deps.now();
+    save();
+    return done(`Corporation market at ${stationID}: ${operation.listed || 0} sell order(s) listed${placed ? `, ${placed} buy order(s) for ore and ice` : ""}.`);
+  }
   if (operation.stage === "list") {
     const types = new Set((entry.types || []).map(positive));
     let stacks = [];
@@ -222,6 +387,12 @@ async function advance(operation, bot, kit) {
     entry.listedAt = deps.now();
     entry.orders = (Number(entry.orders) || 0) + operation.listed;
     save();
+    if (operation.afterList === "bids" || !entry.bids) {
+      operation.stage = "bids";
+      operation.afterList = "done-bids";
+      kit.save(operation);
+      return { delayMs: 2_000 };
+    }
     return done(`The corporation market at ${stationID} is open: ${operation.listed} sell order(s) at the hub price plus ${Math.round(Math.min(15, 5 + 0.5 * market.jumps))}%.`);
   }
   return done("Corporation market work finished.");
@@ -232,4 +403,4 @@ function summary() {
   return Object.entries(all.corps).map(([corporationID, entry]) => ({ corporationID: Number(corporationID), ...entry, types: (entry.types || []).length }));
 }
 
-module.exports = { enabled, marketFor, stationFor, stocks, planFor, advance, summary, _testing: { deps, stockList, askPrice, reset() { state = null; repository = null; eligibleCache.clear(); keepers.clear(); } } };
+module.exports = { enabled, marketFor, stationFor, stocks, buysAt, planFor, advance, summary, _testing: { deps, stockList, askPrice, reset() { state = null; repository = null; eligibleCache.clear(); keepers.clear(); } } };

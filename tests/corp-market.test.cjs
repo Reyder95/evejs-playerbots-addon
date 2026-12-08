@@ -17,6 +17,7 @@ function setup({ security = 0.2, jumps = 3 } = {}) {
   d.home = () => ({ jumpsBetween: () => jumps });
   d.outfit = () => ({ priceOf: () => 1000 });
   d.repo = () => ({ createTableRepository: () => ({ read: () => ({ success: false }), write: () => {} }) });
+  d.corpWallet = () => ({ getCorporationWalletBalance: () => 0 });
   market._testing.reset();
 }
 
@@ -32,7 +33,7 @@ test("a low-sec or far-off corporation gets a market; a high-sec one near a hub 
 test("one trader opens it; pilots buy at home only once it is listed; prices carry the distance markup", () => {
   setup({ security: 0.2, jumps: 10 });
   const plan = market.planFor({ characterID: 1, corporationID: 10 });
-  assert.deepEqual(plan, { kind: "corp-market", stationID: 60000001 });
+  assert.deepEqual(plan, { kind: "corp-market", stationID: 60000001, restock: false });
   assert.equal(market.planFor({ characterID: 2, corporationID: 10 }), null, "one market pilot per corporation");
   assert.equal(market.stocks({ characterID: 3, corporationID: 10 }, [{ typeID: 34, quantity: 1 }]), 0, "not open yet");
   assert.equal(market._testing.askPrice(34, 10), 1100);
@@ -57,7 +58,42 @@ test("the market pilot flies home, takes the one-time stock and lists it", async
   assert.ok(granted.includes(587) && granted.includes(34), "ladder goods and minerals");
   let out = await market.advance(operation, bot, kit);
   while (out && out.delayMs) out = await market.advance(operation, bot, kit);
-  assert.match(out.finished, /market at 60000001 is open/);
+  assert.match(out.finished, /Corporation market at 60000001: \d+ sell order/);
   assert.equal(listed.length, granted.length);
   assert.equal(market.stocks({ characterID: 3, corporationID: 10 }, [{ typeID: 34, quantity: 1 }]), 60000001, "pilots buy at home now");
+});
+
+test("a restock run is due after six hours; short goods are bought at the hub with corporation money; ore buy orders follow", async () => {
+  setup({ security: 0.2, jumps: 10 });
+  const d = market._testing.deps;
+  let now = 1_000_000;
+  d.now = () => now;
+  const stock = [];
+  d.operations = () => ({ roleLadder: () => [{ hullTypeID: 587 }], getUpgradePackageNeeds: () => [{ typeID: 3082, quantity: 2 }] });
+  d.itemStore = () => ({ ITEM_FLAGS: { HANGAR: 4 }, grantItemsToOwnerLocation: (o, s2, f, rows) => { stock.push(rows[0].itemType); return { success: true }; } });
+  d.inventory = () => ({ listHangar: () => [] });
+  d.trade = () => ({ listSellOrder: async () => ({ success: true }), placeBuyOrder: async () => ({ success: true }) });
+  d.economy = () => ({ REGIONAL_HUB_STATION_IDS: { 1: 60003760 }, findSellStationsForPackage: () => [], listSellOffers: () => [], getHubStationIDForBot: () => 60003760 });
+  const credited = [];
+  d.corpWallet = () => ({ getCorporationWalletBalance: () => 10_000_000_000, adjustCorporationWalletDivisionBalance: () => ({ success: true }) });
+  d.wallet = () => ({ adjustCharacterBalance: (id, amount) => { credited.push(amount); return { success: true }; } });
+  d.corpEconomy = () => ({ addPilotDebt() {} });
+  const kit = { inventory: { getCargoBayFree: () => 1e9, getUnitVolume: () => 5, listHangar: () => [], loadToCargo() {}, unloadCargo() {} },
+    travelToStation: async () => null, buyMarketUnits: async () => ({ bought: 6 }), save() {}, record() {}, finish: (op, m) => ({ finished: m }) };
+  const bot = { characterID: 1, characterName: "Ana", corporationID: 10 };
+  const open = { stage: "to-home", corporationID: 10 };
+  let out = await market.advance(open, bot, kit);
+  while (out && out.delayMs) out = await market.advance(open, bot, kit);
+  assert.match(out.finished, /buy order\(s\) for ore and ice/);
+  assert.equal(market.planFor(bot), null, "no restock before six hours");
+  now += 7 * 60 * 60_000;
+  const plan = market.planFor(bot);
+  assert.equal(plan.restock, true);
+  const run = { stage: "check", corporationID: 10 };
+  out = await market.advance(run, bot, kit);
+  assert.equal(run.stage, "to-hub");
+  assert.ok(credited.length >= 2, "the corporation paid for the restock");
+  while (out && out.delayMs) out = await market.advance(run, bot, kit);
+  assert.match(out.finished, /Corporation market at 60000001/);
+  assert.equal(market.buysAt(bot, [1230]), 60000001, "miners sell Veldspar at home");
 });

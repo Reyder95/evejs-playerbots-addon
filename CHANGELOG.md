@@ -56,6 +56,12 @@ the Windows launcher package adds a fourth number for its own releases.
   and lists it at the hub price plus 5% and half a percent a jump (15% at
   most). Its pilots buy upgrades and industry materials there before flying
   to a hub. `EVEJS_PLAYER_BOTS_CORP_MARKETS=0` turns it off.
+- **Corporation markets (phase 2): restocking and buy orders.** Every six
+  hours a trader checks the shelves; goods down to a third of their stock are
+  bought at the trader's hub with the corporation's money, flown home and
+  listed again. The market also posts buy orders for ore and ice at 95% of the
+  hub price (up to 5% of the corporation's wallet a run), and pilots with goods
+  it buys sell them at home instead of flying to a hub.
 - **Fixed: every idle sovereignty pilot set off to buy a Sovereignty Hub**
   (69 at once in one corporation). Two pilots per corporation buy hubs, each
   for a different system; the rest stand down.

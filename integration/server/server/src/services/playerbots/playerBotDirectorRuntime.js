@@ -3363,7 +3363,7 @@ async function runDirectorInternal(bots = [], options = {}) {
       : assignment.kind === "sov-hub"
       ? operationRuntime.startSovHub(bot.characterName, assignment.systemID)
       : assignment.kind === "corp-market"
-      ? operationRuntime.startCorpMarket(bot.characterName, assignment.stationID)
+      ? operationRuntime.startCorpMarket(bot.characterName, assignment.stationID, { restock: assignment.restock === true })
       : assignment.kind === "relocate" && gmRelocate(bot, assignment.stationID)
       ? { success: true, message: `GM assistance moved ${bot.characterName} to station ${assignment.stationID} out of a crowded system.` }
       : assignment.kind === "relocate"

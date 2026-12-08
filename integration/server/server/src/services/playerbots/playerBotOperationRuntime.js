@@ -4791,6 +4791,21 @@ function startSavedFitting(botQuery, fittingID, requesterSession, requestedMaxSp
 // Sell eligible mined, manufactured, and planetary goods through the market.
 async function advanceSell(operation, bot) {
   if (operation.optimizeMarketDestination === undefined) operation.optimizeMarketDestination = true;
+  // Goods the corporation's own market buys go there, not on a long sale
+  // route (corporation markets, phase 2).
+  if (!operation.homeMarketChecked && operation.kind === "sell" && operation.stage === "sell") {
+    operation.homeMarketChecked = true;
+    try {
+      const origin = Number(operation.originStationID || operation.marketStationID) || 0;
+      const typeIDs = [...getInventory().listHangar(bot, origin), ...getInventory().listCargo(bot)].map((stack) => Number(stack.typeID));
+      const home = require("./playerBotCorpMarketRuntime").buysAt(bot, typeIDs);
+      if (home && home !== Number(operation.marketStationID)) {
+        operation.marketStationID = home;
+        operation.optimizeMarketDestination = false;
+        record(operation, `The corporation market at ${home} buys these goods; selling there.`);
+      }
+    } catch (_) { /* the usual market */ }
+  }
   if (operation.stage === "sale-route") return advanceRegionalSaleRoute(operation, bot);
   if (operation.stage === "sell" && operation.originStationID && operation.originStationID !== operation.marketStationID) {
     const step = await travelToStation(operation, bot, operation.originStationID);
@@ -6432,7 +6447,9 @@ const HANDLERS = {
   // A far-off corporation's market at its headquarters station
   // (playerBotCorpMarketRuntime).
   "corp-market": (operation, bot) => require("./playerBotCorpMarketRuntime").advance(operation, bot, {
+    inventory: getInventory(),
     travelToStation: (current, actor, stationID) => travelToStation(current, actor, stationID),
+    buyMarketUnits: (current, actor, typeID, quantity, stationID) => buyUnits(current, actor, typeID, quantity, stationID),
     record,
     save: saveOperation,
     block,
@@ -7031,13 +7048,14 @@ function startCapital(botQuery, systemID, purpose, capitalKind) {
 
 // A trade pilot opens its far-off corporation's market at home
 // (playerBotCorpMarketRuntime).
-function startCorpMarket(botQuery, stationID) {
+function startCorpMarket(botQuery, stationID, options = {}) {
   const bot = getPlayerBots().resolveBot(botQuery);
   const refusal = assertCanStart(bot);
   if (refusal) return { success: false, message: refusal };
-  const operation = baseOperation("corp-market", bot, { stage: "to-home", marketStationID: normalizePositiveInteger(stationID),
+  const restock = options.restock === true;
+  const operation = baseOperation("corp-market", bot, { stage: restock ? "check" : "to-home", marketStationID: normalizePositiveInteger(stationID),
     corporationID: Number(bot.corporationID) || 0, autonomous: true });
-  record(operation, `Opening the corporation's market at ${stationID}.`);
+  record(operation, restock ? `Restocking the corporation's market at ${stationID}.` : `Opening the corporation's market at ${stationID}.`);
   saveOperation(operation);
   return { success: true, operation, message: `${bot.characterName} is opening the corporation market at ${stationID}.` };
 }
