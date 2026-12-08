@@ -263,3 +263,81 @@ test("PlayerbotsLogs.bat also saves a day of feature lines and summaries, and th
   assert.match(bat, /\/c:"Space tick held"/);
   assert.ok(!/[^\r]\n/.test(bat), "CRLF line endings");
 });
+
+test("an idle pilot says what its own job is waiting for instead of the generic no-work line", () => {
+  const text = read(path.join(playerbots, "playerBotDirectorRuntime.js"));
+  assert.match(text, /const noJobReasons = new Map\(\);/);
+  assert.match(text, /allowTerritorialMining: true,\n      noJobReasons,\n    \}\);/);
+  assert.match(text, /if \(options\.noJobReasons\) options\.noJobReasons\.set\(id, reason\);/);
+  assert.match(text, /\? `No work: \$\{why\}; looking again shortly\.`/);
+  assert.match(text, /note\(`waiting at headquarters for a combat ship\$\{short\}`\);/);
+});
+
+test("a module an earlier attempt fitted in a moved-to slot counts instead of needing a second copy", () => {
+  const text = read(path.join(playerbots, "playerBotOperationRuntime.js"));
+  assert.match(text, /const spare = fitted\.find\(\(item\) => Number\(item\.typeID\) === typeID && !claimedFit\.has\(Number\(item\.itemID\)\) &&\n          !plannedKeys\.has\(`\$\{typeID\}:\$\{Number\(item\.flagID\)\}`\)\);/);
+});
+
+test("a pilot's yes on a ship stands without rebuilding its skill map; a no is re-read after ten minutes or when asked fresh", () => {
+  const text = read(path.join(playerbots, "playerBotOperationRuntime.js"));
+  const start = text.indexOf("const rungUseCache = new WeakMap();");
+  const end = text.indexOf("// Picking a ship (Luna, 2026-12-07)");
+  let mapReads = 0;
+  let canFly = false;
+  const context = {
+    WeakMap, Map, Number, Date,
+    require: (name) => name === "../skills/skillState"
+      ? { getCachedCharacterSkillMap: () => { mapReads += 1; return new Map(); } }
+      : { skillPrint: () => (canFly ? "trained" : "untrained") },
+    fitDoctrines: () => null,
+    hasSkills: () => canFly,
+    requiredSkillsForType: () => [],
+    fitsResources: () => true,
+  };
+  vm.runInNewContext(`${text.slice(start, end)}\nthis.can = canUseRung;`, context);
+  const bot = { characterID: 7 };
+  const rung = { hullTypeID: 597, moduleTypeIDs: [] };
+  assert.equal(context.can(bot, rung, { now: 0 }), false);
+  assert.equal(context.can(bot, rung, { now: 5 * 60_000 }), false, "a no is trusted for a while");
+  assert.equal(mapReads, 1);
+  canFly = true;
+  assert.equal(context.can(bot, rung, { now: 6 * 60_000, fresh: true }), true, "fresh reads the map");
+  assert.equal(context.can(bot, rung, { now: 7 * 60_000 }), true);
+  assert.equal(context.can(bot, rung, { now: 900 * 60_000 }), true, "a yes stands");
+  assert.equal(mapReads, 2);
+  const readiness = read(path.join(playerbots, "playerBotShipReadinessRuntime.js"));
+  assert.match(readiness, /canUseRung\(bot, rung, \{ fresh: true \}\)/);
+  assert.equal((text.match(/!canUseRung\(bot, operation, \{ fresh: true \}\)/g) || []).length, 2);
+});
+
+test("a hangar with no ship that passes the fit check is not boarded through again until it changes", () => {
+  const text = read(path.join(playerbots, "playerBotOperationRuntime.js"));
+  const start = text.indexOf("const HANGAR_BOARD_RETRY_MS");
+  const end = text.indexOf("// Preserve a usable mining ship when an older upgrade lacks required skills.");
+  let boards = 0;
+  const hangar = [{ itemID: 11, typeID: 597, singleton: 1 }, { itemID: 12, typeID: 598, singleton: 1 }];
+  const context = {
+    Map, Number, String,
+    require: (name) => name === "../inventory/itemStore"
+      ? { listCharacterItems: () => [{ flagID: 27 }], findItemById: () => ({ itemID: 99 }) }
+      : name === "../inventory/itemTypeRegistry" ? { resolveItemByTypeID: () => ({ categoryID: 6 }) }
+      : { hullSize: () => 1, info() {} },
+    normalizePositiveInteger: (value) => Math.trunc(Number(value) || 0) > 0 ? Math.trunc(Number(value)) : 0,
+    getCharacterRecord: () => ({ shipID: 99 }),
+    getInventory: () => ({ listHangar: () => hangar }),
+    styleAllowsHull: () => true,
+    boardShip: () => { boards += 1; return { shipID: 1 }; },
+    hasRoleShipFit: () => false,
+    Math,
+  };
+  vm.runInNewContext(`${text.slice(start, end)}\nthis.board = boardHangarCombatShip;`, context);
+  const bot = { characterID: 5, characterName: "P" };
+  assert.equal(context.board(bot, "security", 60000001, 0), 0);
+  const first = boards;
+  assert.ok(first >= 2);
+  assert.equal(context.board(bot, "security", 60000001, 10 * 60_000), 0);
+  assert.equal(boards, first, "not again within 30 minutes with the same ships");
+  hangar.push({ itemID: 13, typeID: 599, singleton: 1 });
+  context.board(bot, "security", 60000001, 11 * 60_000);
+  assert.ok(boards > first, "a new ship in the hangar is tried");
+});

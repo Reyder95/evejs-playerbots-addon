@@ -25,6 +25,18 @@ the Windows launcher package adds a fourth number for its own releases.
 - **Bot steps are not run twice when the server is busy.** A step now holds
   its place for two minutes instead of 30 seconds, so a slow moment doesn't
   hand the same step out again. Setting: `EVEJS_SCHEDULER_LEASE_MS`.
+- **Much less garbage for the server to clean up.** Checking whether a pilot
+  can fly a ship used to rebuild its whole skill list every time anyone in New
+  Eden finished a skill, and pilots without a combat ship swapped through the
+  ships in their hangar on every check. Overnight that left the game thread
+  spending half its time cleaning up memory. A "yes" is now remembered, a
+  "no" is checked again after ten minutes, and a hangar that had no suitable
+  ship is only tried again when its ships change.
+- **Idle pilots say what they are waiting for.** Instead of "No work in any
+  of its corporation's priorities", a combat pilot without a ship now says how
+  much ISK it has toward which ship.
+- **Fixed:** a ship upgrade asked for a second copy of a module that an
+  earlier try had already fitted in another slot.
 - **Lighter saves.** A change to one pilot's agent missions saves that pilot,
   not every mission pilot.
 - **Memory relief backs off.** When dropping caches doesn't bring memory down,

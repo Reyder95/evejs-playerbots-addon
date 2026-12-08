@@ -251,7 +251,8 @@ async function prepare(bot, rung, options = {}) {
   const skills = await prepareSkills(bot, rung);
   const implants = await prepareImplants(bot, rung, options.stationID);
   let ready = true;
-  try { ready = deps.operations().canUseRung(bot, rung) === true; } catch (_) { ready = fitsNow(bot, rung); }
+  // Fresh: the skills and implants were just granted.
+  try { ready = deps.operations().canUseRung(bot, rung, { fresh: true }) === true; } catch (_) { ready = fitsNow(bot, rung); }
   if (!ready) giveUp(bot, rung.hullTypeID);
   return { ready, levels: skills.levels, injectors: skills.injectors, paid: skills.paid, implants, why: ready ? "" : "the fit still does not fit its CPU or powergrid" };
 }

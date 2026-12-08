@@ -2706,9 +2706,22 @@ function listShipLadderItemDemand() {
 // 5 GB of garbage an hour. It keeps a fingerprint of the pilot's skills, not
 // the skill map: the game replaces every pilot's map whenever anyone's skills
 // change, and holding the old maps kept them all alive.
-const rungUseCache = new WeakMap(); // rung -> Map(characterID -> { print, ok })
-function canUseRung(bot, rung) {
+const rungUseCache = new WeakMap(); // rung -> Map(characterID -> { print, ok, at })
+// The game's skill-map cache is keyed by one global version: any pilot's
+// trained skill rebuilds every pilot's map, so reading a map just to check
+// the fingerprint rebuilt a quarter MB per pilot per check (2026-12-08: 1.9 GB
+// held and garbage collection 50-68% of the game thread). Skills only grow, so
+// a "yes" stands; a "no" is trusted for RUNG_NO_RECHECK_MS before the map is
+// read again (a pilot that just trained in waits at most that long). Checks
+// right after skills were granted (ship readiness, an upgrade's own stage
+// checks) pass { fresh: true } and always read the map.
+const RUNG_NO_RECHECK_MS = 10 * 60_000;
+function canUseRung(bot, rung, options = {}) {
   const id = Number(bot && bot.characterID) || 0;
+  const now = Number(options && options.now) || Date.now();
+  const known = rung && typeof rung === "object" ? rungUseCache.get(rung) : null;
+  const seen = !(options && options.fresh === true) && known && known.get(id);
+  if (seen && (seen.ok === true || now - (Number(seen.at) || 0) < RUNG_NO_RECHECK_MS)) return seen.ok;
   let print = null;
   try {
     const skillState = require("../skills/skillState");
@@ -2725,7 +2738,7 @@ function canUseRung(bot, rung) {
     let rows = perRung;
     if (!rows) { rows = new Map(); rungUseCache.set(rung, rows); }
     if (rows.size > 8_000) rows.clear();
-    rows.set(id, { print, ok });
+    rows.set(id, { print, ok, at: now });
   }
   return ok;
 }
@@ -3730,9 +3743,15 @@ function boardShip(bot, hullItem) {
 // shuttle or capsule never counts). Each tried ship is checked with the
 // role's fit check; a ship that fails it is left and the pilot returns to the
 // one it was in. Returns the boarded ship's item ID, or 0.
-function boardHangarCombatShip(bot, role, stationID) {
+// A pilot whose hangar held no ship that passed the fit check is not tried
+// again (each try boards up to four ships and back) until its hangar's ships
+// change or HANGAR_BOARD_RETRY_MS passes.
+const HANGAR_BOARD_RETRY_MS = 30 * 60_000;
+const hangarBoardMisses = new Map(); // characterID -> { key, at }
+function boardHangarCombatShip(bot, role, stationID, now = Date.now()) {
   const station = normalizePositiveInteger(stationID);
   if (!bot || !station) return 0;
+  const missKey = (ships) => `${role}:${station}:${ships.map((item) => Number(item.itemID)).sort((a, b) => a - b).join(",")}`;
   const itemStore = require("../inventory/itemStore");
   const registry = require("../inventory/itemTypeRegistry");
   const jobHull = require("./playerBotJobHullRuntime");
@@ -3750,6 +3769,11 @@ function boardHangarCombatShip(bot, role, stationID) {
       .some((part) => Number(part.flagID) >= 27 && Number(part.flagID) <= 34))
     .sort((a, b) => b.size - a.size || Number(b.item.itemID) - Number(a.item.itemID))
     .slice(0, 4);
+  if (!candidates.length) return 0;
+  const id = normalizePositiveInteger(bot.characterID);
+  const key = missKey(candidates.map(({ item }) => item));
+  const miss = hangarBoardMisses.get(id);
+  if (miss && miss.key === key && now - miss.at < HANGAR_BOARD_RETRY_MS) return 0;
   for (const { item } of candidates) {
     const result = boardShip(bot, item);
     if (!result || result.error) continue;
@@ -3760,6 +3784,8 @@ function boardHangarCombatShip(bot, role, stationID) {
     const back = previousID ? itemStore.findItemById(previousID) : null;
     if (back) boardShip(bot, back);
   }
+  if (hangarBoardMisses.size > 20_000) hangarBoardMisses.clear();
+  hangarBoardMisses.set(id, { key, at: now });
   return 0;
 }
 
@@ -3986,7 +4012,7 @@ async function advanceUpgrade(operation, bot) {
   // Before anything is bought or boarded, the pilot is made able to fly the
   // fit: skills (injectors, else free), then fitting implants; failing that,
   // the best ship for its job it can fly (playerBotShipReadinessRuntime).
-  if (["buy", "board", "fit", "fetch-parts"].includes(operation.stage) && !canUseRung(bot, operation) &&
+  if (["buy", "board", "fit", "fetch-parts"].includes(operation.stage) && !canUseRung(bot, operation, { fresh: true }) &&
       typeof readinessOn === "function" && readinessOn() && !operation.readinessTried) {
     operation.readinessTried = true;
     const readiness = require("./playerBotShipReadinessRuntime");
@@ -4009,7 +4035,7 @@ async function advanceUpgrade(operation, bot) {
       return outcome;
     }
   }
-  if (["buy", "board", "fit", "fetch-parts"].includes(operation.stage) && !canUseRung(bot, operation)) {
+  if (["buy", "board", "fit", "fetch-parts"].includes(operation.stage) && !canUseRung(bot, operation, { fresh: true })) {
     return operation.kind === "fit"
       ? await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", `Required skills are missing to fly or fit the saved ${operation.name} fitting; the bot keeps its previous ship.`)
       : deferUpgradeForSkills(operation, bot);
@@ -4307,6 +4333,11 @@ async function advanceUpgrade(operation, bot) {
     // is left out when there is none (the final check follows these).
     const placedFlag = new Map();
     const leftOut = new Set();
+    // Modules an earlier attempt already fitted in a moved-to slot count for
+    // their saved slot instead of needing a second copy from the hangar.
+    const plannedKeys = new Set((Array.isArray(operation.fitSlotPlan) ? operation.fitSlotPlan : [])
+      .map((entry) => `${Number(entry.typeID)}:${Number(entry.flagID)}`));
+    const claimedFit = new Set();
     const plannedSlots = Array.isArray(operation.fitSlotPlan)
       ? [...operation.fitSlotPlan].sort((left, right) =>
         Number(right.family === "subsystem") - Number(left.family === "subsystem"))
@@ -4331,7 +4362,16 @@ async function advanceUpgrade(operation, bot) {
       let flag = plannedSlots ? Number(planned.flagID) : free;
       // A saved slot that is taken or not on this hull: any free slot of the
       // same kind, as a pilot would.
-      if (plannedSlots && (!candidates.includes(flag) || occupied.has(flag))) flag = free;
+      if (plannedSlots && (!candidates.includes(flag) || occupied.has(flag))) {
+        const spare = fitted.find((item) => Number(item.typeID) === typeID && !claimedFit.has(Number(item.itemID)) &&
+          !plannedKeys.has(`${typeID}:${Number(item.flagID)}`));
+        if (spare) {
+          claimedFit.add(Number(spare.itemID));
+          placedFlag.set(planned, Number(spare.flagID));
+          continue;
+        }
+        flag = free;
+      }
       if (!Number.isSafeInteger(flag) || flag <= 0) {
         // More modules than the hull has slots (a fit written for another
         // hull or a slot layout change): the extra module stays in the

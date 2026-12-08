@@ -1637,7 +1637,12 @@ function corpHeadquartersStation(bot) {
 // for it, the pilot waits docked at headquarters.
 function chooseRearmAssignment(bot, role, operationRuntime, options = {}, upgrade = null) {
   const id = Number(bot.characterID) || 0;
-  const note = (reason) => { try { if (options.skipReasons) options.skipReasons.set(id, reason); } catch (_) { /* reason only */ } };
+  const note = (reason) => {
+    try {
+      if (options.skipReasons) options.skipReasons.set(id, reason);
+      if (options.noJobReasons) options.noJobReasons.set(id, reason);
+    } catch (_) { /* reason only */ }
+  };
   const character = readSharedCharacterRecord(id) || {};
   const headquarters = corpHeadquartersStation(bot);
   const dockedAt = Number(character.stationID || character.structureID) || 0;
@@ -1661,15 +1666,18 @@ function chooseRearmAssignment(bot, role, operationRuntime, options = {}, upgrad
     }
   } catch (_) { /* bought instead */ }
   const rung = upgrade || operationRuntime.nextShipUpgrade(bot, role);
+  let short = "";
   if (rung && !upgradeCoolingDown(peekDirectorOperation(operationRuntime, id))) {
     const balance = Number(getCharacterWallet(id)?.balance) || 0;
     const allowance = typeof operationRuntime.corpShipAllowance === "function" ? Number(operationRuntime.corpShipAllowance(bot)) || 0 : 0;
-    if (balance + allowance >= getDirectorUpgradeMinBalance(operationRuntime, bot, rung)) {
+    const needed = getDirectorUpgradeMinBalance(operationRuntime, bot, rung);
+    if (balance + allowance >= needed) {
       return { kind: "upgrade", role, rung, marketStationID: typeof operationRuntime.findUpgradeMarketStation === "function"
         ? operationRuntime.findUpgradeMarketStation(bot, rung) : hubStationFor(bot) };
     }
-  }
-  note("waiting at headquarters for a combat ship");
+    short = ` (${Math.round(balance + allowance).toLocaleString("en-US")} of ${Math.round(Number(needed) || 0).toLocaleString("en-US")} ISK for a ${rung.name || "combat ship"})`;
+  } else if (!rung) short = " (no ship on its ladder it can fly)";
+  note(`waiting at headquarters for a combat ship${short}`);
   return null;
 }
 
@@ -2057,7 +2065,11 @@ function chooseAssignment(bot, options = {}) {
     }
     // Sovereignty pilots only deploy sovereignty hubs and run entosis links.
     if (fighterOnly(bot)) {
-      try { if (options.skipReasons) options.skipReasons.set(Number(bot.characterID), objective ? "waiting for a sovereignty ship" : "no sovereignty objective"); } catch (_) { /* reason only */ }
+      try {
+        const why = objective ? "waiting for a sovereignty ship" : "no sovereignty objective";
+        if (options.skipReasons) options.skipReasons.set(Number(bot.characterID), why);
+        if (options.noJobReasons) options.noJobReasons.set(Number(bot.characterID), why);
+      } catch (_) { /* reason only */ }
       return null;
     }
   }
@@ -2860,6 +2872,10 @@ async function runDirectorInternal(bots = [], options = {}) {
   const maxAttemptsPerPass = Number(options.maxAttempts) || MAX_DIRECTOR_ASSIGNMENT_ATTEMPTS_PER_PASS;
   // Why a planned bot got nothing, for the director process's dashboard.
   const skipped = (bot, why) => { if (options.skipReasons) options.skipReasons.set(Number(bot.characterID), why); };
+  // Why a pilot's own job had nothing (no combat ship and no money for one,
+  // no sovereignty objective), shown instead of the generic "No work" line so
+  // the dashboard says what the idle pilots are waiting for.
+  const noJobReasons = new Map();
   const maxCapacityRelocations = getMaxConcurrentCapacityRelocations();
   // Systems where crowding counts (a player in them or next door); null when
   // every pilot is real (sight off).
@@ -3056,6 +3072,7 @@ async function runDirectorInternal(bots = [], options = {}) {
       prioritizeCorporationStructure: headquartersWorkCanStart && !structureRuntime.isMissingCorporationHeadquarters?.(bot),
       skipColony: hasReviewCycleLock || !canResumeColonySetup(activeColonySetups),
       allowTerritorialMining: true,
+      noJobReasons,
     });
     if (!assignment && options.fallback === true && !humanControlled) assignment = chooseFallbackAssignment(bot, operationRuntime);
     if (!assignment && options.fallback === true && !humanControlled && !hasReviewCycleLock) {
@@ -3253,8 +3270,11 @@ async function runDirectorInternal(bots = [], options = {}) {
       } else if (!assignment) {
         const entry = { ...getBotDirectorAssignment(bot.characterID) };
         entry.noWorkUntil = now + noWorkRecheckMs();
-        entry.lastMessage = "No work in any of its corporation's priorities right now; looking again shortly.";
-        noteFallback(`no-job:${String(bot.specialty || "other")}`, false);
+        const why = noJobReasons.get(Number(bot.characterID));
+        entry.lastMessage = why
+          ? `No work: ${why}; looking again shortly.`
+          : "No work in any of its corporation's priorities right now; looking again shortly.";
+        noteFallback(`no-job:${String(bot.specialty || "other")}${why ? `:${why.replace(/ \(.*\)$/, "")}` : ""}`, false);
         saveBotDirectorAssignment(bot.characterID, entry);
       } else skipped(bot, "crowded system, no station with room nearby");
       continue;
