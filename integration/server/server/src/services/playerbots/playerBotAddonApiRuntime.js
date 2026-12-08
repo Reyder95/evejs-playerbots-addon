@@ -381,6 +381,28 @@ function createPlayerBotAddonApiRuntime(options = {}) {
       sendJson(response, 200, await require("./playerBotProcessTreeRuntime").build());
       return;
     }
+    if (request.method === "GET" && url.pathname === "/v1/dashboard/projects") {
+      const coordinator = require("./playerBotCoordinatorProcessRuntime").status();
+      let projects = [];
+      try { projects = require("./playerBotProjectStore").list(); } catch (_) { projects = []; }
+      // Names, not IDs; every project is shown to Luna, private ones marked.
+      const corpName = (id) => {
+        try { const record = require("../corporation/corporationState").getCorporationRecord(Number(id)) || {}; return String(record.corporationName || record.name || ""); } catch (_) { return ""; }
+      };
+      const allianceName = (id) => {
+        try {
+          const corporations = require("../corporation/corporationState");
+          const record = typeof corporations.getAllianceRecord === "function" ? corporations.getAllianceRecord(Number(id)) || {} : {};
+          return String(record.allianceName || record.name || "");
+        } catch (_) { return ""; }
+      };
+      const rows = projects.slice(0, 500).map((project) => ({
+        ...project,
+        ownerName: project.level === "alliance" ? allianceName(project.allianceID) : project.level === "corporation" ? corpName(project.ownerCorporationID) : `Fleet ${project.fleetID}`,
+      }));
+      sendJson(response, 200, { coordinator, caps: require("./playerBotCoordinatorPlanner").DEFAULT_CAPS, projects: rows });
+      return;
+    }
     if (request.method === "GET" && url.pathname === "/v1/dashboard/director") {
       sendJson(response, 200, require("./playerBotDirectorProcessRuntime").status());
       return;

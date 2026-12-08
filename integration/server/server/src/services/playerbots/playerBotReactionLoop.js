@@ -79,6 +79,8 @@ function install() {
     } catch (_) {}
     state.running = true;
     try { require("./playerBotDirectorProcessRuntime").start(); } catch (error) { state.lastError = `director: ${error.message}`; }
+    // The coordinator (projects); off unless EVEJS_PLAYER_BOTS_COORDINATOR=1.
+    try { require("./playerBotCoordinatorProcessRuntime").start(); } catch (error) { state.lastError = `coordinator: ${error.message}`; }
     state.timer = setInterval(() => { if (!require("./playerBotOverrideRuntime").isOn()) beat(); }, BEAT_MS);
     if (state.timer.unref) state.timer.unref();
     beat();
@@ -95,6 +97,7 @@ function stop() {
   }
   state.running = false;
   try { require("./playerBotDirectorProcessRuntime").stop?.(); } catch (_) {}
+  try { require("./playerBotCoordinatorProcessRuntime").stop?.(); } catch (_) {}
 }
 
 function status() {

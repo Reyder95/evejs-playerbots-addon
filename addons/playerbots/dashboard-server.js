@@ -732,6 +732,13 @@ function createDashboardServer(options = {}) {
       }
       return proxyApi(response, "/v1/dashboard/industry-catalog");
     }
+    if (url.pathname === "/api/projects") {
+      if (request.method !== "GET") {
+        send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: "GET" });
+        return;
+      }
+      return proxyApi(response, "/v1/dashboard/projects");
+    }
     if (url.pathname === "/api/war-economy") {
       if (request.method !== "GET") {
         send(response, 405, "text/plain; charset=utf-8", "Method not allowed.", { allow: "GET" });

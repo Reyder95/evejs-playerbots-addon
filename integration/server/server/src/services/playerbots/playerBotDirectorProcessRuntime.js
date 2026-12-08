@@ -236,6 +236,13 @@ function offJobForFighter(specialty, entry) {
   return false;
 }
 
+// The last pass's counts per corporation and job (the coordinator reads
+// these instead of walking the roster again).
+let lastAggregates = null;
+function aggregates() {
+  return lastAggregates;
+}
+
 function buildSnapshot(now = Date.now()) {
   const bots = roster();
   const entries = deps.director().listActiveWorkEntries();
@@ -255,6 +262,9 @@ function buildSnapshot(now = Date.now()) {
   // pilots working.
   const rosterByCorp = {};
   const workingByCorp = {};
+  // Per corporation and job, for the coordinator's snapshot (aggregates()).
+  const jobsByCorp = {};
+  const workingJobsByCorp = {};
   for (const bot of bots) {
     const id = positive(bot.characterID);
     if (!id) continue;
@@ -262,9 +272,13 @@ function buildSnapshot(now = Date.now()) {
     const corp = String(positive(bot.corporationID) || 0);
     rosterBySpecialty[specialty] = (rosterBySpecialty[specialty] || 0) + 1;
     rosterByCorp[corp] = (rosterByCorp[corp] || 0) + 1;
+    const jobs = (jobsByCorp[corp] ||= {});
+    jobs[specialty] = (jobs[specialty] || 0) + 1;
     if (working.has(id)) {
       workingBySpecialty[specialty] = (workingBySpecialty[specialty] || 0) + 1;
       workingByCorp[corp] = (workingByCorp[corp] || 0) + 1;
+      const busy = (workingJobsByCorp[corp] ||= {});
+      busy[specialty] = (busy[specialty] || 0) + 1;
       continue;
     }
     if (bot.status === "paused" || bot.autonomyPaused === true || humanControlled.has(id)) continue;
@@ -282,6 +296,7 @@ function buildSnapshot(now = Date.now()) {
   // pilots working first.
   lastRoster = bots.length;
   lastInHours = Math.max(0, bots.length - offHours);
+  lastAggregates = { at: now, rosterByCorp, workingByCorp, jobsByCorp, workingJobsByCorp };
   // Counted against working only, not idle pilots too: most idle pilots try
   // and find nothing (live 2026-12-06: ~2,200 idle, 450 working, none called
   // in), so the reserve is offered to the director as well, after them.
@@ -616,4 +631,4 @@ function status() {
   };
 }
 
-module.exports = { start, stop, enabled, noteIdle, status, _testing: { offJobForFighter, pickCuts, resting, autoscale, livingFloor, minWorking, isResting, resetCuts: () => { overCapTicks = 0; resting.clear(); }, state, deps, buildSnapshot, classify, execute, onMessage, skipReason, spawn, tick } };
+module.exports = { start, stop, enabled, noteIdle, status, aggregates, _testing: { offJobForFighter, pickCuts, resting, autoscale, livingFloor, minWorking, isResting, resetCuts: () => { overCapTicks = 0; resting.clear(); }, state, deps, buildSnapshot, classify, execute, onMessage, skipReason, spawn, tick } };

@@ -35,6 +35,14 @@ cover security and piracy pilots only.
 
 After a restart, give it about an hour before the combat pilots look busy.
 
+- **Groundwork for projects (off by default).** Fleets, corporations and
+  alliances will soon work toward goals (supply chains, structures, holding
+  systems, wars) step by step. This update adds only the groundwork: projects
+  are stored and survive restarts, their clocks pause while the server is down
+  and for the first hour after a start, and a separate coordinator process
+  keeps the caps without slowing the game. A new **Projects** page shows its
+  state. Nothing changes in game yet. Setting: `EVEJS_PLAYER_BOTS_COORDINATOR`.
+
 ## Unreleased: fewer NPC deaths, a lighter server overnight
 
 - **Bots stop dying to NPCs every few minutes.** Out of sight, a patrol's
