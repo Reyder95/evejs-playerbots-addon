@@ -3,6 +3,35 @@
 Newest first. The Docker add-on keeps the upstream version number (0.2.152);
 the Windows launcher package adds a fourth number for its own releases.
 
+## Unreleased: combat pilots back at work
+
+Only about 10 of some 1,700 security and piracy pilots were out fighting. The
+rest sat docked, short of ISK or skills for their next ship. These changes
+cover security and piracy pilots only.
+
+- **Pilots fly the ship they are sitting in.** A pilot in a fully fitted
+  combat ship that it lacked the skills for counted as having no ship, and
+  waited for ISK it didn't have to buy another one. It now buys skill
+  injectors for the ship it is in (its corporation pays first, then the pilot,
+  and anything nobody can pay for is granted free) and goes to work.
+- **The corporation pays for losses to NPCs.** When a security or piracy
+  pilot loses a ship to rats, its corporation repays it, like a doctrine
+  ship, without dipping into its 20% reserve.
+- **A pilot always keeps 5M ISK.** A lost ship never takes a security or
+  piracy pilot's wallet below 5M ISK, so it can still buy ammunition, fuel and
+  repairs. Setting: `EVEJS_PLAYER_BOTS_LOSS_FLOOR_ISK`.
+- **A free ship when nobody can pay, out of sight only.** A pilot with no
+  ship, whose corporation can't help either, gets a free ship from its ladder
+  when no player is nearby. Near you it buys its ship like anyone else, or
+  waits. GM assistance follows the same rule for these pilots. Setting:
+  `EVEJS_PLAYER_BOTS_FREE_COMBAT_SHIP`.
+- **Last night's losses are paid back.** The pilots who paid for ships lost to
+  the NPC bug on 2026-12-08 get that ISK back, once, about 10 minutes after
+  the server starts. Look for `[Feature:refund]` lines in the logs. Setting:
+  `EVEJS_PLAYER_BOTS_OVERNIGHT_REFUND`.
+
+After a restart, give it about an hour before the combat pilots look busy.
+
 ## Unreleased: fewer NPC deaths, a lighter server overnight
 
 - **Bots stop dying to NPCs every few minutes.** Out of sight, a patrol's

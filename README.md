@@ -641,6 +641,9 @@ guide).
 | `EVEJS_PLAYER_BOTS_ONLINE_MIN` / `_MAX` | `30` / `70` | Share of idle bots online at the quietest (08:00) and busiest (20:00) hour, percent |
 | `EVEJS_PLAYER_BOTS_JOB_HULLS` | `1` | `0` lets combat pilots climb tiers regardless of their job |
 | `EVEJS_PLAYER_BOTS_IDLE_DOCK` | `1` | `0` leaves idle pilots in space to the director's stranded-pilot pass |
+| `EVEJS_PLAYER_BOTS_LOSS_FLOOR_ISK` | `5000000` | A ship lost on paper never charges a security or piracy pilot below this much ISK, so it keeps money for ammunition, fuel and repairs; `0` turns it off |
+| `EVEJS_PLAYER_BOTS_FREE_COMBAT_SHIP` | `1` | A security or piracy pilot with no ship, that neither it nor its corporation can pay for, gets a free ship from its ladder, only where no player can see it; `0` turns it off |
+| `EVEJS_PLAYER_BOTS_OVERNIGHT_REFUND` | `1` | One-time refund of the NPC paper losses of 2026-12-08 (from 05:40 UTC to the first start of this build) to the security and piracy pilots who paid for them; `0` turns it off |
 | `EVEJS_PLAYER_BOTS_STALE_SPACE_MINUTES` | `45` | A working pilot still in space with no player near after this many minutes is docked at a station in its system, so its system stops ticking for nobody; `0` turns it off |
 | `EVEJS_PLAYER_BOTS_NAP` | `1` | `0` keeps docked pilots online between steps unless the job itself sleeps |
 | `EVEJS_PLAYER_BOTS_BOOT_NAP_HOURS` | `6` | After a restart, how long a docked pilot may wait offline for its first step before it is logged in anyway (0.5 to 24 hours) |

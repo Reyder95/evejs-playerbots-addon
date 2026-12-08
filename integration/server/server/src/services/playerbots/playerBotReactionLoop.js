@@ -42,6 +42,10 @@ function beat() {
   // Combat modules off for pilots whose fight is over.
   try { require("./playerBotModuleUseRuntime").sweep(now); } catch (error) { state.lastError = `modules: ${error.message}`; }
   try { require("./playerBotBrainBridge").pollKillmails(now); } catch (error) { state.lastError = `killmails: ${error.message}`; }
+  // One-time refund of the 2026-12-08 overnight paper losses (playerBotLossRefundRuntime).
+  if (state.ticks % 15 === 11) {
+    require("./playerBotLossRefundRuntime").maybeRun(now).catch((error) => { state.lastError = `refund: ${error.message}`; });
+  }
   if (state.ticks % 15 === 0) {
     try { require("./playerBotGangRuntime").maintain(now); } catch (error) { state.lastError = `gangs: ${error.message}`; }
   }

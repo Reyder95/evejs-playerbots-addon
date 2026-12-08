@@ -284,15 +284,20 @@ async function outfit(bot, planned) {
     return { success: false, message: `GM outfitting could not place a ${rung.name} (${result && result.errorMsg || "grant refused"}).` };
   }
   const cost = planned.restock ? [...parts].reduce((total, [typeID, quantity]) => total + priceOf(typeID) * quantity, 0) : costOf(rung);
-  const paid = await charge(bot, cost, `GM outfitting: ${rung.name}`);
+  // planned.free: a combat pilot nobody can pay a ship for, out of sight
+  // (playerBotDirectorRuntime freeCombatShip, Luna 2026-12-08): no charge.
+  const paid = planned.free === true ? 0 : await charge(bot, cost, `GM outfitting: ${rung.name}`);
   const started = deps.operations().startSeededShipUpgrade(bot.characterName, role === "mining-command" ? "mining-command" : role, rung, stationID,
     { replenishOnly: planned.restock === true });
   if (!started || !started.success) return started || { success: false, message: "The upgrade could not start." };
   if (planned.catalog) {
     try { deps.catalog().remember(bot, role, rung); } catch (_) { /* next plan retries */ }
   }
+  if (planned.free === true) {
+    try { require("./playerBotFeatureLog").note("free-ship", "given", `${bot.characterName || id}: ${rung.name} at ${stationID}`); } catch (_) { /* log is a bonus */ }
+  }
   return { success: true, operation: started.operation,
-    message: `GM outfitting: ${rung.name} with ${skills.length} skill(s) at ${stationID}; charged ${paid.toLocaleString("en-US")} of ${cost.toLocaleString("en-US")} ISK.` };
+    message: `${planned.free === true ? "Free combat ship" : "GM outfitting"}: ${rung.name} with ${skills.length} skill(s) at ${stationID}; charged ${paid.toLocaleString("en-US")} of ${cost.toLocaleString("en-US")} ISK.` };
 }
 
 module.exports = {

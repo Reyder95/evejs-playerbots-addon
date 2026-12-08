@@ -239,6 +239,26 @@ function ratCorporation(systemID) {
   } catch (_) { return 0; }
 }
 
+// Security and piracy pilots keep a minimum wallet for ammunition, fuel and
+// repairs: a paper loss never charges them below it (Luna, 2026-12-08).
+// EVEJS_PLAYER_BOTS_LOSS_FLOOR_ISK, default 5,000,000; 0 turns it off.
+const DEFAULT_LOSS_FLOOR_ISK = 5_000_000;
+function lossFloor() {
+  const raw = typeof process !== "undefined" && process.env ? process.env.EVEJS_PLAYER_BOTS_LOSS_FLOOR_ISK : undefined;
+  if (raw === undefined || String(raw).trim() === "") return DEFAULT_LOSS_FLOOR_ISK;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? Math.floor(value) : DEFAULT_LOSS_FLOOR_ISK;
+}
+
+function specialtyOf(bot, characterID) {
+  if (bot && bot.specialty) return String(bot.specialty);
+  try { return String((require("./playerBotRuntime").getBotByCharacterID(positive(characterID)) || {}).specialty || ""); } catch (_) { return ""; }
+}
+
+function floorFor(bot, characterID) {
+  return ["security", "piracy"].includes(specialtyOf(bot, characterID)) ? lossFloor() : 0;
+}
+
 // A loss on paper: a killmail, and the pilot pays for the replacement. The
 // killer is the enemy pilot when there is one (bot-vs-bot), else the
 // system's rats.
@@ -314,7 +334,7 @@ async function paperLoss(bot, { systemID, reason = "simulated loss", attackerCha
     // A pilot short of ISK pays what it has; the ship is still replaced.
     let balance = value;
     try { balance = Number((deps.wallet().getCharacterWallet(id) || {}).balance) || 0; } catch (_) { balance = value; }
-    const charge = Math.min(value, Math.max(0, Math.floor(balance)));
+    const charge = Math.min(value, Math.max(0, Math.floor(balance - floorFor(bot, id))));
     if (charge > 0) try {
       const debit = await deps.wallet().adjustCharacterBalanceAsync(id, -charge,
         { description: `Replacement ship and fit (${reason})` },
@@ -420,4 +440,4 @@ function status() {
 }
 
 module.exports = { plan, numbers, observeLive, noteSimulated, paperLoss, dropCount, realLosses, chargedFor, pay, earnings, status, band,
-  _testing: { deps, reset: () => { data = {}; }, PRIORS, CALIBRATED_AFTER, sanitize, lossCap, maxLiveMinutes, unload: () => { data = null; } } };
+  _testing: { deps, lossFloor, floorFor, reset: () => { data = {}; }, PRIORS, CALIBRATED_AFTER, sanitize, lossCap, maxLiveMinutes, unload: () => { data = null; } } };

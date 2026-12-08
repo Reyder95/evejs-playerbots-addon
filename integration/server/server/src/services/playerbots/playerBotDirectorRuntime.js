@@ -1629,6 +1629,76 @@ function corpHeadquartersStation(bot) {
   } catch (_) { return 0; }
 }
 
+// Idle combat pilots (Luna, 2026-12-08 grilling). These rules cover security
+// and piracy pilots only; sovereignty pilots are a separate problem.
+const READY_SHIP_RETRY_MS = 30 * 60_000;
+const FREE_SHIP_RETRY_MS = 60 * 60_000;
+const readyShipTried = new Map(); // characterID -> ms of the last check
+const readyShipRunning = new Map(); // characterID -> reason while injectors are bought
+const freeShipGiven = new Map(); // characterID -> ms
+
+function idleCombatRules(bot) {
+  return Boolean(bot && ["security", "piracy"].includes(bot.specialty));
+}
+
+function remember(map, key, value, limit = 10_000) {
+  map.set(key, value);
+  if (map.size > limit) map.delete(map.keys().next().value);
+}
+
+// A pilot in a fitted ship of its job that only its skills keep it from
+// flying gets the skills (ship readiness: injectors paid by the corporation,
+// then the pilot, the rest granted free) instead of being counted shipless.
+// The check runs at most once per pilot every READY_SHIP_RETRY_MS. Returns
+// the reason the pilot waits while the injectors are bought, or "".
+function readyCurrentShip(bot, role, operationRuntime, now = Date.now()) {
+  if (!idleCombatRules(bot) || typeof operationRuntime.skillBlockedRung !== "function") return "";
+  const id = Number(bot.characterID) || 0;
+  if (!id) return "";
+  if (readyShipRunning.has(id)) return readyShipRunning.get(id);
+  if (now - (Number(readyShipTried.get(id)) || 0) < READY_SHIP_RETRY_MS) return "";
+  remember(readyShipTried, id, now);
+  let readiness;
+  try { readiness = require("./playerBotShipReadinessRuntime"); } catch (_) { return ""; }
+  if (typeof readiness.enabled !== "function" || !readiness.enabled()) return "";
+  let rung = null;
+  try { rung = operationRuntime.skillBlockedRung(bot, role); } catch (_) { rung = null; }
+  if (!rung) return "";
+  const character = readSharedCharacterRecord(id) || {};
+  const stationID = Number(character.stationID || character.structureID) || 0;
+  const reason = `training for its ${rung.name || "ship"} (skill injectors)`;
+  remember(readyShipRunning, id, reason);
+  const log = (event, text) => { try { require("./playerBotFeatureLog").note("readiness", event, text); } catch (_) { /* log is a bonus */ } };
+  Promise.resolve()
+    .then(() => readiness.prepare(bot, rung, { stationID }))
+    .then((result) => log(result && result.ready ? "trained" : "not-ready",
+      `${bot.characterName || id}: ${rung.name || rung.hullTypeID}, ${Number(result && result.injectors) || 0} injector(s)${result && result.why ? `; ${result.why}` : ""}`))
+    .catch((error) => log("failed", `${bot.characterName || id}: ${String(error && error.message || error).slice(0, 160)}`))
+    .finally(() => readyShipRunning.delete(id));
+  return reason;
+}
+
+// A security or piracy pilot that has no ship, and neither it nor its
+// corporation can pay for one, gets a free ship from its ladder, only out of
+// sight (no player nearby). Near players it waits. At most once per pilot
+// every FREE_SHIP_RETRY_MS. EVEJS_PLAYER_BOTS_FREE_COMBAT_SHIP=0 turns it off.
+function freeCombatShipEnabled() {
+  return String((typeof process !== "undefined" && process.env && process.env.EVEJS_PLAYER_BOTS_FREE_COMBAT_SHIP) || "1").trim() !== "0";
+}
+
+function freeCombatShip(bot, role, rung, stationID, character, now = Date.now()) {
+  if (!freeCombatShipEnabled() || !idleCombatRules(bot) || !rung || !(Number(stationID) > 0)) return null;
+  const id = Number(bot.characterID) || 0;
+  if (!id || now - (Number(freeShipGiven.get(id)) || 0) < FREE_SHIP_RETRY_MS) return null;
+  let outOfSight = false;
+  try {
+    outOfSight = require("./playerBotFidelityRuntime").shouldSimulate(Number(character && character.solarSystemID) || 0, { characterID: id }) === true;
+  } catch (_) { outOfSight = false; }
+  if (!outOfSight) return null;
+  remember(freeShipGiven, id, now);
+  return { kind: "gm-outfit", plan: { role, rung, stationID: Number(stationID), free: true } };
+}
+
 // A security or piracy pilot without a working combat ship (in a mining ship,
 // a capsule or an unfit hull) goes back to its corporation's headquarters and
 // boards a combat ship from its hangar there. With none there: GM assistance
@@ -1643,6 +1713,12 @@ function chooseRearmAssignment(bot, role, operationRuntime, options = {}, upgrad
       if (options.noJobReasons) options.noJobReasons.set(id, reason);
     } catch (_) { /* reason only */ }
   };
+  // Its own ship first: a skills gap is fixed where it sits.
+  const training = typeof readyCurrentShip === "function" ? readyCurrentShip(bot, role, operationRuntime) : "";
+  if (training) {
+    note(training);
+    return null;
+  }
   const character = readSharedCharacterRecord(id) || {};
   const headquarters = corpHeadquartersStation(bot);
   const dockedAt = Number(character.stationID || character.structureID) || 0;
@@ -1661,7 +1737,9 @@ function chooseRearmAssignment(bot, role, operationRuntime, options = {}, upgrad
   try {
     const gm = require("./playerBotGmOutfitRuntime");
     if (gm.enabled()) {
-      const plan = gm.plan(bot, { lastResort: true });
+      // Security and piracy pilots get no GM help near players (Luna,
+      // 2026-12-08): there they buy their ship or wait.
+      const plan = gm.plan(bot, { lastResort: typeof idleCombatRules === "function" ? !idleCombatRules(bot) : true });
       if (plan) return { kind: "gm-outfit", plan };
     }
   } catch (_) { /* bought instead */ }
@@ -1675,6 +1753,8 @@ function chooseRearmAssignment(bot, role, operationRuntime, options = {}, upgrad
       return { kind: "upgrade", role, rung, marketStationID: typeof operationRuntime.findUpgradeMarketStation === "function"
         ? operationRuntime.findUpgradeMarketStation(bot, rung) : hubStationFor(bot) };
     }
+    const free = typeof freeCombatShip === "function" ? freeCombatShip(bot, role, rung, dockedAt, character) : null;
+    if (free) return free;
     short = ` (${Math.round(balance + allowance).toLocaleString("en-US")} of ${Math.round(Number(needed) || 0).toLocaleString("en-US")} ISK for a ${rung.name || "combat ship"})`;
   } else if (!rung) short = " (no ship on its ladder it can fly)";
   note(`waiting at headquarters for a combat ship${short}`);
@@ -2012,6 +2092,17 @@ function chooseAssignment(bot, options = {}) {
   // never mines or hauls): its ship is bought now, with the corporation's help.
   const unarmedFighter = ["security", "piracy"].includes(bot.specialty) && isCombatJob(bot) &&
     !operationRuntime.hasRoleShipFit(bot, role);
+  if (unarmedFighter) {
+    const training = typeof readyCurrentShip === "function" ? readyCurrentShip(bot, role, operationRuntime) : "";
+    if (training) {
+      try {
+        const id = Number(bot.characterID) || 0;
+        if (options.skipReasons) options.skipReasons.set(id, training);
+        if (options.noJobReasons) options.noJobReasons.set(id, training);
+      } catch (_) { /* reason only */ }
+      return null;
+    }
+  }
   const combatUpgradeEarned = upgrade && (upgrade.replenishOnly === true || unarmedFighter ||
     earnedProfit >= (Number(upgrade.minEarnedProfit) || 0) || Boolean(warShipSupport));
   if (options.skipUpgrade !== true && upgrade && balance >= getDirectorUpgradeMinBalance(operationRuntime, bot, upgrade) && combatUpgradeEarned &&
@@ -3744,7 +3835,7 @@ module.exports = {
   takeFallbackStats,
   clearAssignmentCooldowns,
   forgetRemovedPilotDirectorState,
-  _testing: { chooseRearmAssignment, chooseDowntimeAssignment, fighterOnly, saveState, saveStateDurable, flushDirectorTableDurable, industryCoolingDown, marketOrderCapacityCoolingDown, emptySaleCoolingDown, upgradeCoolingDown, combatCoolingDown, countProductiveBots, onlineHumanCorporationIDs,
+  _testing: { chooseRearmAssignment, readyCurrentShip, freeCombatShip, readyShipTried, readyShipRunning, freeShipGiven, chooseDowntimeAssignment, fighterOnly, saveState, saveStateDurable, flushDirectorTableDurable, industryCoolingDown, marketOrderCapacityCoolingDown, emptySaleCoolingDown, upgradeCoolingDown, combatCoolingDown, countProductiveBots, onlineHumanCorporationIDs,
     chooseAssignment, chooseMiningAssignment, isFiniteDestinationWork, countBotRosterBySystem, applyRelocationReservations,
     chooseStructureMaintenanceAssignment,
     choosePostCapacityAssignment, findRelocationStation, selectWorkToPause, getCapacityWorkEntries,

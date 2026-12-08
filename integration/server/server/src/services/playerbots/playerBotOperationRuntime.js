@@ -3457,6 +3457,28 @@ function shipMatchesRungModules(fitted, fitting, rung) {
   return true;
 }
 
+// The pilot sits in a fitted ship of its job that only its skills keep it
+// from flying (Luna, 2026-12-08: Shiro Pashanen in a full Enforcer, counted
+// shipless and waiting for 25M ISK he did not have). Returns that rung, or
+// null when the ship is not one of its job's fits, a module is missing, or a
+// matching fit is already usable (the gap is not skills). Module types are
+// matched without the online check: modules a pilot cannot use go offline.
+function skillBlockedRung(bot, role) {
+  const character = getCharacterRecord(bot && bot.characterID) || {};
+  const hullID = Number(character.shipTypeID) || 0;
+  const shipID = Number(character.shipID) || 0;
+  if (!hullID || hullID === 670 || !shipID) return null;
+  const rungs = typeof matchingRoleRungs === "function" ? matchingRoleRungs(bot, role, hullID) : [];
+  if (!rungs.length) return null;
+  const itemStore = require("../inventory/itemStore");
+  const fitting = require("../fitting/liveFittingState");
+  const fitted = listItemsAtLocation(itemStore, bot.characterID, shipID).filter((item) => fitting.isFittedModuleItem(item));
+  const anyState = { isEffectivelyOnlineModule: () => true };
+  const matching = rungs.filter((rung) => shipMatchesRungModules(fitted, anyState, rung));
+  if (!matching.length || matching.some((rung) => canUseRung(bot, rung))) return null;
+  return matching[0];
+}
+
 function hasRoleShipFit(bot, role, options = {}) {
   // A fleet command ship (Orca, Rorqual) is a mining ship for every purpose.
   if (role === "mining" && hasRoleShipFit(bot, "mining-command", options)) return true;
@@ -8997,6 +9019,7 @@ module.exports = {
   queueUpgradeForMarketCapacity,
   retargetUnpurchasedUpgrade,
   hasRoleShipFit,
+  skillBlockedRung,
   getRoleShipFitProfile,
   requiredSkillsForType,
   simulateLocalHop,
