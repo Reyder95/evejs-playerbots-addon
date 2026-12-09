@@ -107,9 +107,42 @@ const EXPLORATION_GOALS = Object.freeze([
   ["Astrometric Rangefinding", 4], ["Astrometric Pinpointing", 4], ["Astrometric Acquisition", 4],
 ]);
 
-function explorationGoals() {
+const RIGGING_SKILLS = [
+  "Armor Rigging", "Shield Rigging", "Astronautics Rigging", "Drones Rigging",
+  "Electronic Superiority Rigging", "Energy Weapon Rigging", "Hybrid Weapon Rigging",
+  "Launcher Rigging", "Projectile Weapon Rigging",
+];
+const T2_SKILLS = [
+  "Amarr Encryption Methods", "Caldari Encryption Methods", "Gallente Encryption Methods", "Minmatar Encryption Methods",
+  "Electronic Engineering", "Mechanical Engineering", "Molecular Engineering", "Rocket Science",
+  "Laser Physics", "Plasma Physics", "Electromagnetic Physics", "Graviton Physics",
+  "High Energy Physics", "Hydromagnetic Physics", "Nuclear Physics", "Quantum Physics",
+  "Amarr Starship Engineering", "Caldari Starship Engineering", "Gallentean Starship Engineering",
+  "Minmatar Starship Engineering", "Advanced Small Ship Construction", "Advanced Medium Ship Construction",
+  "Advanced Large Ship Construction",
+];
+const T3_SKILLS = [
+  "Sleeper Encryption Methods", "Core Subsystem Technology", "Defensive Subsystem Technology",
+  "Offensive Subsystem Technology", "Propulsion Subsystem Technology", "Reactions",
+];
+
+const INDUSTRY_RIGGING_PHASE1 = Object.freeze([
+  ["Jury Rigging", 3],
+  ...RIGGING_SKILLS.map((name) => [name, 1]),
+]);
+const INDUSTRY_T2_GOALS = Object.freeze([
+  ["Advanced Laboratory Operation", 1], ["Advanced Laboratory Operation", 3], ["Jury Rigging", 4],
+  ...[3, 4].flatMap((level) => RIGGING_SKILLS.map((name) => [name, level])),
+  ...[1, 3, 4].flatMap((level) => T2_SKILLS.map((name) => [name, level])),
+]);
+const INDUSTRY_T3_GOALS = Object.freeze([
+  ...[1, 3, 4].flatMap((level) => T3_SKILLS.map((name) => [name, level])),
+  ["Sleeper Technology", 1], ["Takmahl Technology", 1], ["Talocan Technology", 1], ["Yan Jung Technology", 1],
+]);
+
+function resolveNamedGoals(entries) {
   const goals = [];
-  for (const [name, level] of EXPLORATION_GOALS) {
+  for (const [name, level] of entries) {
     const typeID = deps.skillTypeID(name);
     if (typeID) goals.push([typeID, level]);
   }
@@ -140,6 +173,8 @@ function defaultDeps() {
     skillbooks: () => require("../skills/skillbooks/skillbookRuntime"),
     wallet: () => require("../account/walletState"),
     operations: () => require("./playerBotOperationRuntime"),
+    industryChain: () => require("./playerBotIndustryChainRuntime"),
+    industryStaticData: () => require("../industry/industryStaticData"),
     fitSkills: () => require("./playerBotFitSkills"),
     override: () => require("./playerBotOverrideRuntime"),
     log: () => require("../../utils/logger"),
@@ -154,6 +189,30 @@ function defaultDeps() {
 }
 let deps = defaultDeps();
 
+function industryDemandGoals(bot) {
+  const corporationID = positive(bot && bot.corporationID);
+  if (!corporationID) return [];
+  const goals = new Map();
+  try {
+    const priority = (reason) => (reason === "queue" ? 2 : reason === "stock" ? 1 : 0);
+    const jobs = ((deps.industryChain().getPlan(corporationID) || {}).jobs || [])
+      .filter((job) => job.status === "queued" || job.status === "claimed")
+      .sort((a, b) => priority(b.reason) - priority(a.reason));
+    if (!jobs.length) return [];
+    const staticData = deps.industryStaticData();
+    for (const job of jobs) {
+      const blueprint = (staticData.getBlueprintByTypeID || staticData.getBlueprintDefinitionByTypeID)
+        .call(staticData, job.blueprintTypeID);
+      for (const skill of (blueprint && blueprint.activities && blueprint.activities[job.activity] && blueprint.activities[job.activity].skills) || []) {
+        const typeID = positive(skill.typeID);
+        const level = positive(skill.level);
+        if (typeID && level) goals.set(typeID, Math.max(level, goals.get(typeID) || 0));
+      }
+    }
+  } catch (_) { /* A plan or blueprint data may be unavailable. */ }
+  return [...goals];
+}
+
 // The bot's plan: goals in training order, as [skillTypeID, level].
 function planFor(bot) {
   const specialty = String(bot && bot.specialty || "");
@@ -166,11 +225,24 @@ function planFor(bot) {
     } catch (_) { combat = []; }
     return [...CORE_GOALS.slice(0, 12), ...combat, ...CORE_GOALS.slice(12)];
   }
-  if (specialty === "industry") return [...INDUSTRY_GOALS.slice(0, 9), ...CORE_GOALS.slice(0, 12), ...INDUSTRY_GOALS.slice(9), ...MINING_GOALS, ...CORE_GOALS.slice(12)];
+  if (specialty === "industry") {
+    return [
+      ...industryDemandGoals(bot),
+      ...INDUSTRY_GOALS.slice(0, 3),
+      ...resolveNamedGoals(INDUSTRY_RIGGING_PHASE1),
+      ...INDUSTRY_GOALS.slice(3, 9),
+      ...CORE_GOALS.slice(0, 12),
+      ...INDUSTRY_GOALS.slice(9),
+      ...resolveNamedGoals(INDUSTRY_T2_GOALS),
+      ...resolveNamedGoals(INDUSTRY_T3_GOALS),
+      ...MINING_GOALS,
+      ...CORE_GOALS.slice(12),
+    ];
+  }
   if (specialty === "planetary") return [...PLANETARY_GOALS.slice(0, 8), ...CORE_GOALS.slice(0, 12), ...PLANETARY_GOALS.slice(8), ...MINING_GOALS, ...CORE_GOALS.slice(12)];
   if (specialty === "trade") return [...tradeGoals(bot && bot.raceID), ...CORE_GOALS];
   if (specialty === "exploration") {
-    const exploration = explorationGoals();
+    const exploration = resolveNamedGoals(EXPLORATION_GOALS);
     return [...exploration.slice(0, 11), ...CORE_GOALS.slice(0, 12), ...exploration.slice(11), ...CORE_GOALS.slice(12)];
   }
   return [...MINING_GOALS, ...CORE_GOALS];
@@ -423,6 +495,10 @@ module.exports = {
   describeTraining,
   getStats,
   _testing: {
+    INDUSTRY_RIGGING_PHASE1,
+    INDUSTRY_T2_GOALS,
+    INDUSTRY_T3_GOALS,
+    industryDemandGoals,
     nextLevels,
     buyBooks,
     filetimeToMs,

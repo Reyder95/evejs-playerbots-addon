@@ -86,3 +86,29 @@ test("a player corporation with a queue and bot members is planned; a missing of
   assert.match(source, /Planning failed: /);
   assert.match(source, /\^catalog:\(\\d\+\)\$/, "community fits can be queued whole");
 });
+
+test("an untrained builder leaves a skill-gated job queued for a qualified builder", () => {
+  const restore = setup();
+  const deps = chains._testing.deps;
+  const previous = { industryStaticData: deps.industryStaticData, skillState: deps.skillState };
+  const skill = { typeID: 26252, level: 1 };
+  deps.industryStaticData = () => ({
+    getBlueprintDefinitionByTypeID: (id) => (id === 501 ? { activities: { manufacturing: { skills: [skill] } } } : null),
+  });
+  deps.skillState = () => ({
+    getCharacterSkillMap: (characterID) => (characterID === 2 ? new Map([[26252, { trainedSkillLevel: 1 }]]) : new Map()),
+  });
+  try {
+    const job = { id: 1, blueprintTypeID: 501, productTypeID: 500, activity: "manufacturing", reason: "queue", status: "queued" };
+    const plan = { corporationID: 98000004, jobs: [job] };
+    assert.equal(chains._testing.claimJob(plan, 1), null);
+    assert.deepEqual(job.missingSkills, [skill]);
+    assert.equal(job.status, "queued");
+    assert.equal(chains._testing.claimJob(plan, 2), job);
+    assert.equal(job.claimedBy, 2);
+    assert.equal(job.missingSkills, undefined);
+  } finally {
+    Object.assign(deps, previous);
+    restore();
+  }
+});

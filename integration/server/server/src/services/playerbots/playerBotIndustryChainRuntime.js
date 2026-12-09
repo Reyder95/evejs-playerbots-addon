@@ -65,6 +65,8 @@ const lazy = (path) => { let cached; return () => (cached ||= require(path)); };
 const deps = {
   graph: lazy("./playerBotIndustryGraph"),
   industry: lazy("../industry/industryRuntimeState"),
+  industryStaticData: lazy("../industry/industryStaticData"),
+  skillState: lazy("../skills/skillState"),
   itemStore: lazy("../inventory/itemStore"),
   registry: lazy("../inventory/itemTypeRegistry"),
   economy: lazy("./playerBotEconomyRuntime"),
@@ -889,6 +891,23 @@ function hasWork(corporationID) {
 
 // ---------------------------------------------------------------- job queue
 
+function characterMeetsJobSkills(characterID, job) {
+  let blueprint;
+  try {
+    const staticData = deps.industryStaticData();
+    blueprint = (staticData.getBlueprintByTypeID || staticData.getBlueprintDefinitionByTypeID)
+      .call(staticData, job.blueprintTypeID);
+  } catch (_) { /* Static data can be absent in an isolated runtime. */ }
+  const skills = (blueprint && blueprint.activities && blueprint.activities[job.activity] && blueprint.activities[job.activity].skills) || [];
+  if (!skills.length) return { ok: true, missing: [] };
+  const skillMap = deps.skillState().getCharacterSkillMap(characterID);
+  const missing = skills.filter(({ typeID, level }) => {
+    const record = skillMap && skillMap.get ? skillMap.get(typeID) : skillMap && skillMap[typeID];
+    return (Number(record && (record.trainedSkillLevel ?? record.skillLevel)) || 0) < level;
+  });
+  return { ok: missing.length === 0, missing };
+}
+
 function claimJob(plan, characterID) {
   const closed = (job) => ["done", "bought", "failed"].includes(job.status);
   const pending = new Set(plan.jobs.filter((job) => !closed(job))
@@ -901,6 +920,12 @@ function claimJob(plan, characterID) {
     if (blocked) continue;
     if (job.activity === "manufacturing" && plan.jobs.some((other) => !closed(other) &&
         other.activity === "invention" && other.productTypeID === job.blueprintTypeID)) continue;
+    const check = characterMeetsJobSkills(characterID, job);
+    if (!check.ok) {
+      job.missingSkills = check.missing;
+      continue;
+    }
+    delete job.missingSkills;
     job.status = "claimed";
     job.claimedBy = positive(characterID);
     job.claimedAt = Date.now();
