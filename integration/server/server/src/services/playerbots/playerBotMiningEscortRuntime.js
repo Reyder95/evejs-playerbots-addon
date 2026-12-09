@@ -185,7 +185,7 @@ function findPendingMiningEscortTarget(bot, now = Date.now()) {
 
 function ensureMiningEscort(miner, miningOperation) {
   const operationRuntime = require("./playerBotOperationRuntime");
-  const systemID = systemIDForStation(miningOperation.homeStationID);
+  const systemID = positiveID(miningOperation.miningEscortSystemID) || systemIDForStation(miningOperation.homeStationID);
   const beltID = positiveID(miningOperation.beltID);
   const groupKey = getMiningEscortGroupKey(systemID, beltID);
   if (!groupKey) return { assigned: false, changed: false, reason: "mining-grid-not-known" };

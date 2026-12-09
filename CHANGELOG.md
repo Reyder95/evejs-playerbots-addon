@@ -3,10 +3,11 @@
 Newest first. The Docker add-on keeps the upstream version number (0.2.152);
 the Windows launcher package adds a fourth number for its own releases.
 
-## Unreleased: a smoother first hour, and helpers that shoot
+## Unreleased: a smoother first hour, helpers that shoot, and an honest Local
 
-After a restart the game could stutter for a long while, and security pilots
-who came to help in a fight only used drones.
+After a restart the game could stutter for a long while, security pilots who
+came to help in a fight only used drones, bots never left Local, and null-sec
+miners were sent to high-sec.
 
 **A smoother first hour after a restart**
 
@@ -39,6 +40,40 @@ who came to help in a fight only used drones.
 - **Retreating pilots take their drones with them.** A helper that has to
   leave calls its drones home and waits up to 8 seconds for them, unless it is
   warp-scrambled or deep in its armor, in which case it leaves at once.
+
+**Local, corp and alliance chat show who is really there** (issue #58)
+
+- **Bots leave Local.** A bot that left your system stayed in your Local list
+  until you left and rejoined the channel, so the count only ever went up.
+  The game client drops a pilot when the server sends it the same leave
+  command it sends when a player leaves; bots now get it too.
+- **Offline bots are no longer in Local or the station guest list.** A pilot
+  the dashboard shows as Offline (no session and no job under way) was still
+  listed while docked in your system. Only pilots online (in a session, or at
+  work) are listed now, so Local matches the dashboard.
+- **Corp, alliance and militia channels list every member online.** They
+  only listed the few members flying near you; members at work out of sight
+  count too now, as a player online elsewhere does. Joining the channel lists
+  them at once, and arrivals and departures follow within 15 seconds.
+- `/botlocal` says how many of the bots in your system are online (in Local)
+  and how many are offline.
+
+**Null-sec miners mine at home**
+
+- **Miners of a corporation with a null-sec headquarters mine near it.** When
+  the headquarters system had no belts and no NPC station beside belts was
+  within the home range, its miners were sent to a high-sec station near a
+  trade hub, 20 or more jumps away. They now mine the nearest belts within
+  the home range (5 jumps by default) and dock at the headquarters between
+  trips, as null-sec players do. The fear setting still applies: with pilots
+  kept in high-sec, a null-sec home has no mining. Out of sight the trip
+  counts the jumps there and back.
+- **A headquarters miner who has to flee goes home**, not to a far repair station that then
+  became its new mining base.
+- **A mining job ends after 3 empty trips in a row.** Rats, no escort or unsafe
+  belts sent miners home empty, and an empty trip never counted, so some jobs
+  had run for two days. After 3 empty returns in a row the job ends and the
+  director finds the pilot other work (a new mining job starts from home).
 
 No new settings. Like every restart, expect about an hour before the bots look
 busy again, and up to a day for a new or large roster.
