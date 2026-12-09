@@ -23,7 +23,7 @@ function systemsHtml(summary) {
   const over = systems.filter((s) => s.overAutonomousLimit);
   return `${limit ? notice(`Per-system limit: <strong>${num(limit)}</strong> autonomous pilots. It stops pilots entering space in a full system and makes the director move residents out when it assigns them work. Seeding places new pilots in their race's starter system without checking it, so starter systems can run over while work is off.${over.length ? ` <strong>${num(over.length)} systems are over the limit now.</strong>` : ""}`, "info") : ""}
   <div class="panel"><div class="panel-head"><div><h2>${icon("map-pin")}${num(systems.length)} systems with pilots</h2><p>Where each pilot was last recorded, docked or in space</p></div></div>
-  <div class="table-wrap"><table><thead><tr><th>System</th><th>Security</th><th class="num">Pilots</th><th>Share of roster</th><th></th></tr></thead><tbody>
+  <div class="table-wrap"><table><thead><tr><th>System</th><th>Security</th><th class="num">Online (Total)</th><th>Share of roster</th><th></th></tr></thead><tbody>
   ${systems.map((s) => `<tr><td><strong>${esc(s.systemName)}</strong><span class="sub mono">${esc(s.systemID)}</span></td><td>${security(s.security)}<td class="num">${num(s.onlineCount)} <span class="muted">(${num(s.botCount)})</span></td>
     <td><span class="bar${s.overAutonomousLimit ? " over" : ""}"><i style="width:${Math.max(2, Math.round(s.botCount * 100 / total))}%"></i></span> <span class="muted">${(s.botCount * 100 / total).toFixed(1)}%</span></td>
     <td>${s.overAutonomousLimit ? `<span class="state warn">${num(s.botCount - limit)} over limit</span>` : ""}</td></tr>`).join("") || emptyRow(5, "No pilot locations yet.")}
