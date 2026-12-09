@@ -45,7 +45,6 @@ const FIELDS = [
   // Population rules
   ["floorFillMinutes", "Fill the living floor within (min)", null, 1, 120, 1, "Below the floor, the director sizes its batches to close the gap in this long. Shorter fills faster and loads the server more.", "rules"],
   ["noJobRetrySeconds", "Retry after no job (s)", null, 15, 1800, 1, "A pilot that found nothing to do looks again after this long, doubling on repeat misses.", "rules"],
-  ["humanCorpWorkingMin", "Bots kept working while you're online", null, 0, 300, 1, "While a member of a player corporation is online, its bots wait for orders except this many, which keep working.", "rules"],
   ["fallbackExplorePercent", "Idle pilots sent exploring (% of roster)", null, 0, 100, 1, "Pilots with no job of their own may be sent exploring, up to this share of the roster.", "rules"],
   // Jobs
   ["explorationRangeJumps", "Exploration range (jumps)", null, 1, 20, 1, "How far from their corporation's base explorers look for sites and wormholes.", "jobs"],

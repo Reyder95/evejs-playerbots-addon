@@ -50,9 +50,10 @@ function load(overrides = {}) {
       },
     },
     "./playerBotOperationRuntime": {
-      findNearestMiningStation: (systemID, security, maxHops) => (maxHops >= 1 ? { systemID: NEAR_SYSTEM, stationID: 60_000_002 } : null),
+      findNearestMiningStation: (systemID, security, maxHops) => (overrides.noStation !== true && maxHops >= 1 ? { systemID: NEAR_SYSTEM, stationID: 60_000_002 } : null),
+      findNearestBeltSystem: (systemID, security, maxHops) => (overrides.noBelts !== true && maxHops >= 2 ? { systemID: FAR_SYSTEM, hops: 2 } : null),
     },
-    "./playerBotConfigurationRuntime": { getSettings: () => ({ homeRangeJumps: overrides.range ?? 5 }) },
+    "./playerBotConfigurationRuntime": { getSettings: () => ({ homeRangeJumps: overrides.range ?? 5, riskTolerance: overrides.risk }) },
     "./playerBotEconomyRuntime": { JITA_SYSTEM_ID: 30000142 },
   };
   const module = { exports: {} };
@@ -98,4 +99,21 @@ test("miners work from the HQ when it can be a mining home, else the nearest bel
   assert.equal(load({ hqSecurity: 0.2 }).runtime.homeMiningStation({ characterID: 1 }), 60_000_002);
   assert.equal(load({ noStructure: true }).runtime.homeMiningStation({ characterID: 1 }), 0);
   assert.equal(load().runtime.searchOriginSystemID({ characterID: 1 }), HQ_SYSTEM);
+});
+
+test("a null-sec HQ without belts or a belt station nearby mines nearby belts and docks at home", () => {
+  const nullHome = { hqBelts: false, hqSecurity: -0.3, noStation: true, risk: 2 };
+  assert.deepEqual(plain(load(nullHome).runtime.homeMiningPlan({ characterID: 1 })),
+    { stationID: HQ, miningSystemID: FAR_SYSTEM, jumps: 2 });
+  assert.equal(load(nullHome).runtime.homeMiningStation({ characterID: 1 }), HQ);
+  assert.deepEqual(plain(load({ ...nullHome, noBelts: true }).runtime.homeMiningPlan({ characterID: 1 })),
+    { stationID: 0, miningSystemID: 0, jumps: 0 }, "no belts in range: no mining home");
+  assert.equal(load({ ...nullHome, risk: 0 }).runtime.homeMiningPlan({ characterID: 1 }).stationID, 0,
+    "the fear setting still keeps pilots out of a null-sec home");
+  assert.equal(load({ ...nullHome, quantumCore: false }).runtime.homeMiningPlan({ characterID: 1 }).stationID, 0,
+    "a structure without a core is no mining base");
+  assert.deepEqual(plain(load({ ...nullHome, noStation: false }).runtime.homeMiningPlan({ characterID: 1 })),
+    { stationID: 60_000_002, miningSystemID: NEAR_SYSTEM, jumps: 0 }, "a station beside belts in range comes first");
+  assert.deepEqual(plain(load().runtime.homeMiningPlan({ characterID: 1 })),
+    { stationID: HQ, miningSystemID: HQ_SYSTEM, jumps: 0 });
 });

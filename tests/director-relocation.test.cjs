@@ -11,7 +11,7 @@ const vm = require("node:vm");
 
 const text = fs.readFileSync(path.resolve(__dirname, "../integration/server/server/src/services/playerbots/playerBotDirectorRuntime.js"), "utf8");
 const start = text.indexOf("function canAssignAtCapacity(");
-const end = text.indexOf("function shouldDeferHumanCorporationBot(");
+const end = text.indexOf("function canResumeColonySetup(");
 const context = { Number, getMaxConcurrentCapacityRelocations: () => 100 };
 vm.runInNewContext(`${text.slice(start, end)}\nthis.can = canAssignAtCapacity;`, context);
 

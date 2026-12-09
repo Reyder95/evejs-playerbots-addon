@@ -33,7 +33,10 @@ async function scenario(kind, round) {
     systemLimit: 8,
     globalLimit: 12,
   };
-  const own = { itemID: 20, position: { x: 0, y: 0, z: 0 } },
+  // A retreating ship deep in its armor leaves at once; a healthier one
+  // waits a few seconds for its drones ("grace", Luna 2026-12-08).
+  const own = { itemID: 20, position: { x: 0, y: 0, z: 0 },
+      conditionState: kind === "grace" ? { shieldCharge: 0.2, armorDamage: 0.3, damage: 0 } : { shieldCharge: 0, armorDamage: 0.8, damage: 0 } },
     victim = { itemID: 10, position: { x: 100, y: 0, z: 0 } },
     target = { itemID: 90, position: { x: 500, y: 0, z: 0 } };
   const scopeValue = JSON.stringify(scope.resolveEntityInteractionScope(own));
@@ -88,7 +91,7 @@ async function scenario(kind, round) {
       operationID: "op",
       status: "active",
       emergencyRetreat: kind === "emergency",
-      threatRetreat: kind === "threat",
+      threatRetreat: kind === "threat" || kind === "grace",
     };
   if (kind === "disabled") settings.enabled = false;
   const scene = {
@@ -163,6 +166,16 @@ async function scenario(kind, round) {
     },
   );
   const adapter = module.exports;
+  if (kind === "grace") {
+    // Drones are called home and the pilot waits for them...
+    await adapter.advance(2, {});
+    assert.equal(adapter.hasLease(2), true, "a healthy retreating pilot waits for its drones");
+    assert.equal(recalled, 1);
+    assert.equal(drained, 1);
+    // ...for DRONE_GRACE_MS at most, then leaves whatever is still out.
+    db.state.leases[2].cleanupAt = Date.now() - adapter._testing.DRONE_GRACE_MS - 1;
+    released = 0; drained = 0; recalled = 0;
+  }
   await adapter.advance(2, { unavailable: kind === "window" });
   assert.equal(adapter.hasLease(2), false, kind + " must release ownership");
   assert.equal(moved, 0, kind + " must not navigate to previous work position");
@@ -176,6 +189,7 @@ async function scenario(kind, round) {
     for (const kind of [
       "emergency",
       "threat",
+      "grace",
       "paused",
       "offline",
       "window",
@@ -187,7 +201,7 @@ async function scenario(kind, round) {
     path.resolve(__dirname, "../test-output/P3/cleanup.json"),
     JSON.stringify({ passed: true, cases: results }, null, 2),
   );
-  console.log("PASS 70 cleanup/handoff scenarios");
+  console.log("PASS 80 cleanup/handoff scenarios");
 })().catch((e) => {
   console.error(e);
   process.exitCode = 1;

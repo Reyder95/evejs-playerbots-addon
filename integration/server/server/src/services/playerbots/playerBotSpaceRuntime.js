@@ -561,9 +561,13 @@ function syncListedPresence(bots) {
   if (directorProcessOwnsWork() && sight().enabled()) {
     const area = sight().playerArea();
     if (area.own.size) {
+      // Only pilots online (at work) are in Local, as the dashboard counts
+      // them; an offline pilot docked here is not (issue #58).
+      let working = new Set();
+      try { working = workingIDs(); } catch (_) { working = new Set(); }
       for (const bot of bots) {
         const id = normalizePositiveID(bot && bot.characterID);
-        if (!id || registeredActors.has(id)) continue;
+        if (!id || registeredActors.has(id) || !working.has(id)) continue;
         const record = readCharacterRecord(id) || {};
         if (!normalizePositiveID(record.stationID || record.structureID)) continue;
         const systemID = normalizePositiveID(record.solarSystemID);
@@ -613,9 +617,12 @@ function guestOf(id, record) {
 }
 function buildDockedGuestIndex(bots) {
   const byLocation = new Map();
+  // Offline pilots are not station guests.
+  let working = new Set();
+  try { working = workingIDs(); } catch (_) { working = new Set(); }
   for (const bot of bots) {
     const id = normalizePositiveID(bot && bot.characterID);
-    if (!id || registeredActors.has(id)) continue;
+    if (!id || registeredActors.has(id) || !working.has(id)) continue;
     // Out at its work site on paper: not a guest of the station.
     let operation = null;
     try { operation = require("./playerBotOperationRuntime").peekOperation(id); } catch (_) { operation = null; }
@@ -689,6 +696,77 @@ function spokeThere(characterID, roomName) {
 
 function listedLocalPilots(roomName) {
   return [...(listedByRoom.get(String(roomName || "")) || [])];
+}
+
+// Corp, alliance and militia channels list every member online, sessions or
+// not: a pilot at work out of sight is online, as a player elsewhere is.
+// Only rooms a connected player is in are kept; players in them are told of
+// arrivals and departures from here (sessions: syncScopedChannelPresence).
+const listedScopedByRoom = new Map(); // roomName -> Set(characterID)
+function scopedMembersOnline(roomNames) {
+  const out = new Map();
+  if (!roomNames.size || !directorProcessOwnsWork()) return out;
+  let working = new Set();
+  try { working = workingIDs(); } catch (_) { working = new Set(); }
+  for (const id of working) {
+    if (registeredActors.has(id)) continue;
+    const record = readCharacterRecord(id);
+    if (!record) continue;
+    const corporationID = normalizePositiveID(record.corporationID);
+    const allianceID = normalizePositiveID(record.allianceID);
+    const factionID = normalizePositiveID(record.warFactionID);
+    for (const roomName of [
+      corporationID ? `corp_${corporationID}` : "",
+      allianceID ? `alliance_${allianceID}` : "",
+      factionID ? `faction_${factionID}` : "",
+    ]) {
+      if (!roomName || !roomNames.has(roomName)) continue;
+      if (!out.has(roomName)) out.set(roomName, new Set());
+      out.get(roomName).add(id);
+    }
+  }
+  return out;
+}
+
+function syncListedScopedPresence() {
+  let xmpp;
+  try { xmpp = require("../chat/xmppStubServer"); } catch (_) { return; }
+  if (typeof xmpp.getOccupiedScopedRoomNames !== "function") return;
+  const occupied = xmpp.getOccupiedScopedRoomNames();
+  const next = scopedMembersOnline(occupied);
+  for (const [roomName, before] of listedScopedByRoom) {
+    const now = next.get(roomName) || new Set();
+    for (const id of before) {
+      // A pilot now registered is announced by syncScopedChannelPresence.
+      if (!now.has(id) && !registeredActors.has(id)) {
+        try { xmpp.broadcastPlayerBotScopedPresence(roomName, id, false); } catch (_) { /* next pass */ }
+      }
+    }
+  }
+  for (const [roomName, now] of next) {
+    const before = listedScopedByRoom.get(roomName) || new Set();
+    for (const id of now) {
+      if (!before.has(id)) {
+        try { xmpp.broadcastPlayerBotScopedPresence(roomName, id, true); } catch (_) { /* next pass */ }
+      }
+    }
+  }
+  listedScopedByRoom.clear();
+  for (const roomName of occupied) listedScopedByRoom.set(roomName, next.get(roomName) || new Set());
+}
+
+// A player joining a room nobody was in gets its members at once.
+function listedScopedPilots(roomName) {
+  const name = String(roomName || "").toLowerCase();
+  if (!name) return [];
+  if (!listedScopedByRoom.has(name)) {
+    try {
+      listedScopedByRoom.set(name, scopedMembersOnline(new Set([name])).get(name) || new Set());
+    } catch (_) {
+      return [];
+    }
+  }
+  return [...listedScopedByRoom.get(name)];
 }
 
 function syncScopedChannelPresence() {
@@ -2589,6 +2667,7 @@ function start() {
     if (overrideOn()) return;
     syncLocalPresence();
     syncScopedChannelPresence();
+    try { syncListedScopedPresence(); } catch (_) { /* next pass */ }
   }, LOCAL_PRESENCE_INTERVAL_MS);
   if (typeof localPresenceTimer.unref === "function") localPresenceTimer.unref();
   corporationBotPresenceTimer = setInterval(
@@ -2686,6 +2765,7 @@ module.exports = {
   routeOptionsFor,
   allianceBridgeEdges,
   listedLocalPilots,
+  listedScopedPilots,
   dockedDataGuests,
   makeReal,
   isShownOnline,

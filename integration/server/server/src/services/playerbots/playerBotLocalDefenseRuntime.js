@@ -23,6 +23,13 @@ function createCoordinator({ load, save, now = Date.now, config, canAssist }) {
       },
     );
   }
+  // Read-only view without the deep copy, for checks that never write.
+  function peek() {
+    const value = load();
+    if (value && value.schemaVersion !== 1)
+      throw new Error("UNSUPPORTED_LOCAL_DEFENSE_SCHEMA");
+    return value || { schemaVersion: 1, revision: 0, sequence: 0, events: {}, leases: {} };
+  }
   function commit(state) {
     state.revision += 1;
     save(clone(state));
@@ -479,6 +486,7 @@ function createCoordinator({ load, save, now = Date.now, config, canAssist }) {
     maintain,
     annotate,
     snapshot: read,
+    peek,
   };
 }
 module.exports = { createCoordinator };

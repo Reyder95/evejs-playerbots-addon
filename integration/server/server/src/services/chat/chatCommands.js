@@ -1305,6 +1305,17 @@ function formatBotLocalStatus(session, showAllSystems = false) {
     structure: localBots.filter((entry) => entry.locationKind === "structure").length,
     unknown: localBots.filter((entry) => entry.locationKind === "unknown").length,
   };
+  // Local lists the ones online (in a session or at work); the rest are
+  // offline, docked here.
+  let online = null;
+  try {
+    const space = require("../playerbots/playerBotSpaceRuntime");
+    if (typeof space.isShownOnline === "function") {
+      online = localBots.filter(({ bot }) => space.isShownOnline(bot.characterID)).length;
+    }
+  } catch {
+    online = null;
+  }
   const roles = new Map();
   for (const { bot } of localBots) roles.set(bot.specialty, (roles.get(bot.specialty) || 0) + 1);
   const roleSummary = [...roles.entries()].sort((left, right) => left[0].localeCompare(right[0]))
@@ -1320,6 +1331,7 @@ function formatBotLocalStatus(session, showAllSystems = false) {
   if (localBots.length > rows.length) rows.push(`… and ${localBots.length - rows.length} more bot(s).`);
   return [
     `${systemName} (${systemID}): ${localBots.length} bot(s): ${counts.space} in space, ${counts.station} at stations, ${counts.structure} in structures, ${counts.unknown} with unknown location.`,
+    ...(online === null ? [] : [`Online (in Local): ${online}; offline: ${localBots.length - online}.`]),
     `Roles: ${roleSummary}.`,
     ...(rows.length ? rows : ["There are no playerbots in this system."]),
     "Use /botlocal all to view the summary for every system.",

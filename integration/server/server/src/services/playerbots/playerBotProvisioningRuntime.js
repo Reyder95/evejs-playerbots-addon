@@ -37,8 +37,13 @@ function readState() {
   return { bots: {}, ...JSON.parse(JSON.stringify(data)) };
 }
 
+// One pilot's record: copy that record, not every pilot's.
 function getProvisioningRecord(characterID) {
-  return readState().bots[String(Math.trunc(Number(characterID) || 0))] || null;
+  repo.ensureTable(TABLE);
+  const result = repo.read(TABLE, PROVISIONING_PATH);
+  const bots = result.success && result.data && typeof result.data === "object" ? result.data.bots : null;
+  const record = bots && typeof bots === "object" ? bots[String(Math.trunc(Number(characterID) || 0))] : null;
+  return record ? JSON.parse(JSON.stringify(record)) : null;
 }
 
 // Skill typeIDs by name (static SDE values).

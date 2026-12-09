@@ -870,7 +870,12 @@ function getRoomOccupantCount(roomJid, client = null) {
   }
 
   if (descriptor.kind === "local" && descriptor.roomName) {
-    return chatRuntime.getVisibleLocalSessions(descriptor.roomName).length;
+    // Sessions plus docked playerbots listed without one, as the member list.
+    const sessions = chatRuntime.getVisibleLocalSessions(descriptor.roomName);
+    const sessionIDs = new Set(sessions.map((session) => getCharacterIDForSession(session)).filter((id) => id > 0));
+    const listed = getPlayerBotCharacterIDsForLocalRoom(descriptor.roomName)
+      .filter((characterID) => !sessionIDs.has(characterID)).length;
+    return sessions.length + listed;
   }
 
   const connectedCharacterIDs = getDistinctRoomCharacterIds(descriptor.normalizedRoomJid);
@@ -1556,11 +1561,36 @@ function getPlayerBotCharacterIDsForRoom(descriptor) {
   }
   if (!["corp", "fleet", "alliance", "faction"].includes(descriptor.kind)) return [];
   const roomName = descriptor.roomName.toLowerCase();
-  return sessionRegistry.getSessions()
+  const ids = sessionRegistry.getSessions()
     .filter((session) => session && session._playerBotActor === true &&
       getPlayerBotScopedRoomNames(session).has(roomName))
     .map((session) => getCharacterIDForSession(session))
     .filter((characterID) => characterID > 0);
+  // Members online out of sight (at work, no session) are in their corp,
+  // alliance and militia channels too, as a player online elsewhere is.
+  if (descriptor.kind !== "fleet") {
+    try {
+      const listed = require("../playerbots/playerBotSpaceRuntime").listedScopedPilots(roomName);
+      if (listed.length) return [...new Set([...ids, ...listed])];
+    } catch {
+      // Without the playerbot runtime only sessions are listed.
+    }
+  }
+  return ids;
+}
+
+// Corp, alliance and militia rooms a connected player is in: the rooms whose
+// out-of-sight members the playerbot runtime lists (listedScopedPilots).
+function getOccupiedScopedRoomNames() {
+  const names = new Set();
+  for (const roomJid of roomMembers.keys()) {
+    const descriptor = getRoomDescriptor(roomJid);
+    if (!descriptor || !descriptor.roomName || !["corp", "alliance", "faction"].includes(descriptor.kind)) continue;
+    const members = roomMembers.get(roomJid);
+    if (!members || ![...members].some((member) => member && member.socket && !member.socket.destroyed && member.boundJid)) continue;
+    names.add(String(descriptor.roomName).toLowerCase());
+  }
+  return names;
 }
 
 // Announce a playerbot joining or leaving a Local room to the pilots in it.
@@ -1582,6 +1612,13 @@ function broadcastPlayerBotLocalPresence(roomName, characterID, available) {
   for (const member of members) {
     if (!member || !member.socket || member.socket.destroyed || !member.boundJid) {
       continue;
+    }
+    // The client drops a pilot from its Local list on the admin "leave"
+    // command, as it does for a player who leaves (removeClientFromRoom);
+    // an unavailable presence alone leaves the bot listed until the player
+    // rejoins the room (issue #58).
+    if (!available && descriptor.kind === "local") {
+      sendAdminCommand(member, roomJid, { cmd: "leave", charid: normalizedCharacterID });
     }
     sendXml(member, buildRoomPresenceXml(roomJid, normalizedCharacterID, member, { available }));
     sent += 1;
@@ -3757,6 +3794,7 @@ module.exports = {
   broadcastRoomSubject,
   inviteCharacterToRoom,
   getPlayerBotScopedRoomNames,
+  getOccupiedScopedRoomNames,
   refreshSessionChatRolePresence,
   reassertSessionRoomPresence,
   scheduleSessionRoomPresenceReconcile,

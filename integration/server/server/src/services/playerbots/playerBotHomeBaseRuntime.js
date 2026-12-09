@@ -181,21 +181,45 @@ function chooseReturnHome(bot) {
 // mining home, else the nearest high-security station with belts in range of
 // it. 0 when the bot has no home or none is in range.
 function homeMiningStation(bot) {
+  return homeMiningPlan(bot).stationID;
+}
+
+// The mining base and the system whose belts it mines: { stationID,
+// miningSystemID, jumps }. The headquarters when its system has belts; else
+// the nearest station beside belts in range; else, as null-sec miners do, the
+// headquarters itself with the nearest belts in range, docking at home
+// between trips (Luna, 2026-12-08). { stationID: 0 } when there is none.
+function homeMiningPlan(bot) {
+  const none = { stationID: 0, miningSystemID: 0, jumps: 0 };
   const home = homeFor(bot);
-  if (!home) return 0;
+  if (!home) return none;
   const world = deps.worldData();
   const system = world.getSolarSystemByID(home.systemID) || {};
   const hasBelts = (world.getAsteroidBeltsForSystem(home.systemID) || []).length > 0;
   const structureOk = home.kind !== "structure" || home.hasQuantumCore === true;
   const floor = minWorkSecurity();
-  if (hasBelts && Number(system.security) >= floor && structureOk) return home.stationID;
-  try {
-    const jita = require("./playerBotEconomyRuntime").JITA_SYSTEM_ID;
-    const nearest = deps.operations().findNearestMiningStation(home.systemID, floor, homeRangeJumps(), [jita]);
-    return nearest ? positive(nearest.stationID) : 0;
-  } catch {
-    return 0;
+  if (hasBelts && Number(system.security) >= floor && structureOk) {
+    return { stationID: home.stationID, miningSystemID: home.systemID, jumps: 0 };
   }
+  let jita = 0;
+  try { jita = require("./playerBotEconomyRuntime").JITA_SYSTEM_ID; } catch { jita = 0; }
+  try {
+    const nearest = deps.operations().findNearestMiningStation(home.systemID, floor, homeRangeJumps(), [jita]);
+    if (nearest && positive(nearest.stationID)) {
+      return { stationID: positive(nearest.stationID), miningSystemID: positive(nearest.systemID), jumps: 0 };
+    }
+  } catch { /* try the headquarters */ }
+  if (!structureOk || Number(system.security) < floor) return none;
+  try {
+    const operations = deps.operations();
+    const belts = typeof operations.findNearestBeltSystem === "function"
+      ? operations.findNearestBeltSystem(home.systemID, floor, homeRangeJumps(), [jita])
+      : null;
+    if (belts && positive(belts.systemID)) {
+      return { stationID: home.stationID, miningSystemID: positive(belts.systemID), jumps: Math.max(0, Math.trunc(Number(belts.hops) || 0)) };
+    }
+  } catch { /* no mining home */ }
+  return none;
 }
 
 // The lowest system security pilots work in: the "fear" setting. 0 keeps
@@ -244,6 +268,7 @@ module.exports = {
   distanceFromHome,
   getHomeBase,
   homeMiningStation,
+  homeMiningPlan,
   gateCampBase,
   homeRangeJumps,
   jumpsBetween,

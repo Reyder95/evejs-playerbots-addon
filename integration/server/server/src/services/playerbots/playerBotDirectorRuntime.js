@@ -41,7 +41,9 @@ const EMPTY_SALE_RETRY_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 const UPGRADE_RETRY_COOLDOWN_MS = 60 * 60 * 1000;
 const UPGRADE_MARKET_QUEUE_RETRY_MS = 5 * 60 * 1000;
 // Bots of a player corporation kept working while a member is online (Settings > Population).
-function minProductivePerHumanCorp() { try { return Number(require("./playerBotConfigurationRuntime").setting("humanCorpWorkingMin", 3)); } catch (_) { return 3; } }
+// A player corporation online keeps at least this many pilots on productive
+// work (mining, hauling, selling) first, ahead of other corporations.
+function minProductivePerHumanCorp() { return 3; }
 const DEFAULT_MAX_CONCURRENT_WORK = 25_000;
 // A light director pass may run every few seconds for a large connected
 // roster. Resume and start work in bounded waves so filling the work queue
@@ -624,16 +626,6 @@ function canAssignAtCapacity(options = {}) {
   }
   if (options.needsMinimumProductiveWork === true || active < limit) return true;
   return false;
-}
-
-function shouldDeferHumanCorporationBot(options = {}) {
-  return options.hasHuman === true &&
-    options.headquartersStructure !== true &&
-    options.needsMinimumProductiveWork !== true &&
-    options.overSystemLimit !== true &&
-    !options.escortAssignment &&
-    !options.coreInstallPlan &&
-    !options.structureMaintenancePlan;
 }
 
 function canResumeColonySetup(activeCount, limit = getMaxConcurrentColonySetups()) {
@@ -1729,6 +1721,26 @@ function freeCombatShip(bot, role, rung, stationID, character, now = Date.now())
 // (when on) supplies one; otherwise the corporation buys its doctrine ship
 // (the normal upgrade, paid with the corporation's help). With nothing to pay
 // for it, the pilot waits docked at headquarters.
+// A sovereignty pilot with no objective guards its corporation's miners or
+// patrols as security: in its security ship, or getting one the way security
+// pilots do (its hangar, the corporation's stock, GM help or a purchase).
+function chooseIdleSovereigntySecurity(bot, operationRuntime, options = {}) {
+  if (!bot || bot.specialty !== "sovereignty") return null;
+  if (operationRuntime.hasRoleShipFit(bot, "security")) {
+    try {
+      const request = require("./playerBotMiningEscortRuntime").findPendingMiningEscortRequest(bot);
+      const profile = operationRuntime.getRoleShipFitProfile(bot, "security");
+      if (request && (Number(profile && profile.maxSiteDifficulty) || 0) >= Number(request.requiredTier)) {
+        return { kind: "combat", mode: "security", miningEscortForCharacterID: request.characterID };
+      }
+    } catch (_) { /* a patrol instead */ }
+    return { kind: "combat", mode: "security" };
+  }
+  const rearm = chooseRearmAssignment(bot, "security", operationRuntime, options);
+  if (rearm && rearm.kind === "combat") return { kind: "combat", mode: "security" };
+  return rearm;
+}
+
 function chooseRearmAssignment(bot, role, operationRuntime, options = {}, upgrade = null) {
   const id = Number(bot.characterID) || 0;
   const note = (reason) => {
@@ -2182,6 +2194,22 @@ function chooseAssignment(bot, options = {}) {
       let hub = null;
       try { hub = require("./playerBotSovHubRuntime").planFor(bot); } catch (_) { hub = null; }
       if (hub) return hub;
+    }
+    // A target but the pilot sits in another ship (it guarded miners in the
+    // meantime): back into its sovereignty ship from the hangar.
+    if (objective && typeof operationRuntime.boardHangarCombatShip === "function") {
+      const dockedAt = Number((readSharedCharacterRecord(bot.characterID) || {}).stationID ||
+        (readSharedCharacterRecord(bot.characterID) || {}).structureID) || 0;
+      try {
+        if (dockedAt && operationRuntime.boardHangarCombatShip(bot, role, dockedAt) &&
+            operationRuntime.hasRoleShipFit(bot, role)) return { kind: "sovereignty", objective };
+      } catch (_) { /* waits for its ship */ }
+    }
+    // Nothing to take or anchor: security work near home until there is
+    // (Luna, 2026-12-08), in a combat ship of its own.
+    if (!objective) {
+      const guard = chooseIdleSovereigntySecurity(bot, operationRuntime, options);
+      if (guard) return guard;
     }
     // Sovereignty pilots only deploy sovereignty hubs and run entosis links.
     if (fighterOnly(bot)) {
@@ -3099,15 +3127,8 @@ async function runDirectorInternal(bots = [], options = {}) {
         },
       }
       : null;
-    if (shouldDeferHumanCorporationBot({
-      hasHuman,
-      needsMinimumProductiveWork,
-      overSystemLimit,
-      escortAssignment,
-      coreInstallPlan,
-      structureMaintenancePlan,
-      headquartersStructure: headquartersWorkCanStart,
-    })) { skipped(bot, "human corporation pilot, held for its players"); continue; }
+    // A player corporation's bots work like any others while its players are
+    // online (Luna, 2026-12-08); orders and fleets still take them off work.
     // A live belt-rat request has priority over new market work so a fitted
     // security pilot can respond as soon as its current operation completes.
     // A small deterministic cohort handles PI launches automatically; other
@@ -3868,7 +3889,7 @@ module.exports = {
     chooseAssignment, chooseMiningAssignment, isFiniteDestinationWork, countBotRosterBySystem, applyRelocationReservations,
     chooseStructureMaintenanceAssignment,
     choosePostCapacityAssignment, findRelocationStation, selectWorkToPause, getCapacityWorkEntries,
-    countActiveCapacityRelocations, canAssignAtCapacity, shouldDeferHumanCorporationBot,
+    countActiveCapacityRelocations, canAssignAtCapacity,
     canResumeColonySetup, shouldResumeQueuedColonySetup, isPiWorkCohort,
     PI_COLLECTION_COHORT_SIZE, PI_SETUP_COHORT_SIZE,
     canReserveSystemArrival, shouldQueueUpgradeForMarketCapacity, shouldRetargetUpgradeMarket,

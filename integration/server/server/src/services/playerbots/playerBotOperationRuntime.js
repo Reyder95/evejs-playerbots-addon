@@ -1283,6 +1283,66 @@ function findNearestMiningStation(fromSystemID, minSecurity = 0.45, maxHops = 15
   return null;
 }
 
+// The nearest system with asteroid belts at or above minSecurity, within
+// maxHops gates (never pathing below minSecurity): { systemID, hops } or null.
+// Miners based at a structure headquarters work these belts and dock at home.
+function findNearestBeltSystem(fromSystemID, minSecurity = 0.45, maxHops = 5, excludedSystemIDs = []) {
+  const start = normalizePositiveInteger(fromSystemID);
+  if (!start) return null;
+  const excluded = new Set((Array.isArray(excludedSystemIDs) ? excludedSystemIDs : [])
+    .map((systemID) => normalizePositiveInteger(systemID)).filter(Boolean));
+  const visited = new Set([start]);
+  let frontier = [start];
+  for (let hops = 0; hops <= maxHops && frontier.length; hops += 1) {
+    const found = frontier.filter((systemID) => !excluded.has(systemID) &&
+      Number((worldData.getSolarSystemByID(systemID) || {}).security) >= minSecurity &&
+      (worldData.getAsteroidBeltsForSystem(systemID) || []).length > 0).sort((left, right) => left - right);
+    if (found.length) return { systemID: found[0], hops };
+    const next = [];
+    for (const systemID of frontier) {
+      for (const gate of worldData.getStargatesForSystem(systemID) || []) {
+        const destination = worldData.getStargateByID(gate.destinationID);
+        const nextSystemID = normalizePositiveInteger(gate.destinationSolarSystemID) ||
+          normalizePositiveInteger(destination && destination.solarSystemID);
+        const nextSystem = nextSystemID && worldData.getSolarSystemByID(nextSystemID);
+        if (!nextSystem || visited.has(nextSystemID) || Number(nextSystem.security) < minSecurity) continue;
+        visited.add(nextSystemID);
+        next.push(nextSystemID);
+      }
+    }
+    frontier = next;
+  }
+  return null;
+}
+
+// The system a mining operation's belts are in: its own when the base is a
+// headquarters without belts (homeMiningPlan), else the base's system.
+function miningSystemOf(operation) {
+  return normalizePositiveInteger(operation && operation.miningSystemID) ||
+    stationSystemID(operation && operation.homeStationID);
+}
+
+// The system of the trip under way (a moon field is always at the base).
+function miningTripSystemOf(operation) {
+  return normalizePositiveInteger(operation && operation.tripSystemID) || miningSystemOf(operation);
+}
+
+// A miner working from its headquarters falls back home, never to a far
+// repair station that would then become its mining base.
+function minerEvacuationStation(operation, bot) {
+  if (normalizePositiveInteger(operation && operation.miningSystemID) && normalizePositiveInteger(operation.homeStationID)) {
+    return normalizePositiveInteger(operation.homeStationID);
+  }
+  return findThreatEvacuationStation(bot);
+}
+
+// Rough time one gate jump takes, each way, on a simulated trip to belts
+// outside the base system.
+const MINING_JUMP_TRAVEL_MS = 50_000;
+// Empty returns in a row (rats, no escort, unsafe belts) before the job ends
+// and the director finds other work (Luna, 2026-12-08).
+const MAX_EMPTY_MINING_RETURNS = 3;
+
 // ---------------------------------------------------------------- hauling
 
 function findHaulStacks(operation, bot) {
@@ -1393,8 +1453,10 @@ function observeLiveMiningTrip(bot, delivered, elapsedMs, systemID = 0) {
 
 function startSimulatedMiningTrip(operation, bot, belt, moonField = null) {
   const fidelity = require("./playerBotFidelityRuntime");
-  const systemID = stationSystemID(operation.homeStationID);
+  const systemID = moonField ? stationSystemID(operation.homeStationID) : miningSystemOf(operation);
+  const homeSystemID = stationSystemID(operation.homeStationID);
   if (!fidelity.shouldSimulate(systemID, { characterID: bot.characterID })) return null;
+  if (homeSystemID !== systemID && !fidelity.shouldSimulate(homeSystemID, { characterID: bot.characterID })) return null;
   const character = getCharacterRecord(bot.characterID) || {};
   if (Number(character.stationID || character.structureID) !== Number(operation.homeStationID)) return null;
   const plan = fidelity.planMiningTrip({
@@ -1406,9 +1468,11 @@ function startSimulatedMiningTrip(operation, bot, belt, moonField = null) {
   if (!plan) return null;
   const now = Date.now();
   operation.beltID = Number(belt.itemID);
+  operation.tripSystemID = systemID;
   let lost = false;
-  try { lost = require("./playerBotSimJobRuntime").plan("mining", stationSystemID(operation.homeStationID)).lost; } catch (_) { lost = false; }
-  operation.simTrip = { startedAt: now, endsAt: now + plan.durationMs, ore: plan.ore, shipID: Number(character.shipID) || 0, lost };
+  try { lost = require("./playerBotSimJobRuntime").plan("mining", systemID).lost; } catch (_) { lost = false; }
+  const travelMs = systemID === homeSystemID ? 0 : 2 * MINING_JUMP_TRAVEL_MS * Math.max(1, Number(operation.miningJumps) || 1);
+  operation.simTrip = { startedAt: now, endsAt: now + plan.durationMs + travelMs, ore: plan.ore, shipID: Number(character.shipID) || 0, lost };
   operation.stage = "sim-mining";
   if (moonField) { try { require("./playerBotMoonMiningRuntime").notePaperTrip(moonField.extractionID, plan.m3); } catch (_) { /* tally only */ } }
   record(operation, `Trip ${operation.trips + 1} to ${moonField ? `the moon ore field at refinery ${moonField.structureID}` : `asteroid belt ${operation.beltID}`} is simulated (no player nearby): about ${Math.round(plan.m3)} m³ over ${Math.round(plan.durationMs / 60_000)} min.`);
@@ -1458,7 +1522,7 @@ async function finishSimulatedMiningTrip(operation, bot) {
   const fidelity = require("./playerBotFidelityRuntime");
   const sim = operation.simTrip;
   const now = Date.now();
-  const systemID = stationSystemID(operation.homeStationID);
+  const systemID = miningTripSystemOf(operation);
   const promoted = !fidelity.shouldSimulate(systemID, { characterID: bot.characterID });
   if (sim && now < Number(sim.endsAt) && !promoted) {
     return { delayMs: Math.min(Number(sim.endsAt) - now, 60_000) };
@@ -1520,7 +1584,7 @@ async function finishSimulatedMiningTrip(operation, bot) {
 }
 
 function pickBelt(operation, now = Date.now()) {
-  const belts = worldData.getAsteroidBeltsForSystem(stationSystemID(operation.homeStationID)) || [];
+  const belts = worldData.getAsteroidBeltsForSystem(miningSystemOf(operation)) || [];
   if (!belts.length) return null;
   const danger = operation.dangerousBelts || {};
   const safe = belts.filter((belt) => now - Number(danger[String(belt.itemID)] || 0) > BELT_DANGER_MS);
@@ -1587,7 +1651,7 @@ async function advanceMining(operation, bot) {
       }
       if (defense.tankLeft(attached.entity) < defense.FLEE_TANK) {
         operation.incomingThreat.action = "retreat";
-        operation.threatReturnStationID = findThreatEvacuationStation(bot);
+        operation.threatReturnStationID = minerEvacuationStation(operation, bot);
         operation.dangerousBelts = { ...(operation.dangerousBelts || {}), [String(operation.beltID)]: now };
         operation.stage = "return";
         record(operation, "Tank below 40%; the miner pulls its drones and warps out.");
@@ -1619,7 +1683,7 @@ async function advanceMining(operation, bot) {
         if (escort.destroyed || !escort.assigned || !escortOperation ||
             !ACTIVE_STATUSES.has(escortOperation.status)) {
           operation.incomingThreat.action = "retreat";
-          operation.threatReturnStationID = findThreatEvacuationStation(bot);
+          operation.threatReturnStationID = minerEvacuationStation(operation, bot);
           operation.dangerousBelts = { ...(operation.dangerousBelts || {}), [String(operation.beltID)]: now };
           operation.stage = "return";
           record(operation, `Mining escort ${escort.characterName || escort.characterID || "assigned"} cannot cover the hostile ship; lasers stopped and the miner is withdrawing.`);
@@ -1630,7 +1694,7 @@ async function advanceMining(operation, bot) {
             Number(escortOperation.targetID) !== threatID &&
             Number(escortOperation.defensiveTargetID) !== threatID) {
           operation.incomingThreat.action = "retreat";
-          operation.threatReturnStationID = findThreatEvacuationStation(bot);
+          operation.threatReturnStationID = minerEvacuationStation(operation, bot);
           operation.stage = "return";
           record(operation, "The security escort could not establish a legal response to the attacker; the miner is withdrawing.");
           await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
@@ -1658,7 +1722,7 @@ async function advanceMining(operation, bot) {
         (!getMiningModules(bot).length && !isMiningCommandShip(bot))) {
       return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", "No mining ship is available (capsule or no fitted miner); the director must assign another ship.");
     }
-    const belts = worldData.getAsteroidBeltsForSystem(stationSystemID(operation.homeStationID)) || [];
+    const belts = worldData.getAsteroidBeltsForSystem(miningSystemOf(operation)) || [];
     // A moon ore field of the pilot's corporation or alliance comes before any belt.
     let moonField = null;
     try { moonField = require("./playerBotMoonMiningRuntime").fieldFor(bot, stationSystemID(operation.homeStationID)); } catch (_) { moonField = null; }
@@ -1667,7 +1731,8 @@ async function advanceMining(operation, bot) {
     const belt = moonField ? { itemID: moonField.rockID } : pickBelt(operation);
     if (!belt) {
       const now = Date.now();
-      if (operation.autonomous === true && operation.territorialOperation !== true) {
+      // A headquarters miner waits for its home belts to calm down.
+      if (operation.autonomous === true && operation.territorialOperation !== true && !normalizePositiveInteger(operation.miningSystemID)) {
         const currentSystemID = stationSystemID(operation.homeStationID);
         operation.dangerousMiningSystems = Object.fromEntries(
           Object.entries(operation.dangerousMiningSystems || {}).filter(([, at]) => now - Number(at) < BELT_DANGER_MS),
@@ -1701,6 +1766,8 @@ async function advanceMining(operation, bot) {
       : await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", result.message);
     operation.beltID = Number(belt.itemID);
     operation.tripStartedAt = Date.now();
+    operation.tripSystemID = moonField ? stationSystemID(operation.homeStationID) : miningSystemOf(operation);
+    operation.miningEscortSystemID = operation.tripSystemID;
     operation.stage = "to-belt";
     record(operation, moonField
       ? `Undocked; trip ${operation.trips + 1} to the moon ore field at refinery ${moonField.structureID}.`
@@ -1723,7 +1790,7 @@ async function advanceMining(operation, bot) {
     const escortState = escortRuntime.getEscortState(operation);
     if (escortState.destroyed) {
       space.stopMining(bot);
-      operation.threatReturnStationID = findThreatEvacuationStation(bot);
+      operation.threatReturnStationID = minerEvacuationStation(operation, bot);
       operation.dangerousBelts = { ...(operation.dangerousBelts || {}), [String(operation.beltID)]: Date.now() };
       operation.miningEscortLost = true;
       operation.stage = "return";
@@ -1798,7 +1865,7 @@ async function advanceMining(operation, bot) {
         if (noQualifiedEscort || escortResponseExpired) {
           operation.dangerousBelts = { ...(operation.dangerousBelts || {}), [String(operation.beltID)]: Date.now() };
           operation.stage = "return";
-          operation.threatReturnStationID = findThreatEvacuationStation(bot);
+          operation.threatReturnStationID = minerEvacuationStation(operation, bot);
           record(operation, noQualifiedEscort
             ? `No validated security fit can cover risk tier ${Number(escort.requiredTier || operation.escortRequiredTier) || "unknown"}; leaving belt ${operation.beltID} with ${visiblePirateNpcCount} visible pirate rat(s).`
             : `Escort ${coverage.characterName || coverage.characterID || operation.escortCharacterName || "assigned"} did not engage within ${Math.round(MINING_ESCORT_MAX_RESPONSE_WAIT_MS / 1000)} seconds; leaving belt ${operation.beltID} with ${visiblePirateNpcCount} visible pirate rat(s).`);
@@ -1833,6 +1900,12 @@ async function advanceMining(operation, bot) {
   if (operation.stage === "to-belt") {
     const state = space.getSpaceState(bot);
     if (!state.inSpace || state.busy) return { delayMs: TRAVEL_DELAY_MS };
+    // Belts outside the base system: fly the gates there first.
+    const tripSystemID = miningTripSystemOf(operation);
+    if (tripSystemID && tripSystemID !== normalizePositiveInteger((getCharacterRecord(bot.characterID) || {}).solarSystemID)) {
+      const travel = travelToSystem(operation, bot, tripSystemID);
+      if (travel) return travel;
+    }
     let distance = state.distanceTo(operation.beltID);
     if (distance === null && Number(operation.moonFieldID) > 0) {
       // That rock is gone: another rock of the field, or a belt when the field is mined out.
@@ -2047,9 +2120,13 @@ async function advanceMining(operation, bot) {
     if (!Object.keys(delivered).length) {
       if (operation.shipLost) return await (typeof blockDurable === "function" ? blockDurable : block)(operation, "blocked", "Mining ship lost before ore could be unloaded.");
       operation.dangerousBelts = { ...operation.dangerousBelts, [operation.beltID]: Date.now() };
-      operation.stage = "undock";
+      operation.emptyReturns = (Number(operation.emptyReturns) || 0) + 1;
       operation.miningCargoSnapshot = {};
       operation.miningPhaseKey = null;
+      if (operation.emptyReturns >= MAX_EMPTY_MINING_RETURNS) {
+        return await (typeof finishDurable === "function" ? finishDurable : finish)(operation, `${operation.emptyReturns} trips in a row came back empty (rats, no escort or unsafe belts); the job ends and the director finds other work.`);
+      }
+      operation.stage = "undock";
       record(operation, "Empty return; no productive trip counted. Selecting another belt after docking.");
       await (typeof saveOperationDurable === "function" ? saveOperationDurable : saveOperation)(operation);
       return { delayMs: STEP_DELAY_MS };
@@ -2057,9 +2134,10 @@ async function advanceMining(operation, bot) {
     if (operation.simulatedTrip) {
       delete operation.simulatedTrip;
     } else if (!operation.shipLost && Number(operation.tripStartedAt) > 0) {
-      observeLiveMiningTrip(bot, delivered, Date.now() - Number(operation.tripStartedAt), stationSystemID(operation.homeStationID));
+      observeLiveMiningTrip(bot, delivered, Date.now() - Number(operation.tripStartedAt), miningTripSystemOf(operation));
     }
     operation.trips += 1;
+    operation.emptyReturns = 0;
     operation.miningCargoSnapshot = {};
     operation.miningPhaseKey = null;
     record(operation, `Trip ${operation.trips}: unloaded ore ${JSON.stringify(result.unloaded)}.`);
@@ -3564,6 +3642,14 @@ function hasRoleShipFit(bot, role, options = {}) {
     if (options.allowPartialDrones === true) {
       for (const [typeID, quantity] of requiredDroneTypes) requiredDroneTypes.set(typeID, Math.min(quantity, droneCounts.get(typeID) || 0));
     }
+    // Docked, the full fit check (a Dogma graph per call) is remembered for a
+    // short while. The key holds the modules, drones and charges, so a
+    // refit, a new ship or a restock asks again at once.
+    const docked = !entity;
+    const fitReadiness = docked ? fitReadinessCache() : null;
+    const readinessKey = docked ? fitReadiness.key(bot, shipID, role, rung, fitted, requiredDroneTypes, totalChargeCounts) : "";
+    const remembered = docked ? fitReadiness.remembered(readinessKey) : undefined;
+    if (remembered !== undefined) return remembered;
     const shipItem = itemStore.findItemById(shipID) || {};
     entity ||= {
       itemID: shipID,
@@ -3577,9 +3663,23 @@ function hasRoleShipFit(bot, role, options = {}) {
       droneDamageTypeByID: rung.droneDamageTypeByID,
       deployedDrones,
     });
-    if (!fitResult.success || fitResult.fit.ready !== true) return false;
+    const ready = Boolean(fitResult.success && fitResult.fit.ready === true);
+    if (docked) fitReadiness.remember(readinessKey, ready);
+    if (!ready) return false;
   }
   return true;
+}
+
+// Docked fighters' fit verdicts (playerBotFitReadinessCache.js). The director
+// asks several times per pilot per pass; after a restart that was the
+// busiest thing on the game thread.
+// Loaded on first use, like the other helpers hasRoleShipFit reaches.
+function fitReadinessCache() {
+  return require("./playerBotFitReadinessCache");
+}
+// New skills can make a docked fit ready: injectors and grants call this.
+function forgetFitReadiness(characterID) {
+  fitReadinessCache().forget(characterID);
 }
 
 function getRoleShipFitProfile(bot, role) {
@@ -7317,8 +7417,22 @@ function startMining(botQuery, maxTrips = 1, options = {}) {
   const marketStationWasConfigured = Boolean(normalizePositiveInteger(options.marketStationID));
   // Autonomous miners work from their corporation's headquarters, or the
   // nearest belt station to it (playerBotHomeBaseRuntime.js).
+  let miningSystemID = 0;
+  let miningJumps = 0;
   if (!homeStationID && options.autonomous === true) {
-    try { homeStationID = normalizePositiveInteger(require("./playerBotHomeBaseRuntime").homeMiningStation(bot)); } catch (_) { homeStationID = 0; }
+    try {
+      const homeBase = require("./playerBotHomeBaseRuntime");
+      const plan = typeof homeBase.homeMiningPlan === "function"
+        ? homeBase.homeMiningPlan(bot)
+        : { stationID: homeBase.homeMiningStation(bot) };
+      homeStationID = normalizePositiveInteger(plan && plan.stationID);
+      // Belts outside the base system (a null-sec headquarters without belts).
+      const planSystemID = normalizePositiveInteger(plan && plan.miningSystemID);
+      if (homeStationID && planSystemID && planSystemID !== stationSystemID(homeStationID)) {
+        miningSystemID = planSystemID;
+        miningJumps = Math.max(1, normalizePositiveInteger(plan.jumps) || 1);
+      }
+    } catch (_) { homeStationID = 0; }
   }
   if (!homeStationID) {
     const currentStationID = normalizePositiveInteger(character.stationID);
@@ -7385,6 +7499,7 @@ function startMining(botQuery, maxTrips = 1, options = {}) {
     refine: options.refine !== false,
     sell: options.sell !== false,
     marketStationID,
+    ...(miningSystemID ? { miningSystemID, miningJumps } : {}),
     optimizeMarketDestination: options.optimizeMarketDestination === true || !marketStationWasConfigured,
     territorialOperation: options.territorialOperation === true,
     unitsListed: 0,
@@ -7406,7 +7521,7 @@ function startMining(botQuery, maxTrips = 1, options = {}) {
       operation, bot, homeStationID, Number(bot.corporationID),
     );
   }
-  record(operation, `Mining from ${homeStationID}: ${trips} trip(s)${operation.refine ? "; ore will be reprocessed" : ""}${operation.sell ? "; output will be sold or listed" : "; output will stay in the personal hangar"}.`);
+  record(operation, `Mining from ${homeStationID}${miningSystemID ? ` (belts in system ${miningSystemID}, ${miningJumps} jump(s) away)` : ""}: ${trips} trip(s)${operation.refine ? "; ore will be reprocessed" : ""}${operation.sell ? "; output will be sold or listed" : "; output will stay in the personal hangar"}.`);
   saveOperation(operation);
   return { success: true, operation, message: `${bot.characterName} will mine from ${homeStationID} for ${trips} trip(s)${operation.refine ? " and reprocess the ore" : ""}${operation.sell ? " and sell or list the output" : "; output will remain in the personal hangar"} (operation ${operation.operationID}).` };
 }
@@ -7414,8 +7529,11 @@ function startMining(botQuery, maxTrips = 1, options = {}) {
 function canStartCombatModeForPilot(bot, mode, hasCombatFit) {
   const normalizedMode = String(mode || "").trim().toLowerCase();
   const shipRole = ["war", "nullsec-conflict", "gate-camp"].includes(normalizedMode) ? "security" : normalizedMode;
+  // A sovereignty pilot with nothing to take guards and patrols as security
+  // in a security ship (Luna, 2026-12-08).
   return Boolean(bot && (bot.specialty === shipRole ||
-    normalizedMode === "war" && hasCombatFit === true));
+    normalizedMode === "war" && hasCombatFit === true ||
+    normalizedMode === "security" && bot.specialty === "sovereignty" && hasCombatFit === true));
 }
 
 function startCombat(botQuery, mode = "security", options = {}) {
@@ -7469,7 +7587,7 @@ function startCombat(botQuery, mode = "security", options = {}) {
         !["to-belt", "mining"].includes(miningOperation.stage)) {
       return { success: false, message: "The mining operation is no longer active on an asteroid belt." };
     }
-    const systemID = stationSystemID(miningOperation.homeStationID);
+    const systemID = normalizePositiveInteger(miningOperation.miningEscortSystemID) || stationSystemID(miningOperation.homeStationID);
     const beltID = normalizePositiveInteger(miningOperation.beltID);
     const groupKey = require("./playerBotMiningEscortRuntime").getMiningEscortGroupKey(systemID, beltID);
     const requiredTier = require("./playerBotMiningEscortRuntime").getRequiredSecurityFitTier(systemID);
@@ -7902,7 +8020,7 @@ function setMiningIncomingThreat(characterID, attackerEntityID, details = {}) {
   if (bot) getSpace().stopMining(bot);
   if (operation.incomingThreat.action === "retreat") {
     operation.stage = "return";
-    operation.threatReturnStationID = findThreatEvacuationStation(bot);
+    operation.threatReturnStationID = minerEvacuationStation(operation, bot);
     operation.dangerousBelts = { ...(operation.dangerousBelts || {}), [String(operation.beltID)]: Date.now() };
   }
   record(operation, operation.incomingThreat.action === "escort"
@@ -8910,6 +9028,7 @@ function fleetCommanderShouldWait(characterID, phase) {
 
 module.exports = {
   retireOperationForRemovedPilot,
+  forgetFitReadiness,
   _testingUnsellableStock: {
     markUnsellableStock,
     clearUnsellableStock,
@@ -8960,6 +9079,7 @@ module.exports = {
   travelToStation,
   travelToSystem,
   findNearestMiningStation,
+  findNearestBeltSystem,
   findBestRegionalSaleStation,
   hasSellableGoods,
   findSellableGoodsStation,

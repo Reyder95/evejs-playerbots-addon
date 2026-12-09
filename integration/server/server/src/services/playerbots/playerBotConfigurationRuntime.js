@@ -112,9 +112,6 @@ function defaults() {
     floorFillMinutes: envInteger("EVEJS_PLAYER_BOTS_FLOOR_FILL_MINUTES", 10, 1, 120),
     // A pilot that found no job tries again after this long.
     noJobRetrySeconds: envInteger("EVEJS_PLAYER_BOTS_NO_JOB_RETRY_SECONDS", 90, 15, 1800),
-    // While a member of a player corporation is online, its bots are held
-    // for orders except this many, which keep working.
-    humanCorpWorkingMin: envInteger("EVEJS_PLAYER_BOTS_HUMAN_CORP_WORKING_MIN", 3, 0, 300),
     // At most this share of the roster explores as a made job.
     fallbackExplorePercent: envInteger("EVEJS_PLAYER_BOTS_FALLBACK_EXPLORE_PERCENT", fallbackExploreFromEnv(), 0, 100),
     // Jobs
@@ -210,7 +207,6 @@ const BOUNDS = Object.freeze({
   coalitionMaxCorps: [2, 40],
   floorFillMinutes: [1, 120],
   noJobRetrySeconds: [15, 1800],
-  humanCorpWorkingMin: [0, 300],
   fallbackExplorePercent: [0, 100],
   explorationRangeJumps: [1, 20],
   colonyWideSearchHops: [0, 30],
