@@ -420,6 +420,7 @@ function createPlayerBotDashboardRuntime(options = {}) {
     const bySpecialty = new Map();
     const byCorporation = new Map();
     const bySystem = new Map();
+    const onlineBySystem = new Map();
     const locationByBotID = new Map();
     const latestOperations = typeof operations.getDashboardOperationSummary === "function"
       ? null
@@ -500,7 +501,12 @@ function createPlayerBotDashboardRuntime(options = {}) {
       }
 
       const systemID = positiveInteger(character.solarSystemID || character.solarsystemid);
-      if (systemID) bySystem.set(systemID, (bySystem.get(systemID) || 0) + 1);
+      if (systemID) {
+        bySystem.set(systemID, (bySystem.get(systemID) || 0) + 1);
+
+        if (space.isShownOnline(bot.characterID))
+          onlineBySystem.set(systemID, (onlineBySystem.get(systemID) || 0) + 1)
+      }
     }
 
     const onlineBotIDs = new Set();
@@ -838,7 +844,7 @@ function createPlayerBotDashboardRuntime(options = {}) {
     const systemsList = [...bySystem.entries()]
       .map(([systemID, botCount]) => {
         const system = worldData.getSolarSystemByID(systemID) || {};
-        return { systemID, systemName: String(system.solarSystemName || system.name || `System ${systemID}`), botCount };
+        return { systemID, systemName: String(system.solarSystemName || system.name || `System ${systemID}`), botCount, onlineCount: onlineBySystem.get(systemID) || 0};
       })
       .sort((left, right) => right.botCount - left.botCount || left.systemID - right.systemID);
     const maxPerSystem = require("./playerBotCapacityRuntime").getMaxAutonomousBotsPerSystem();
