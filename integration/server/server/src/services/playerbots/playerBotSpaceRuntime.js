@@ -501,17 +501,12 @@ function unregisterPresence(session, characterID) {
   registeredActors.delete(characterID);
   const sessionRegistry = spaceSessionRegistryRef || (spaceSessionRegistryRef = require("../chat/sessionRegistry"));
   const xmpp = require("../chat/xmppStubServer");
-  if (session && session._playerBotLocalRoom) {
+  const wasInLocal = Boolean(session && session._playerBotLocalRoom);
+  if (wasInLocal) {
     xmpp.broadcastPlayerBotLocalPresence(session._playerBotLocalRoom, characterID, false);
-    try {
-      require("../../_secondary/chat/chatRuntime").unregisterSession(session);
-    } catch (error) {
-      log.debug(`[PlayerBots] Local gateway leave failed char=${characterID}: ${error.message}`)
-    }
     session._playerBotLocalRoom = "";
   }
   if (session) {
-    session._playerBotLocalSystemID = 0;
     for (const roomName of session._playerBotScopedPresenceRooms || []) {
       xmpp.broadcastPlayerBotScopedPresence(roomName, characterID, false);
     }
@@ -522,6 +517,14 @@ function unregisterPresence(session, characterID) {
     connectedActorCount = Math.max(0, connectedActorCount - 1);
     announceOffline(characterID);
   }
+  if (wasInLocal) {
+    try {
+      require("../../_secondary/chat/chatRuntime").unregisterSession(session);
+    } catch (error) {
+      log.debug(`[PlayerBots] Local gateway leave failed char=${characterID}: ${error.message}`);
+    }
+  }
+  if (session) session._playerBotLocalSystemID = 0;
 }
 
 // Bots have no XMPP connection, so Local learns of their arrivals and
