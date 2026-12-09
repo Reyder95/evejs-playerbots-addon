@@ -545,22 +545,32 @@ function skipReason(id, entry) {
 
 async function execute(ids) {
   const startedAt = Date.now();
-  const all = roster();
-  const byID = new Map(all.map((bot) => [positive(bot.characterID), bot]));
-  const bots = ids.map((id) => byID.get(id)).filter(Boolean);
-  const reasons = new Map();
+  const results = [];
   let pass = null;
-  if (bots.length) {
-    pass = await deps.director().runDirector(bots, {
-      allBots: all,
-      skipGlobalMaintenance: true,
-      plannedByProcess: true,
-      fallback: true,
-      maxAttempts: bots.length,
-      skipReasons: reasons,
-    });
+  try {
+    const all = roster();
+    const byID = new Map(all.map((bot) => [positive(bot.characterID), bot]));
+    const bots = ids.map((id) => byID.get(id)).filter(Boolean);
+    const reasons = new Map();
+    if (bots.length) {
+      pass = await deps.director().runDirector(bots, {
+        allBots: all,
+        skipGlobalMaintenance: true,
+        plannedByProcess: true,
+        fallback: true,
+        maxAttempts: bots.length,
+        skipReasons: reasons,
+      });
+    }
+    for (const id of ids) {
+      results.push(byID.has(id) ? classify(id, startedAt, reasons) : { id, outcome: "skipped", reason: "left the roster" });
+    }
+  } catch (error) {
+    const message = error && error.message ? error.message : String(error);
+    state.lastError = `execute: ${message}`;
+    const reason = `execute error: ${message}`.slice(0, 140);
+    for (const id of ids.slice(results.length)) results.push({ id, outcome: "failed", reason });
   }
-  const results = ids.map((id) => (byID.has(id) ? classify(id, startedAt, reasons) : { id, outcome: "skipped", reason: "left the roster" }));
   const assigned = results.filter((result) => result.outcome === "assigned").map((result) => result.id);
   if (assigned.length) {
     try { deps.space().admitForWork(assigned); } catch (error) { state.lastError = `admit: ${error.message}`; }

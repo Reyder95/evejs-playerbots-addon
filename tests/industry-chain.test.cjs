@@ -56,3 +56,45 @@ test("gathering bases from the nearest suitable system with a station", () => {
   const site = gathering._testing.findSiteSystem(60000001, { maxJumps: 4, security: (sec) => sec < 0.45 });
   assert.deepEqual({ ...site }, { systemID: 3, stationID: 60000003 });
 });
+
+test("delivery failures keep the original job and never make it claimable for installation", () => {
+  const { deps, serviceRunningJobs, claimJob } = chain._testing;
+  const priorIndustry = deps.industry;
+  const priorSpace = deps.space;
+  const job = { id: 8, industryJobID: 99, status: "running" };
+  const plan = { corporationID: 98000001, jobs: [job] };
+  const operation = { runningJobs: [8] };
+  const records = [];
+  const kit = { record: (_operation, msg) => records.push(msg), save() {} };
+  let attempts = 0;
+  let nativeStatus = 3;
+  deps.industry = () => ({
+    getJobByID: () => ({ status: nativeStatus }),
+    deliverIndustryJob() {
+      attempts += 1;
+      if (attempts === 1) throw Error("IndustryJobNotFound");
+      nativeStatus = 101;
+      return { success: true };
+    },
+  });
+  deps.space = () => ({ getActorSession: () => ({}) });
+  try {
+    serviceRunningJobs(operation, {}, kit, plan);
+    assert.equal(job.status, "running");
+    assert.equal(job.industryJobID, 99);
+    assert.match(job.error, /IndustryJobNotFound/);
+    assert.deepEqual(operation.runningJobs, [8]);
+    assert.equal(claimJob(plan, 7), null);
+    serviceRunningJobs(operation, {}, kit, plan);
+    assert.equal(attempts, 1);
+    job.deliveryRetryAt = 1;
+    serviceRunningJobs(operation, {}, kit, plan);
+    assert.equal(attempts, 2);
+    assert.equal(job.status, "done");
+    assert.deepEqual(operation.runningJobs, []);
+    assert.match(records[0], /Delivered job 99/);
+  } finally {
+    deps.industry = priorIndustry;
+    deps.space = priorSpace;
+  }
+});
