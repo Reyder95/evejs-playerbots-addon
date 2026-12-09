@@ -287,3 +287,17 @@ test("queued corporation industry activity skills lead the curriculum, deduplica
     assert.deepEqual(training.planFor(bot).slice(0, 4), [...demand, [SKILL.industry, 3]]);
   } finally { training._testing.resetDeps(); }
 });
+
+test("each exploration curriculum starts with its own T1 frigate skill and uses the complete starter fit", () => {
+  const { starterForRace } = require("../integration/server/server/src/services/playerbots/playerBotExplorationFits");
+  for (const [raceID, name, hull, skill] of [
+    [1, "Heron", 605, 3330], [2, "Probe", 586, 3329],
+    [4, "Magnate", 29248, 3331], [8, "Imicus", 607, 3328],
+  ]) {
+    const fit = starterForRace(raceID);
+    assert.deepEqual([fit.name, fit.hullTypeID], [name, hull]);
+    assert.deepEqual(training.planFor({ specialty: "exploration", raceID })[0], [skill, 1]);
+    assert.deepEqual(fit.moduleTypeIDs, [17938, 22177, 22175, 439, 31213, 31213]);
+    assert.deepEqual(fit.fitCargoPlan, [{ typeID: 30013, quantity: 16, ammunition: true }]);
+  }
+});

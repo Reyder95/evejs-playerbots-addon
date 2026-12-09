@@ -2432,8 +2432,8 @@ const SHIP_LADDER = Object.freeze({
   // launcher: the Astero, then the Stratios with earnings. Rungs whose names
   // do not resolve in the static data are skipped.
   exploration: [
-    { name: "Astero", hullTypeID: "Astero", moduleTypeIDs: ["Core Probe Launcher I", "Relic Analyzer I", "Data Analyzer I"], minBalance: 90_000_000 },
-    { name: "Stratios", hullTypeID: "Stratios", moduleTypeIDs: ["Core Probe Launcher I", "Relic Analyzer I", "Data Analyzer I"], minBalance: 350_000_000, minEarnedProfit: 150_000_000 },
+    { name: "Astero", hullTypeID: "Astero", moduleTypeIDs: ["Core Probe Launcher I", "Relic Analyzer I", "Data Analyzer I"], fitCargoPlan: [{ typeID: 30013, quantity: 16, ammunition: true }], minBalance: 90_000_000 },
+    { name: "Stratios", hullTypeID: "Stratios", moduleTypeIDs: ["Core Probe Launcher I", "Relic Analyzer I", "Data Analyzer I"], fitCargoPlan: [{ typeID: 30013, quantity: 16, ammunition: true }], minBalance: 350_000_000, minEarnedProfit: 150_000_000 },
   ],
   mining: [
     { name: "Venture", hullTypeID: 32880, moduleTypeIDs: [483, 483], minBalance: 600_000 },
@@ -2614,9 +2614,9 @@ function matchingRoleRungs(bot, role, hullTypeID) {
     const catalog = require("./playerBotFitCatalogRuntime").ladderRungFor(bot, role, hullID);
     if (catalog) candidates.push(catalog);
   } catch (_) { /* the ladders still apply */ }
-  const all = typeof allRoleRungs === "function"
-    ? allRoleRungs(role)
-    : (SHIP_LADDER[role] || []).map(resolveShipLadderRung).filter(Boolean);
+  const all = role === "exploration" ? roleLadder(role, bot)
+    : typeof allRoleRungs === "function" ? allRoleRungs(role)
+      : (SHIP_LADDER[role] || []).map(resolveShipLadderRung).filter(Boolean);
   if (typeof fitDoctrines === "function" && fitDoctrines()) {
     const pilotLine = fitDoctrines().selectPilotLadder(all, bot, role, hullID).map(resolveShipLadderRung).filter(Boolean);
     for (const rung of pilotLine) {
@@ -2630,6 +2630,10 @@ function matchingRoleRungs(bot, role, hullTypeID) {
 }
 
 function roleLadder(role, bot) {
+  if (role === "exploration") {
+    return [require("./playerBotExplorationFits").starterForRace(botRaceID(bot)), ...SHIP_LADDER.exploration]
+      .map(resolveShipLadderRung).filter(Boolean);
+  }
   const rungs = (SHIP_LADDER[role] || []).map(resolveShipLadderRung).filter(Boolean);
   if (role !== "trade") {
     return typeof allRoleRungs === "function" ? allRoleRungs(role) : rungs;
@@ -3230,17 +3234,19 @@ function nextShipUpgrade(bot, role = "mining", options = {}) {
   const currentRung = currentIndex >= 0 && ladder[currentIndex].hullTypeID === currentHull ? ladder[currentIndex] : null;
   if (currentRung && ((currentRung.moduleTypeIDs || []).length || (currentRung.droneTypeIDs || []).length || (currentRung.fighterTypeIDs || []).length || (currentRung.cargoTypeIDs || []).length || (currentRung.fitCargoPlan || []).length)) {
     const itemStore = require("../inventory/itemStore");
+    const liveFitting = require("../fitting/liveFittingState");
     const shipID = Number(character.shipID) || 0;
     const fitted = (typeof listItemsAtLocation === "function"
       ? listItemsAtLocation(itemStore, bot.characterID, shipID)
       : itemStore.listCharacterItems(bot.characterID, { locationID: shipID }))
-      .filter((item) => Number(item.flagID) >= 11 && Number(item.flagID) <= 34);
+      .filter((item) => (currentRung.starterExploration
+        ? liveFitting.isFittedModuleItem(item)
+        : Number(item.flagID) >= 11 && Number(item.flagID) <= 34));
     const fittedModuleCounts = new Map();
     for (const item of fitted) fittedModuleCounts.set(Number(item.typeID), (fittedModuleCounts.get(Number(item.typeID)) || 0) + 1);
     const requiredModuleCounts = new Map();
     for (const typeID of currentRung.moduleTypeIDs || []) requiredModuleCounts.set(Number(typeID), (requiredModuleCounts.get(Number(typeID)) || 0) + 1);
     const missingModule = [...requiredModuleCounts].some(([typeID, count]) => (fittedModuleCounts.get(typeID) || 0) < count);
-    const liveFitting = require("../fitting/liveFittingState");
     const offlineModule = [...requiredModuleCounts].some(([typeID, count]) =>
       fitted.filter((item) => Number(item.typeID) === typeID).slice(0, count)
         .some((item) => !liveFitting.isEffectivelyOnlineModule(item)));

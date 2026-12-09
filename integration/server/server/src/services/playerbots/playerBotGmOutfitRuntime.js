@@ -78,7 +78,10 @@ function roleFor(bot) {
 
 // The rung this pilot should fly for its role.
 function targetRung(bot, role) {
-  const ladder = deps.operations().roleLadder(role, bot) || [];
+  const rawLadder = deps.operations().roleLadder(role, bot) || [];
+  const ladder = role === "exploration" && rawLadder.some((rung) => rung.starterExploration)
+    ? rawLadder.filter((rung) => !rung.starterExploration)
+    : rawLadder;
   if (!ladder.length) return null;
   const roll = hash(`${bot.characterID}:rung`) % 100;
   let index;
