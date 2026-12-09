@@ -7529,8 +7529,11 @@ function startMining(botQuery, maxTrips = 1, options = {}) {
 function canStartCombatModeForPilot(bot, mode, hasCombatFit) {
   const normalizedMode = String(mode || "").trim().toLowerCase();
   const shipRole = ["war", "nullsec-conflict", "gate-camp"].includes(normalizedMode) ? "security" : normalizedMode;
+  // A sovereignty pilot with nothing to take guards and patrols as security
+  // in a security ship (Luna, 2026-12-08).
   return Boolean(bot && (bot.specialty === shipRole ||
-    normalizedMode === "war" && hasCombatFit === true));
+    normalizedMode === "war" && hasCombatFit === true ||
+    normalizedMode === "security" && bot.specialty === "sovereignty" && hasCombatFit === true));
 }
 
 function startCombat(botQuery, mode = "security", options = {}) {

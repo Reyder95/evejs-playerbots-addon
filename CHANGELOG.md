@@ -6,8 +6,8 @@ the Windows launcher package adds a fourth number for its own releases.
 ## Unreleased: a smoother first hour, helpers that shoot, and an honest Local
 
 After a restart the game could stutter for a long while, security pilots who
-came to help in a fight only used drones, bots never left Local, and null-sec
-miners were sent to high-sec.
+came to help in a fight only used drones, bots never left Local, null-sec
+miners were sent to high-sec, and pilots sat docked at headquarters.
 
 **A smoother first hour after a restart**
 
@@ -75,8 +75,21 @@ miners were sent to high-sec.
   had run for two days. After 3 empty returns in a row the job ends and the
   director finds the pilot other work (a new mining job starts from home).
 
-No new settings. Like every restart, expect about an hour before the bots look
-busy again, and up to a day for a new or large roster.
+**Pilots at headquarters go to work**
+
+- **A player corporation's bots work while its players are online.** They used
+  to wait at headquarters for orders, all but 3 of them (the "Bots kept
+  working while you're online" setting). They now take jobs like every other
+  bot; your orders and fleets still take them off work. The setting
+  (`EVEJS_PLAYER_BOTS_HUMAN_CORP_WORKING_MIN`) is gone.
+- **Sovereignty pilots with nothing to take guard miners and patrol.** With
+  no system to capture and no hub to anchor, they sat docked. They now work
+  as security near home: they escort miners who call for help or patrol, in a
+  security ship from their hangar, the corporation's stock or the market.
+  When there is a target again they board their sovereignty ship and go.
+
+No new settings; one removed (above). Like every restart, expect about an hour
+before the bots look busy again, and up to a day for a new or large roster.
 
 ## Unreleased: combat pilots back at work
 

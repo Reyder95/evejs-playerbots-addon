@@ -117,10 +117,13 @@ function getEscortState(miningOperation) {
 // pilot the live belt request before starting another unrelated job. Mining
 // operations refresh lastPirateScanAtMs while a rat remains visible, so a stale
 // sighting cannot keep pulling guards across the region.
+const ESCORT_SPECIALTIES = new Set(["security", "sovereignty"]);
+
 function findPendingMiningEscortRequest(bot, options = {}) {
   const now = Number(options.now) || Date.now();
   const requireFit = options.requireFit === true;
-  if (!bot || bot.specialty !== "security" || bot.status === "paused" || bot.autonomyPaused === true) {
+  // Sovereignty pilots with nothing to take guard miners too (Luna, 2026-12-08).
+  if (!bot || !ESCORT_SPECIALTIES.has(bot.specialty) || bot.status === "paused" || bot.autonomyPaused === true) {
     return null;
   }
   const operationRuntime = require("./playerBotOperationRuntime");
@@ -233,7 +236,7 @@ function ensureMiningEscort(miner, miningOperation) {
     Number(readCharacter(miner.characterID).corporationID) || 0;
   const candidates = [];
   for (const bot of bots) {
-    if (!bot || Number(bot.characterID) === Number(miner.characterID) || bot.specialty !== "security" ||
+    if (!bot || Number(bot.characterID) === Number(miner.characterID) || !ESCORT_SPECIALTIES.has(bot.specialty) ||
         bot.status === "paused" || bot.autonomyPaused === true) continue;
     if (activeByCharacter.has(Number(bot.characterID))) continue;
     if (require("./playerBotLocalDefenseAdapter").hasLease(bot.characterID) ||
