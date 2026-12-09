@@ -65,6 +65,8 @@ const lazy = (path) => { let cached; return () => (cached ||= require(path)); };
 const deps = {
   graph: lazy("./playerBotIndustryGraph"),
   industry: lazy("../industry/industryRuntimeState"),
+  industryStaticData: lazy("../industry/industryStaticData"),
+  skillState: lazy("../skills/skillState"),
   itemStore: lazy("../inventory/itemStore"),
   registry: lazy("../inventory/itemTypeRegistry"),
   economy: lazy("./playerBotEconomyRuntime"),
@@ -757,7 +759,8 @@ function planCorporation(corporationID, options = {}) {
       .filter(([, until]) => Number(until) > Date.now())),
     dropped: Object.fromEntries(Object.entries((previous && previous.dropped) || {})
       .filter(([, until]) => Number(until) > Date.now())),
-    jobs: ((previous && previous.jobs) || []).filter((job) => ["claimed", "running"].includes(job.status)),
+    jobs: ((previous && previous.jobs) || []).filter((job) =>
+      ["claimed", "running"].includes(job.status) || (job.industryJobID && job.status === "queued")),
     targets: [],
     raw: {},
     buy: {},
@@ -884,23 +887,49 @@ function hasWork(corporationID) {
     memory.noPlan.set(positive(corporationID), Date.now() + IDLE_REPLAN_MS);
     return false;
   }
-  return Boolean(plan && (plan.needsOffice || plan.jobs.some((job) => job.status === "queued")));
+  const now = Date.now();
+  return Boolean(plan && (plan.needsOffice || plan.jobs.some((job) =>
+    job.status === "queued" ||
+    (job.status === "running" && job.industryJobID && Number(job.deliveryRetryAt || 0) <= now))));
 }
 
 // ---------------------------------------------------------------- job queue
+
+function characterMeetsJobSkills(characterID, job) {
+  let blueprint;
+  try {
+    const staticData = deps.industryStaticData();
+    blueprint = (staticData.getBlueprintByTypeID || staticData.getBlueprintDefinitionByTypeID)
+      .call(staticData, job.blueprintTypeID);
+  } catch (_) { /* Static data can be absent in an isolated runtime. */ }
+  const skills = (blueprint && blueprint.activities && blueprint.activities[job.activity] && blueprint.activities[job.activity].skills) || [];
+  if (!skills.length) return { ok: true, missing: [] };
+  const skillMap = deps.skillState().getCharacterSkillMap(characterID);
+  const missing = skills.filter(({ typeID, level }) => {
+    const record = skillMap && skillMap.get ? skillMap.get(typeID) : skillMap && skillMap[typeID];
+    return (Number(record && (record.trainedSkillLevel ?? record.skillLevel)) || 0) < level;
+  });
+  return { ok: missing.length === 0, missing };
+}
 
 function claimJob(plan, characterID) {
   const closed = (job) => ["done", "bought", "failed"].includes(job.status);
   const pending = new Set(plan.jobs.filter((job) => !closed(job))
     .map((job) => job.productTypeID));
   for (const job of plan.jobs) {
-    if (job.status !== "queued") continue;
+    if (job.status !== "queued" || job.industryJobID) continue;
     // Inputs another open job makes must be finished first.
     const blocked = (job.materials || []).some((material) => pending.has(material.typeID) &&
       plan.jobs.some((other) => other !== job && other.productTypeID === material.typeID && !closed(other)));
     if (blocked) continue;
     if (job.activity === "manufacturing" && plan.jobs.some((other) => !closed(other) &&
         other.activity === "invention" && other.productTypeID === job.blueprintTypeID)) continue;
+    const check = characterMeetsJobSkills(characterID, job);
+    if (!check.ok) {
+      job.missingSkills = check.missing;
+      continue;
+    }
+    delete job.missingSkills;
     job.status = "claimed";
     job.claimedBy = positive(characterID);
     job.claimedAt = Date.now();
@@ -1321,20 +1350,37 @@ async function install(operation, bot, kit, plan, job, blueprint) {
 function serviceRunningJobs(operation, bot, kit, plan) {
   let soonest = Date.now() + WAIT_MS * 5;
   const keep = [];
+  const industry = deps.industry();
   for (const planJobID of operation.runningJobs) {
     const job = plan.jobs.find((entry) => entry.id === planJobID);
-    const industryJob = job && job.industryJobID ? deps.industry().getJobByID(job.industryJobID) : null;
-    if (!job || !industryJob) {
-      if (job) releaseJob(plan, job, "queued", "industry job disappeared");
+    if (!job) continue;
+    const jobID = job.industryJobID;
+    const industryJob = jobID ? industry.getJobByID(jobID) : null;
+    if (!industryJob && !jobID) {
+      releaseJob(plan, job, "queued", "No industry job was installed");
       continue;
     }
-    const status = Number(industryJob.status);
+    const status = Number(industryJob && industryJob.status);
     if (status === 102 || status === 103) {
+      delete job.industryJobID;
+      delete job.deliveryRetryAt;
       releaseJob(plan, job, "queued", "industry job was cancelled");
       continue;
     }
     if (status >= 100) {
       finishJob(operation, kit, plan, job);
+      continue;
+    }
+    keep.push(planJobID);
+    if (!industryJob) {
+      if (Date.now() >= Number(job.deliveryRetryAt || 0)) {
+        deferDelivery(plan, job, "Installed industry job was not found");
+      }
+      continue;
+    }
+    const retryAt = Number(job.deliveryRetryAt || 0);
+    if (retryAt > Date.now()) {
+      soonest = Math.min(soonest, retryAt);
       continue;
     }
     if (status === 1) {
@@ -1343,35 +1389,40 @@ function serviceRunningJobs(operation, bot, kit, plan) {
       const fastEnd = start + Math.max(0, end - start) / speed();
       if (Date.now() < fastEnd) {
         soonest = Math.min(soonest, fastEnd);
-        keep.push(planJobID);
         continue;
       }
-      deps.industry().markIndustryJobReady(job.industryJobID);
+      industry.markIndustryJobReady(jobID);
     }
-    if (status === 2) {
-      keep.push(planJobID);
-      continue;
-    }
-    let delivered = null;
+    if (status === 2) continue;
+    let message = "Delivery did not complete";
     try {
-      delivered = deps.industry().deliverIndustryJob(deps.space().getActorSession(bot), job.industryJobID);
-    } catch (error) {
-      const msg = String(error && (error.message || error.errorMsg) || error);
-      if (/AlreadyCompleted|JobNotFound/i.test(msg)) {
+      const delivered = industry.deliverIndustryJob(deps.space().getActorSession(bot), jobID);
+      if (delivered && delivered.success === true) {
+        keep.pop();
         finishJob(operation, kit, plan, job);
         continue;
       }
-      releaseJob(plan, job, "queued", `deliver failed: ${msg.slice(0, 120)}`);
-      continue;
+      message = (delivered && delivered.errorMsg) || message;
+    } catch (error) {
+      if (Number(industry.getJobByID(jobID)?.status) === 101) {
+        keep.pop();
+        finishJob(operation, kit, plan, job);
+        continue;
+      }
+      message = (deps.space().describeError && deps.space().describeError(error)) || String(error && (error.message || error.errorMsg) || error);
     }
-    if (delivered && delivered.success === true) finishJob(operation, kit, plan, job);
-    else keep.push(planJobID);
+    deferDelivery(plan, job, message);
   }
   if (keep.length !== operation.runningJobs.length) {
     operation.runningJobs = keep;
     kit.save(operation);
   }
   return soonest;
+}
+
+function deferDelivery(plan, job, message) {
+  job.deliveryRetryAt = Date.now() + 10 * 60_000;
+  releaseJob(plan, job, "running", `Delivery of original job ${job.industryJobID}: ${String(message).slice(0, 120)}`);
 }
 
 // Jobs left behind by a builder whose shift ended: running ones are looked
@@ -1383,7 +1434,8 @@ function adoptOrphanedJobs(operation, plan, bot) {
     if (operation.runningJobs.includes(job.id)) continue;
     const mine = positive(job.claimedBy) === positive(bot.characterID);
     const stale = now - Number(job.claimedAt || 0) > 2 * 60 * 60_000;
-    if (job.status === "running" && (mine || stale)) {
+    if ((job.status === "running" || (job.status === "queued" && job.industryJobID)) && (mine || stale)) {
+      job.status = "running";
       job.claimedBy = positive(bot.characterID);
       job.claimedAt = now;
       operation.runningJobs.push(job.id);
@@ -1398,6 +1450,7 @@ function adoptOrphanedJobs(operation, plan, bot) {
 }
 
 function finishJob(operation, kit, plan, job) {
+  delete job.deliveryRetryAt;
   releaseJob(plan, job, "done");
   memory.demand.delete(plan.corporationID);
   operation.jobsDone = Number(operation.jobsDone || 0) + 1;
@@ -1758,6 +1811,7 @@ module.exports = {
   wantsDelivery,
   _testing: {
     claimJob,
+    serviceRunningJobs,
     priceOf,
     doctrineTargets,
     corpLadderRungs,

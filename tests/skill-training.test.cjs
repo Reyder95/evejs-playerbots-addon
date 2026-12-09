@@ -223,3 +223,81 @@ test("merge with provisioning: trimming never drops a skill the pilot trains or 
   assert.equal(count, 345);
   for (const kept of [1, 2, 5, 7, 9]) assert.ok(!dropped.includes(kept), `skill ${kept} kept`);
 });
+
+test("industrial curriculum unlocks T1 rigs early, then trains T2 and T3 skills", () => {
+  const {
+    INDUSTRY_RIGGING_PHASE1, INDUSTRY_T2_GOALS, INDUSTRY_T3_GOALS,
+  } = training._testing;
+  const industryBot = { characterID: 55, specialty: "industry", raceID: 1 };
+  const ids = new Map([...new Set([
+    ...INDUSTRY_RIGGING_PHASE1, ...INDUSTRY_T2_GOALS, ...INDUSTRY_T3_GOALS,
+  ].map(([name]) => name))].map((name, i) => [name, 100000 + i]));
+  ids.delete("Yan Jung Technology"); // Optional skill absent from the catalogue.
+  training._testing.setDeps({ skillTypeID: (name) => ids.get(name), industryChain: () => ({ getPlan: () => null }) });
+  try {
+    const plan = training.planFor(industryBot);
+    const index = (name, level) => plan.findIndex(([id, goal]) => id === ids.get(name) && goal === level);
+    const core = plan.findIndex(([id]) => id === SKILL.cpuManagement);
+    const rigs = ["Armor", "Shield", "Astronautics", "Drones", "Electronic Superiority",
+      "Energy Weapon", "Hybrid Weapon", "Launcher", "Projectile Weapon"].map((name) => name + " Rigging");
+    assert.equal(index("Jury Rigging", 3), 3);
+    assert.ok(index("Jury Rigging", 4) > core);
+    for (const name of rigs) {
+      assert.ok(index(name, 1) > 3 && index(name, 1) < core, name);
+      assert.ok(index(name, 3) > core && index(name, 4) > index(name, 3), name);
+    }
+    const advanced = [
+      "Amarr Encryption Methods", "Caldari Encryption Methods", "Gallente Encryption Methods", "Minmatar Encryption Methods",
+      "Electronic Engineering", "Mechanical Engineering", "Molecular Engineering", "Rocket Science", "Laser Physics",
+      "Plasma Physics", "Electromagnetic Physics", "Graviton Physics", "High Energy Physics", "Hydromagnetic Physics",
+      "Nuclear Physics", "Quantum Physics", "Amarr Starship Engineering", "Caldari Starship Engineering",
+      "Gallentean Starship Engineering", "Minmatar Starship Engineering", "Advanced Small Ship Construction",
+      "Advanced Medium Ship Construction", "Advanced Large Ship Construction", "Sleeper Encryption Methods",
+      "Core Subsystem Technology", "Defensive Subsystem Technology", "Offensive Subsystem Technology", "Propulsion Subsystem Technology",
+    ];
+    for (const name of advanced) {
+      assert.ok(index(name, 1) > core && index(name, 3) > index(name, 1) && index(name, 4) > index(name, 3), name);
+    }
+    assert.ok(index("Advanced Laboratory Operation", 1) > core);
+    assert.ok(index("Advanced Laboratory Operation", 3) > index("Advanced Laboratory Operation", 1));
+    assert.ok(plan.every(([id]) => Number.isInteger(id)));
+  } finally { training._testing.resetDeps(); }
+});
+
+test("queued corporation industry activity skills lead the curriculum, deduplicated at the highest level", () => {
+  const jobs = [
+    { blueprintTypeID: 1, activity: "invention", reason: "profit", status: "claimed" },
+    { blueprintTypeID: 2, activity: "manufacturing", reason: "queue", status: "queued" },
+    { blueprintTypeID: 3, activity: "manufacturing", reason: "queue", status: "done" },
+  ];
+  const blueprints = {
+    1: { activities: { invention: { skills: [{ typeID: 41, level: 2 }, { typeID: 42, level: 1 }] } } },
+    2: { activities: { manufacturing: { skills: [{ typeID: 41, level: 3 }, { typeID: 43, level: 1 }] } } },
+    3: { activities: { manufacturing: { skills: [{ typeID: 44, level: 5 }] } } },
+  };
+  training._testing.setDeps({
+    industryChain: () => ({ getPlan: (id) => (id === 98000001 ? { jobs } : null) }),
+    industryStaticData: () => ({ getBlueprintDefinitionByTypeID: (id) => blueprints[id] }),
+    skillTypeID: () => 0,
+  });
+  try {
+    const bot = { characterID: 55, specialty: "industry", raceID: 1, corporationID: 98000001 };
+    const demand = [[41, 3], [43, 1], [42, 1]];
+    assert.deepEqual(training._testing.industryDemandGoals(bot), demand);
+    assert.deepEqual(training.planFor(bot).slice(0, 4), [...demand, [SKILL.industry, 3]]);
+  } finally { training._testing.resetDeps(); }
+});
+
+test("each exploration curriculum starts with its own T1 frigate skill and uses the complete starter fit", () => {
+  const { starterForRace } = require("../integration/server/server/src/services/playerbots/playerBotExplorationFits");
+  for (const [raceID, name, hull, skill] of [
+    [1, "Heron", 605, 3330], [2, "Probe", 586, 3329],
+    [4, "Magnate", 29248, 3331], [8, "Imicus", 607, 3328],
+  ]) {
+    const fit = starterForRace(raceID);
+    assert.deepEqual([fit.name, fit.hullTypeID], [name, hull]);
+    assert.deepEqual(training.planFor({ specialty: "exploration", raceID })[0], [skill, 1]);
+    assert.deepEqual(fit.moduleTypeIDs, [17938, 22177, 22175, 439, 31213, 31213]);
+    assert.deepEqual(fit.fitCargoPlan, [{ typeID: 30013, quantity: 16, ammunition: true }]);
+  }
+});

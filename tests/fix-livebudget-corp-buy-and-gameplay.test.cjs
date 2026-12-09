@@ -652,9 +652,11 @@ test("IndustryChain passes consumeStock: true and catches deliverIndustryJob err
 
   // deliverIndustryJob error handling verified on source & behavior
   const chainSrc = fs.readFileSync(path.join(BOTS, "playerBotIndustryChainRuntime.js"), "utf8");
-  assert.match(chainSrc, /try \{\s*delivered = deps\.industry\(\)\.deliverIndustryJob/);
-  assert.match(chainSrc, /AlreadyCompleted\|JobNotFound/);
-  assert.match(chainSrc, /releaseJob\(plan, job, "queued"/);
+  // A failed delivery stays linked to its builder and is retried in 10
+  // minutes (#55); a job the game already marks delivered is finished.
+  assert.match(chainSrc, /try \{\s*const delivered = industry\.deliverIndustryJob/);
+  assert.match(chainSrc, /getJobByID\(jobID\)\?\.status\) === 101/);
+  assert.match(chainSrc, /deferDelivery\(plan, job, message\)/);
 });
 
 test("PaperFight includes DRONE_BAY drone DPS, Recall stops industry cycles, Chat prefers live local room, Implant checks installed slots, WorldSeed avoids sync flush on GET", () => {

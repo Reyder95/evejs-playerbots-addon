@@ -1019,12 +1019,15 @@ function findExit(operation, bot, systemID, now, random) {
   let best = null;
   for (const pair of pairsBySystem().get(positive(systemID)) || []) {
     const far = positive(pair.sourceSystemID) === positive(systemID) ? positive(pair.destinationSystemID) : positive(pair.sourceSystemID);
-    if (!far || isWormholeSpace(far) || far >= 32_000_000) continue;
+    const regionID = positive(deps.worldData().getSolarSystemByID(far)?.regionID);
+    if (!far || isWormholeSpace(far) || far >= 32_000_000 || FILAMENT_EXCLUDED_REGIONS.has(regionID)) continue;
     const known = Boolean(chart.wormholes[String(pair.pairID)]);
     if (!known && random() >= chance) continue;
     chartWormhole(chart, pair, systemID, 1, bot, now);
     const dock = nearestStation(far);
-    if (!dock) continue;
+    if (!dock || FILAMENT_EXCLUDED_REGIONS.has(positive(deps.worldData().getSolarSystemByID(dock.systemID)?.regionID))) continue;
+    const route = deps.space().findStargateRoute;
+    if (typeof route === "function" && !route(dock.systemID, stationSystem(operation.baseStationID))?.success) continue;
     const code = String((positive(pair.sourceSystemID) === positive(systemID) ? pair.sourceCode : pair.destinationCode) || "");
     if (!best || (known && !best.known)) best = { systemID: far, stationID: dock.stationID, dockSystemID: dock.systemID, code, known };
   }
@@ -1289,6 +1292,20 @@ async function advance(operation, bot, kit) {
   // over from its target system.
   if (WALK_STAGES.has(operation.stage) && !operation.walk) operation.stage = "to-site";
   if (operation.stage === "to-site") {
+    const { character } = shipOf(bot);
+    const origin = positive(character.solarSystemID);
+    const docked = positive(character.stationID || character.structureID);
+    const region = positive(deps.worldData().getSolarSystemByID(origin)?.regionID);
+    const baseSystem = stationSystem(operation.baseStationID);
+    const route = deps.space().findStargateRoute;
+    if (docked && FILAMENT_EXCLUDED_REGIONS.has(region) && baseSystem &&
+        typeof route === "function" && !route(origin, baseSystem)?.success) {
+      const transfer = deps.transitions().jumpSessionToStation(deps.space().getActorSession(bot), positive(operation.baseStationID));
+      if (!transfer?.success) return { delayMs: 60_000 };
+      kit.record(operation, `Recovered the explorer and its ship from inaccessible ${systemName(origin)} to its base.`);
+      kit.save(operation);
+      return { delayMs: STEP_MS };
+    }
     const step = await kit.travelToStation(operation, bot, operation.siteStationID);
     if (step) return step;
     const target = positive(operation.targetSystemID);

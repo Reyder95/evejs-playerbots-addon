@@ -1666,7 +1666,7 @@ async function runAutonomyCycle(options = {}) {
       `industryTasks=${industrySummary.manufactureTasksQueued + industrySummary.deliveryTasksQueued} ` +
       `industryRuns=${industrySummary.unitsManufactured} industryISK=${industrySummary.iskSpent.toFixed(2)} ` +
       `industryQuoteFailures=${industrySummary.quoteFailures} industryOverBudget=${industrySummary.overBudget} ` +
-      `autowork=${directorThinkSummary ? `independent-thinks=${directorThinkSummary.scheduled} scheduled; fleet-active=${directorSummary.active}` : addonChunk ? "per-pilot-think-scheduled" : directorSummary ? "per-pilot-think-scheduled" : "error"} ` +
+      `autowork=${directorThinkSummary ? `independent-thinks=${directorThinkSummary.scheduled} scheduled; fleet-active=${Number(directorSummary && directorSummary.active) || 0}` : addonChunk ? "per-pilot-think-scheduled" : directorSummary ? "per-pilot-think-scheduled" : "error"} ` +
       `autoworkError=${directorError || "none"} ` +
       `corpProfitShare=${profitShareSummary.contributions}/${profitShareSummary.eligibleBots} ` +
       `corpProfitShareISK=${profitShareSummary.amount.toFixed(2)} ` +
